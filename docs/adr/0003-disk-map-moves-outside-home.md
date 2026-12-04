@@ -4,7 +4,7 @@ Status: accepted, 2026-12-03
 
 ## Context
 
-Until 0.5.0 the disk map refused to move anything outside the home folder. With the whole disk in view, the owner asked to move items in shared places such as `/Applications`, `/Library` and `/opt` too. A wrong move there can stop macOS, sign-in or another person's account from working.
+Until 0.5.0 the disk map refused to move anything outside the home folder. With the whole disk in view, a person also needs to move items in shared places such as `/Applications`, `/Library` and `/opt`. A wrong move there can stop macOS, sign-in or another person's account from working.
 
 ## Decision
 
