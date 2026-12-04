@@ -254,9 +254,13 @@ fn is_in_duplicate_roots(path: &Path, home: &Path) -> bool {
         || !path.is_absolute()
         || has_parent_component(path)
         || path.file_name().is_none()
-        || path.ancestors().skip(1).any(|folder| {
-            folder.file_name().is_some_and(|name| name == GIT_FOLDER) || is_build_folder(folder)
-        })
+        || path
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| *folder != home)
+            .any(|folder| {
+                folder.file_name().is_some_and(|name| name == GIT_FOLDER) || is_build_folder(folder)
+            })
     {
         return false;
     }
@@ -490,6 +494,20 @@ mod tests {
             assert!(!is_safe_duplicate(&items[1], &items, &home), "{hidden}");
         }
         assert!(copy.exists());
+    }
+
+    #[test]
+    fn a_home_inside_a_build_folder_is_still_searched_and_guarded() {
+        let outer = fresh_scratch("dupes-home-in-build").join("target");
+        let home = outer.join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(outer.join("CACHEDIR.TAG"), "tag").unwrap();
+        let data = content(13);
+        plant(&home, "Documents/kept.bin", &data, 20);
+        plant(&home, "Downloads/copy.bin", &data, 2);
+        let items = scan(&home);
+        assert_eq!(items.len(), 2);
+        assert!(is_safe_duplicate(&items[1], &items, &home));
     }
 
     #[test]

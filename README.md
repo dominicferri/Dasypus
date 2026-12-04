@@ -38,9 +38,9 @@
 
 | Metric | Value | How to check | Date |
 | --- | --- | --- | --- |
-| Tests that pass | 158 | `cargo test --locked` | 2026-12-04 |
+| Tests that pass | 159 | `cargo test --locked` | 2026-12-04 |
 | Tests ignored by default | 10 | `cargo test --locked` | 2026-12-04 |
-| Lines of Rust | 19,597 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-12-04 |
+| Lines of Rust | 19,615 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-12-04 |
 | Time to measure 1.52 million entries, warm cache | 5.3 s (7.1 s in 0.5.0) | `docs/adr/0001-bulk-directory-reads.md` | 2026-12-03 |
 
 ## Install
@@ -232,11 +232,11 @@ flowchart LR
 
 ### Composition
 
-75 files, 26296 lines.
+75 files, 26314 lines.
 
 | Language | Files | Lines |
 |---|---:|---:|
-| Rust | 18 | 19597 |
+| Rust | 18 | 19615 |
 | Lockfile | 1 | 4697 |
 | JSON | 3 | 982 |
 | Docs | 15 | 686 |
@@ -249,7 +249,7 @@ flowchart LR
 
 The history is short. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
 
-19 commits, 2026-11-23 to 2026-12-04.
+21 commits, 2026-11-23 to 2026-12-04.
 
 | Hotspot | Commits | Lines |
 |---|---:|---:|
