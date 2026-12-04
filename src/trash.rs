@@ -1,3 +1,5 @@
+use crate::ai_leftovers::is_safe_ai_leftover_path;
+use crate::duplicates::is_safe_duplicate;
 use crate::leftovers::is_safe_leftover_path;
 use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, OperationResult, RelatedPath};
 use crate::scanner::{
@@ -5,12 +7,15 @@ use crate::scanner::{
     is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
     is_safe_large_file_path,
 };
+use crate::terminal_chats::is_safe_chat_path;
+use crate::virtual_machines::is_safe_vm_path;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::fs;
 use std::path::Path;
 
 /// The fixed-root guard each kind of list item must pass before it moves.
-fn passes_guard(item: &CleanItem, home: &Path) -> bool {
+/// `items` is the whole list the item came from.
+fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
     match item.category {
         CleanCategory::Cache
         | CleanCategory::Log
@@ -22,6 +27,15 @@ fn passes_guard(item: &CleanItem, home: &Path) -> bool {
         CleanCategory::LaunchItem | CleanCategory::Leftover => {
             is_safe_leftover_path(&item.path, item.category, home)
         }
+        CleanCategory::AiCache | CleanCategory::AiAppData => {
+            is_safe_ai_leftover_path(&item.path, item.category, home)
+        }
+        CleanCategory::TerminalChat => is_safe_chat_path(&item.path, home),
+        CleanCategory::VirtualMachine | CleanCategory::Simulator => {
+            is_safe_vm_path(&item.path, item.category, home)
+        }
+        CleanCategory::Duplicate => is_safe_duplicate(item, items, home),
+        CleanCategory::ContainerData | CleanCategory::KeptCopy => false,
     }
 }
 
@@ -30,7 +44,7 @@ fn passes_guard(item: &CleanItem, home: &Path) -> bool {
 pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
     let mut result = OperationResult::default();
     for item in items.iter().filter(|item| item.selected) {
-        if !passes_guard(item, home) || !identity_matches(&item.path, item.identity) {
+        if !passes_guard(item, items, home) || !identity_matches(&item.path, item.identity) {
             result.failures.push(format!(
                 "{}: path changed or failed protection",
                 item.path.display()
@@ -144,32 +158,34 @@ pub fn related_app_data(apps: &[AppItem], app: &AppItem) -> RelatedData {
     }
 }
 
-pub fn trash_disk_item(item: &DiskItem, analyzed_root: &Path, home: &Path) -> OperationResult {
+pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -> OperationResult {
     let mut result = OperationResult::default();
-    if is_protected_disk_path(&item.path, home) {
-        result.failures.push(format!(
-            "{}: protected folder; MacCleanUp does not move it",
-            item.path.display()
-        ));
-        return result;
+    for item in items {
+        if is_protected_disk_path(&item.path, home) {
+            result.failures.push(format!(
+                "{}: protected; MacCleanUp does not move it",
+                item.path.display()
+            ));
+            continue;
+        }
+        let valid = item.path.parent() == Some(analyzed_root)
+            && item.path.file_name().is_some()
+            && analyzed_root.is_absolute()
+            && item.path.is_absolute()
+            && identity_matches(&item.path, item.identity)
+            && item
+                .path
+                .to_str()
+                .is_some_and(|path| !path.chars().any(|character| character.is_control()));
+        if !valid {
+            result.failures.push(format!(
+                "{}: path changed or is outside the analyzed folder",
+                item.path.display()
+            ));
+            continue;
+        }
+        move_one(&item.path, item.bytes, &mut result);
     }
-    let valid = item.path.parent() == Some(analyzed_root)
-        && item.path.file_name().is_some()
-        && analyzed_root.is_absolute()
-        && item.path.is_absolute()
-        && identity_matches(&item.path, item.identity)
-        && item
-            .path
-            .to_str()
-            .is_some_and(|path| !path.chars().any(|character| character.is_control()));
-    if !valid {
-        result.failures.push(format!(
-            "{}: path changed or is outside the analyzed folder",
-            item.path.display()
-        ));
-        return result;
-    }
-    move_one(&item.path, item.bytes, &mut result);
     result
 }
 
@@ -318,7 +334,7 @@ mod tests {
         for (path, category) in cases {
             let selected = item(home.join(path), category, true);
             assert!(selected.path.exists(), "{path}");
-            assert!(!passes_guard(&selected, &home), "{path}");
+            assert!(!passes_guard(&selected, &[], &home), "{path}");
         }
         for (path, category) in [
             ("Library/Caches/com.example.alpha", CleanCategory::Cache),
@@ -327,7 +343,7 @@ mod tests {
             ("Documents/proj/target", CleanCategory::BuildFolder),
         ] {
             assert!(
-                passes_guard(&item(home.join(path), category, false), &home),
+                passes_guard(&item(home.join(path), category, false), &[], &home),
                 "{path}"
             );
         }
@@ -437,11 +453,53 @@ mod tests {
             complete: true,
             identity: None,
             modified: None,
+            selected: true,
+            protected: false,
+            nested: Vec::new(),
         };
-        let result = trash_disk_item(&item, Path::new("/tmp"), Path::new("/tmp"));
+        let result = trash_disk_items(
+            std::slice::from_ref(&item),
+            Path::new("/tmp"),
+            Path::new("/tmp"),
+        );
         assert_eq!(result.moved, 0);
         assert_eq!(result.failures.len(), 1);
         assert!(item.path.exists());
+    }
+
+    #[test]
+    #[ignore]
+    fn disk_items_move_together_and_a_changed_one_is_refused() {
+        let folder =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/disk-move");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(folder).unwrap();
+        let home = folder.parent().unwrap().to_path_buf();
+        let item = |name: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, name).unwrap();
+            DiskItem {
+                name: name.to_string(),
+                identity: item_identity(&path),
+                path,
+                bytes: 1,
+                is_directory: false,
+                complete: true,
+                modified: None,
+                selected: true,
+                protected: false,
+                nested: Vec::new(),
+            }
+        };
+        let (first, second, mut replaced) =
+            (item("first.bin"), item("second.bin"), item("third.bin"));
+        replaced.identity = first.identity;
+        let items = [first, second, replaced];
+        let result = trash_disk_items(&items, &folder, &home);
+        assert_eq!(result.moved, 2, "{:?}", result.failures);
+        assert_eq!(result.failures.len(), 1);
+        assert!(!items[0].path.exists() && !items[1].path.exists());
+        assert!(items[2].path.exists(), "identity mismatch stays in place");
     }
 
     /// System items in /Library sit in root-owned folders. Make a scratch

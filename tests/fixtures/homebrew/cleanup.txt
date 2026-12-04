@@ -1,0 +1,18 @@
+Would remove: /opt/homebrew/Cellar/ripgrep/15.2.0 (14 files, 6.8MB)
+Would remove: /Users/example/Library/Caches/Homebrew/Cask/codexbar--0.84.0.zip (87.8MB)
+Would remove: /Users/example/Library/Caches/Homebrew/bootsnap/89f781a0ea23972223330841c935ca1b70aa64c7cb99a88bd9470243f7859e10 (719 files, 6.4MB)
+Would remove: /Users/example/Library/Caches/Homebrew/bootsnap/dcd0927aacd895c8d923d77e1bc4533c0eb435095cfae69f090564648a64c555 (856 files, 8MB)
+Would remove: /Users/example/Library/Caches/Homebrew/bootsnap/7ec648e90b42df54aec63cc2646340a0d017b16f3fbe4965e82263be1c6a2145 (1,128 files, 11.6MB)
+Would remove: /Users/example/Library/Caches/Homebrew/bootsnap/16fbf132688781e572428f6cbe568a427cf1c5a4d719ca920e5e5034fd406144 (833 files, 7.8MB)
+Would remove: /opt/homebrew/var/homebrew/tmp/.cellar/lz4 (27 files, 833.4KB)
+Would remove: /opt/homebrew/var/homebrew/tmp/.cellar/zstd (34 files, 2.7MB)
+Would remove (broken link): /opt/homebrew/bin/obsidian
+Would remove (broken link): /opt/homebrew/bin/orb
+Would remove (broken link): /opt/homebrew/bin/orbctl
+Would remove (broken link): /opt/homebrew/bin/pearcleaner
+Would remove (broken link): /opt/homebrew/etc/bash_completion.d/orbctl
+Would remove (broken link): /opt/homebrew/share/fish/vendor_completions.d/orbctl.fish
+Would remove (broken link): /opt/homebrew/share/zsh/site-functions/_orb
+Would remove (broken link): /opt/homebrew/share/zsh/site-functions/_orbctl
+Would remove: /opt/homebrew/Library/Homebrew/vendor/portable-ruby/4.0.9 (1,707 files, 34.6MB)
+==> This operation would free approximately 166.7MB of disk space.

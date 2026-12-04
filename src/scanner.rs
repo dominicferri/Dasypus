@@ -1,7 +1,11 @@
-use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, ItemIdentity, RelatedPath};
+use crate::entries::{self, EntryFacts};
+use crate::model::{
+    AppItem, CleanCategory, CleanItem, DiskItem, DiskNested, ItemIdentity, RelatedPath,
+};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{ns_string, NSDictionary, NSString};
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -33,16 +37,9 @@ pub struct Size {
     pub complete: bool,
 }
 
-/// Folder sizes from earlier walks, keyed by path. Only folders with many
-/// entries are kept, because small ones are quick to measure again.
-pub type SizeCache = HashMap<PathBuf, Size>;
-
-/// A disk map listing plus new cache entries; fails only when the folder
-/// itself cannot be read.
-pub type DiskScan = std::io::Result<(ScanResult<DiskItem>, Vec<(PathBuf, Size)>)>;
-
-/// Folders with at least this many entries below them go into the cache.
-const CACHE_MIN_ENTRIES: u64 = 500;
+const TREE_FILE_BYTES: u64 = 1_000_000;
+const NESTED_PER_FOLDER: usize = 24;
+const NESTED_DEPTH: usize = 2;
 
 /// Large-file search defaults: at least 1 GB on disk, unchanged for 180 days.
 pub const LARGE_FILE_BYTES: u64 = 1_000_000_000;
@@ -104,27 +101,39 @@ impl Control {
         }
     }
 
-    fn started(&self, items: usize) {
+    pub(crate) fn started(&self, items: usize) {
         self.total.fetch_add(items, Ordering::Relaxed);
     }
 
-    fn finished(&self, items: usize) {
+    pub(crate) fn finished(&self, items: usize) {
         self.done.fetch_add(items, Ordering::Relaxed);
     }
 }
 
 // Parallel walk -------------------------------------------------------------
 
+pub(crate) struct Entry<'a> {
+    pub(crate) directory: &'a Path,
+    pub(crate) name: &'a OsStr,
+    pub(crate) facts: EntryFacts,
+}
+
+impl Entry<'_> {
+    pub(crate) fn path(&self) -> PathBuf {
+        self.directory.join(self.name)
+    }
+}
+
 /// What the walker does with one directory entry.
-struct Visit {
-    bytes: u64,
-    descend: bool,
-    complete: bool,
+pub(crate) struct Visit {
+    pub(crate) bytes: u64,
+    pub(crate) descend: bool,
+    pub(crate) complete: bool,
 }
 
 /// One directory the walk read: its own entries' bytes, and after
 /// `aggregate` the totals of everything below it.
-struct Node {
+pub(crate) struct Node {
     path: PathBuf,
     parent: Option<usize>,
     root: usize,
@@ -142,15 +151,16 @@ struct Queue {
 }
 
 /// Reads every directory below `starts` on all cores. `visit` sees each entry
-/// once, with `lstat` metadata, and decides whether to descend. Returns one
+/// once, with its root, the node of the directory that holds it and the
+/// facts `lstat` reports, and decides whether to descend. Returns one
 /// node per directory read, with subtree totals; the first `starts.len()`
 /// nodes are the starts themselves. Each start that finishes counts as done
 /// in `control`. A stopped `control` ends the walk and marks the unfinished
 /// nodes incomplete.
-fn walk(
+pub(crate) fn walk(
     starts: Vec<(usize, PathBuf)>,
     control: &Control,
-    visit: &(dyn Fn(usize, &Path, &fs::Metadata) -> Visit + Sync),
+    visit: &(dyn Fn(usize, usize, &Entry) -> Visit + Sync),
 ) -> Vec<Node> {
     let mut pending = vec![0; starts.iter().map(|(root, _)| root + 1).max().unwrap_or(0)];
     for (root, _) in &starts {
@@ -199,8 +209,9 @@ fn worker(
     queue: &Mutex<Queue>,
     ready: &Condvar,
     control: &Control,
-    visit: &(dyn Fn(usize, &Path, &fs::Metadata) -> Visit + Sync),
+    visit: &(dyn Fn(usize, usize, &Entry) -> Visit + Sync),
 ) {
+    let mut buffer = vec![0; entries::BUFFER_BYTES];
     loop {
         let (id, root, directory) = {
             let mut state = lock(queue);
@@ -226,31 +237,30 @@ fn worker(
         let mut entries = 0_u64;
         let mut complete = true;
         let mut children = Vec::new();
-        match fs::read_dir(&directory) {
-            Ok(listing) => {
-                for entry in listing {
-                    if control.is_stopped() {
-                        complete = false;
-                        break;
-                    }
-                    // DirEntry::metadata does not follow symlinks.
-                    let Ok((path, metadata)) =
-                        entry.and_then(|entry| Ok((entry.path(), entry.metadata()?)))
-                    else {
-                        complete = false;
-                        continue;
-                    };
-                    entries += 1;
-                    let seen = visit(root, &path, &metadata);
-                    bytes = bytes.saturating_add(seen.bytes);
-                    complete &= seen.complete;
-                    if seen.descend {
-                        children.push(path);
-                    }
-                }
+        let listed = entries::read_directory(&directory, &mut buffer, |name, facts| {
+            if control.is_stopped() {
+                complete = false;
+                return false;
             }
-            Err(_) => complete = false,
-        }
+            let Some(facts) = facts else {
+                complete = false;
+                return true;
+            };
+            entries += 1;
+            let entry = Entry {
+                directory: &directory,
+                name,
+                facts,
+            };
+            let seen = visit(root, id, &entry);
+            bytes = bytes.saturating_add(seen.bytes);
+            complete &= seen.complete;
+            if seen.descend {
+                children.push(entry.path());
+            }
+            true
+        });
+        complete &= listed.is_ok();
         control.checked.fetch_add(entries, Ordering::Relaxed);
         let mut state = lock(queue);
         let node = &mut state.nodes[id];
@@ -295,17 +305,10 @@ fn aggregate(nodes: &mut [Node]) {
     }
 }
 
-/// Measured sizes, in input order, plus the large folders found on the way
-/// for the disk map cache. A stopped walk returns no cache entries.
-pub struct Measured {
-    pub sizes: Vec<Size>,
-    pub folders: Vec<(PathBuf, Size)>,
-}
-
-/// Measures every path at once on all cores. Symlinks count as themselves,
-/// other volumes are not entered, and a file with several hard links counts
-/// once per measured path.
-pub fn measure_all(paths: &[PathBuf], control: &Control) -> Measured {
+/// Measures every path at once on all cores and returns the sizes in input
+/// order. Symlinks count as themselves, other volumes are not entered, and a
+/// file with several hard links counts once per measured path.
+pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
     control.started(paths.len());
     let mut sizes = vec![Size::default(); paths.len()];
     let mut devices = vec![0_u64; paths.len()];
@@ -327,11 +330,11 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Measured {
         }
     }
     let links = Mutex::new(HashSet::new());
-    let visit = |root: usize, _: &Path, metadata: &fs::Metadata| {
-        let is_dir = metadata.is_dir();
-        if !is_dir
-            && metadata.nlink() > 1
-            && !lock(&links).insert((root, metadata.dev(), metadata.ino()))
+    let visit = |root: usize, _: usize, entry: &Entry| {
+        let facts = entry.facts;
+        if !facts.is_dir
+            && facts.links > 1
+            && !lock(&links).insert((root, facts.device, facts.inode))
         {
             return Visit {
                 bytes: 0,
@@ -339,45 +342,285 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Measured {
                 complete: true,
             };
         }
-        let same_volume = metadata.dev() == devices[root];
+        let same_volume = facts.device == devices[root];
         Visit {
-            bytes: allocated(metadata),
-            descend: is_dir && same_volume,
-            complete: !is_dir || same_volume,
+            bytes: facts.allocated,
+            descend: facts.is_dir && same_volume,
+            complete: !facts.is_dir || same_volume,
         }
     };
     let nodes = walk(starts, control, &visit);
-    let stopped = control.is_stopped();
     for node in nodes.iter().filter(|node| node.parent.is_none()) {
         let size = &mut sizes[node.root];
         size.bytes = size.bytes.saturating_add(node.bytes);
         size.complete = node.complete;
     }
-    if stopped {
+    if control.is_stopped() {
         for size in &mut sizes {
             size.complete = false;
         }
-        return Measured {
-            sizes,
-            folders: Vec::new(),
-        };
     }
-    let folders = nodes
-        .into_iter()
-        .filter(|node| node.entries >= CACHE_MIN_ENTRIES)
-        .map(|node| {
-            let size = match node.parent {
-                // A measured path's size also includes its own entry.
-                None => sizes[node.root],
-                Some(_) => Size {
-                    bytes: node.bytes,
-                    complete: node.complete,
-                },
+    sizes
+}
+
+#[derive(Debug)]
+struct TreeNode {
+    name: OsString,
+    parent: usize,
+    bytes: u64,
+    complete: bool,
+    is_directory: bool,
+    children: Vec<usize>,
+}
+
+/// Every folder below one measured folder with its size on disk, plus the
+/// large files. The disk map opens any folder inside it without walking the
+/// disk again.
+#[derive(Debug)]
+pub struct DiskTree {
+    root: PathBuf,
+    nodes: Vec<TreeNode>,
+}
+
+/// ADR-0002: What a disk map walk enters
+fn startup_volumes() -> Option<[u64; 2]> {
+    let device = |path: &str| fs::metadata(path).ok().map(|metadata| metadata.dev());
+    Some([device("/")?, device("/System/Volumes/Data")?])
+}
+
+/// ADR-0002: What a disk map walk enters
+fn is_volumes_folder(directory: &Path, name: &OsStr) -> bool {
+    directory == Path::new("/System") && name == "Volumes"
+}
+
+/// Measures every folder below `root` on all cores, without entering other
+/// disks mounted inside it. Fails only when `root` itself cannot be read. A
+/// stopped `control` leaves the unfinished folders marked incomplete.
+pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree> {
+    let disk = fs::metadata(root)?.dev();
+    let startup = startup_volumes().filter(|volumes| volumes.contains(&disk));
+    let on_this_disk =
+        |device: u64| device == disk || startup.is_some_and(|volumes| volumes.contains(&device));
+    let mut starts = Vec::new();
+    let mut own = Vec::new();
+    for entry in fs::read_dir(root)?.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir()
+            && on_this_disk(metadata.dev())
+            && !is_volumes_folder(root, &entry.file_name())
+        {
+            starts.push((starts.len(), entry.path()));
+            own.push(allocated(&metadata));
+        }
+    }
+    control.started(starts.len());
+    let links = Mutex::new(HashSet::new());
+    let files = Mutex::new(Vec::new());
+    let visit = |root: usize, folder: usize, entry: &Entry| {
+        let facts = entry.facts;
+        if !facts.is_dir
+            && facts.links > 1
+            && !lock(&links).insert((root, facts.device, facts.inode))
+        {
+            return Visit {
+                bytes: 0,
+                descend: false,
+                complete: true,
             };
-            (node.path, size)
-        })
-        .collect();
-    Measured { sizes, folders }
+        }
+        if facts.is_file && facts.allocated >= TREE_FILE_BYTES {
+            lock(&files).push((folder, entry.name.to_os_string(), facts.allocated));
+        }
+        let enters = facts.is_dir
+            && on_this_disk(facts.device)
+            && !is_volumes_folder(entry.directory, entry.name);
+        Visit {
+            bytes: facts.allocated,
+            descend: enters,
+            complete: !facts.is_dir || enters,
+        }
+    };
+    let walked = walk(starts, control, &visit);
+    let files = files
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut nodes = Vec::with_capacity(1 + walked.len() + files.len());
+    nodes.push(TreeNode {
+        name: OsString::new(),
+        parent: 0,
+        bytes: 0,
+        complete: true,
+        is_directory: true,
+        children: Vec::new(),
+    });
+    for node in walked {
+        nodes.push(TreeNode {
+            name: node.path.file_name().unwrap_or_default().to_os_string(),
+            parent: node.parent.map_or(0, |parent| parent + 1),
+            bytes: match node.parent {
+                None => node.bytes.saturating_add(own[node.root]),
+                Some(_) => node.bytes,
+            },
+            complete: node.complete,
+            is_directory: true,
+            children: Vec::new(),
+        });
+    }
+    for (folder, name, bytes) in files {
+        nodes.push(TreeNode {
+            name,
+            parent: folder + 1,
+            bytes,
+            complete: true,
+            is_directory: false,
+            children: Vec::new(),
+        });
+    }
+    for index in 1..nodes.len() {
+        let parent = nodes[index].parent;
+        nodes[parent].children.push(index);
+    }
+    for index in 0..nodes.len() {
+        let mut children = std::mem::take(&mut nodes[index].children);
+        children.sort_by_key(|&child| std::cmp::Reverse(nodes[child].bytes));
+        nodes[index].children = children;
+    }
+    nodes[0].bytes = nodes[0].children.iter().fold(0, |total: u64, &child| {
+        total.saturating_add(nodes[child].bytes)
+    });
+    Ok(DiskTree {
+        root: root.to_path_buf(),
+        nodes,
+    })
+}
+
+impl DiskTree {
+    fn find(&self, path: &Path) -> Option<usize> {
+        let mut node = 0;
+        for component in path.strip_prefix(&self.root).ok()?.components() {
+            node = *self.nodes[node]
+                .children
+                .iter()
+                .find(|&&child| self.nodes[child].name == component.as_os_str())?;
+        }
+        Some(node)
+    }
+
+    /// True when `folder` was measured, so `list` knows its folders' sizes.
+    pub fn covers(&self, folder: &Path) -> bool {
+        self.find(folder)
+            .is_some_and(|node| self.nodes[node].is_directory)
+    }
+
+    /// Lists `folder` with each item's size, largest first. Files are read
+    /// fresh; folder sizes come from the tree. Unreadable entries are
+    /// skipped and reported in `errors`; only an unreadable `folder` fails.
+    pub fn list(&self, folder: &Path, home: &Path) -> std::io::Result<ScanResult<DiskItem>> {
+        let known: HashMap<&OsStr, usize> = self.find(folder).map_or_else(HashMap::new, |node| {
+            self.nodes[node]
+                .children
+                .iter()
+                .map(|&child| (self.nodes[child].name.as_os_str(), child))
+                .collect()
+        });
+        let mut result = ScanResult::default();
+        for entry in fs::read_dir(folder)? {
+            let found = entry.and_then(|entry| Ok((entry.metadata()?, entry)));
+            let (metadata, entry) = match found {
+                Ok(found) => found,
+                Err(error) => {
+                    result.errors.push(format!("{}: {error}", folder.display()));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let name = entry.file_name();
+            let (size, nested) = match known.get(name.as_os_str()) {
+                Some(&node) if metadata.is_dir() => (
+                    Size {
+                        bytes: self.nodes[node].bytes,
+                        complete: self.nodes[node].complete,
+                    },
+                    self.nested(node, &path, NESTED_DEPTH),
+                ),
+                _ => (
+                    Size {
+                        bytes: allocated(&metadata),
+                        complete: !metadata.is_dir(),
+                    },
+                    Vec::new(),
+                ),
+            };
+            result.items.push(DiskItem {
+                name: name.to_string_lossy().into_owned(),
+                identity: item_identity(&path),
+                protected: is_protected_disk_path(&path, home),
+                path,
+                bytes: size.bytes,
+                is_directory: metadata.is_dir(),
+                complete: size.complete,
+                modified: metadata.modified().ok(),
+                selected: false,
+                nested,
+            });
+        }
+        result
+            .items
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+        Ok(result)
+    }
+
+    fn nested(&self, node: usize, path: &Path, depth: usize) -> Vec<DiskNested> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        self.nodes[node]
+            .children
+            .iter()
+            .take(NESTED_PER_FOLDER)
+            .map(|&child| (child, &self.nodes[child]))
+            .filter(|(_, child)| child.bytes > 0)
+            .map(|(index, child)| {
+                let path = path.join(&child.name);
+                DiskNested {
+                    name: child.name.to_string_lossy().into_owned(),
+                    nested: self.nested(index, &path, depth - 1),
+                    path,
+                    bytes: child.bytes,
+                    is_directory: child.is_directory,
+                }
+            })
+            .collect()
+    }
+
+    /// Takes a moved item out of the tree and its size out of every folder
+    /// that held it. `bytes` is the size of an item too small to be a leaf.
+    pub fn remove(&mut self, path: &Path, bytes: u64) {
+        let Some(parent) = path.parent().and_then(|parent| self.find(parent)) else {
+            return;
+        };
+        let position = self.nodes[parent]
+            .children
+            .iter()
+            .position(|&child| Some(self.nodes[child].name.as_os_str()) == path.file_name());
+        let bytes = match position {
+            Some(position) => {
+                let child = self.nodes[parent].children.remove(position);
+                self.nodes[child].bytes
+            }
+            None => bytes,
+        };
+        let mut node = parent;
+        loop {
+            self.nodes[node].bytes = self.nodes[node].bytes.saturating_sub(bytes);
+            if node == 0 {
+                return;
+            }
+            node = self.nodes[node].parent;
+        }
+    }
 }
 
 // Caches and logs -----------------------------------------------------------
@@ -452,7 +695,7 @@ pub(crate) fn finish_items(
     control: &Control,
 ) -> ScanResult<CleanItem> {
     let paths: Vec<PathBuf> = found.iter().map(|(path, _)| path.clone()).collect();
-    let sizes = measure_all(&paths, control).sizes;
+    let sizes = measure_all(&paths, control);
     for ((path, category), size) in found.into_iter().zip(sizes) {
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -494,9 +737,10 @@ pub(crate) fn sort_largest_first(items: &mut [CleanItem]) {
 
 // Installers ----------------------------------------------------------------
 
-const INSTALLER_EXTENSIONS: [&str; 5] = ["dmg", "pkg", "mpkg", "iso", "xip"];
+const INSTALLER_EXTENSIONS: [&str; 6] = ["dmg", "pkg", "mpkg", "iso", "xip", "ipsw"];
 /// Installer packages that are often folders (bundle packages), not files.
 const BUNDLE_INSTALLER_EXTENSIONS: [&str; 2] = ["pkg", "mpkg"];
+const MACOS_INSTALLER_PREFIX: &str = "Install macOS ";
 
 /// User-owned folders where downloaded installers usually collect. Other apps'
 /// sandbox containers are left out so scanning never raises a privacy prompt
@@ -512,13 +756,29 @@ pub fn installer_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Finds installer images and packages directly inside each root or one
-/// folder below it, without following symlinks or opening app bundles.
+fn installer_app_roots(home: &Path, applications: &Path) -> [PathBuf; 2] {
+    [applications.to_path_buf(), home.join("Applications")]
+}
+
+/// Finds installer images, packages and Install macOS apps directly inside
+/// each root or one folder below it, and directly inside `/Applications`
+/// and `~/Applications`, without following symlinks or opening app bundles.
 pub fn scan_installers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
+    scan_installers_in(home, Path::new("/Applications"), control)
+}
+
+fn scan_installers_in(
+    home: &Path,
+    applications: &Path,
+    control: &Control,
+) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
     for root in installer_roots(home) {
         collect_installers(&root, 2, &mut found, &mut result.errors);
+    }
+    for root in installer_app_roots(home, applications) {
+        collect_installers(&root, 1, &mut found, &mut result.errors);
     }
     let mut result = finish_items(found, result, control);
     sort_largest_first(&mut result.items);
@@ -568,13 +828,27 @@ fn has_extension(path: &Path, known: &[&str]) -> bool {
         .is_some_and(|extension| known.iter().any(|k| extension.eq_ignore_ascii_case(k)))
 }
 
-/// Installer files, or bundle-style `.pkg`/`.mpkg` folders.
+/// Installer files, bundle-style `.pkg`/`.mpkg` folders, or Install macOS
+/// app bundles.
 fn is_installer_kind(path: &Path, file_type: fs::FileType) -> bool {
     (file_type.is_file() && has_extension(path, &INSTALLER_EXTENSIONS))
-        || (file_type.is_dir() && has_extension(path, &BUNDLE_INSTALLER_EXTENSIONS))
+        || (file_type.is_dir()
+            && (has_extension(path, &BUNDLE_INSTALLER_EXTENSIONS) || is_macos_installer_name(path)))
+}
+
+fn is_macos_installer_name(path: &Path) -> bool {
+    has_extension(path, &["app"])
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(MACOS_INSTALLER_PREFIX))
 }
 
 pub fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
+    is_safe_installer_path_in(path, home, Path::new("/Applications"))
+}
+
+fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> bool {
     if !has_safe_path_text(path)
         || !path.is_absolute()
         || has_parent_component(path)
@@ -589,13 +863,16 @@ pub fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
     else {
         return false;
     };
-    installer_roots(home).iter().any(|root| {
-        fs::canonicalize(root).is_ok_and(|root| {
-            parent
-                .strip_prefix(&root)
-                .is_ok_and(|rest| rest.components().count() <= 1)
+    let within = |roots: &[PathBuf], depth: usize| {
+        roots.iter().any(|root| {
+            fs::canonicalize(root).is_ok_and(|root| {
+                parent
+                    .strip_prefix(&root)
+                    .is_ok_and(|rest| rest.components().count() <= depth)
+            })
         })
-    })
+    };
+    within(&installer_roots(home), 1) || within(&installer_app_roots(home, applications), 0)
 }
 
 // Disk map protection -------------------------------------------------------
@@ -604,7 +881,7 @@ pub fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
 /// resolved. None when it is outside the home folder or cannot be resolved.
 /// macOS volumes are usually case-insensitive, so `~/library/keychains`
 /// names the same folder as `~/Library/Keychains`.
-fn home_relative_lowercase(path: &Path, home: &Path) -> Option<PathBuf> {
+pub(crate) fn home_relative_lowercase(path: &Path, home: &Path) -> Option<PathBuf> {
     let resolved = path
         .parent()
         .and_then(|parent| fs::canonicalize(parent).ok())
@@ -621,9 +898,58 @@ fn home_relative_lowercase(path: &Path, home: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Folders the disk analyzer must never offer to move to Trash: the home
-/// folder's standard top-level folders, credential stores, and anything
-/// outside the home folder.
+/// ADR-0003: What the disk map may move outside the home folder
+const MOVABLE_SHARED_AREAS: [(&str, usize); 6] = [
+    ("/applications", 1),
+    ("/library", 2),
+    ("/opt", 2),
+    ("/usr/local", 2),
+    ("/users/shared", 1),
+    ("/volumes", 2),
+];
+
+/// ADR-0003: What the disk map may move outside the home folder
+const PROTECTED_SHARED_TREES: [&str; 7] = [
+    "/applications/utilities",
+    "/library/keychains",
+    "/library/security",
+    "/library/apple",
+    "/library/preferences",
+    "/library/launchdaemons",
+    "/library/launchagents",
+];
+
+/// ADR-0003: What the disk map may move outside the home folder
+fn is_movable_shared_path(path: &Path) -> bool {
+    let Some(resolved) = path
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name))
+    else {
+        return false;
+    };
+    let Some(lowercase) = resolved.to_str().map(str::to_lowercase) else {
+        return false;
+    };
+    let lowercase = Path::new(&lowercase);
+    let deep_enough = MOVABLE_SHARED_AREAS.iter().any(|(area, levels)| {
+        lowercase
+            .strip_prefix(area)
+            .is_ok_and(|rest| rest.components().count() >= *levels)
+    });
+    let in_protected_tree = PROTECTED_SHARED_TREES
+        .iter()
+        .any(|tree| lowercase.starts_with(tree));
+    let holds_this_app = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .is_ok_and(|program| program.starts_with(&resolved));
+    deep_enough && !in_protected_tree && !holds_this_app
+}
+
+/// Items the disk map must never offer to move to Trash. Inside the home
+/// folder: its standard top-level folders and the credential stores.
+/// Outside it: everything except items inside the shared areas.
 pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
     const PROTECTED_HOME_CHILDREN: [&str; 16] = [
         "Applications",
@@ -644,7 +970,7 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
         ".zprofile",
     ];
     let Some(relative) = home_relative_lowercase(path, home) else {
-        return true;
+        return !is_movable_shared_path(path);
     };
     relative.as_os_str().is_empty()
         || (relative.components().count() == 1
@@ -760,7 +1086,7 @@ fn describe_apps(paths: Vec<PathBuf>, home: &Path, control: &Control) -> Vec<App
                 .map(|related| related.path.clone()),
         );
     }
-    let mut sizes = measure_all(&paths, control).sizes.into_iter();
+    let mut sizes = measure_all(&paths, control).into_iter();
     for app in &mut apps {
         let size = sizes.next().unwrap_or_default();
         app.bytes = size.bytes;
@@ -867,78 +1193,6 @@ pub(crate) fn plist_text(
         .map(|value| value.to_string())
 }
 
-// Disk map ------------------------------------------------------------------
-
-/// Lists `root` with each item's size. Folders already in `cache` are not
-/// walked again. Unreadable entries are skipped and reported in `errors`;
-/// only an unreadable `root` fails. Returns new cache entries, including
-/// `root` itself when the walk finished.
-pub fn analyze_directory(root: &Path, cache: &SizeCache, control: &Control) -> DiskScan {
-    let mut result = ScanResult::default();
-    let mut found = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                result.errors.push(format!("{}: {error}", root.display()));
-                continue;
-            }
-        };
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                result
-                    .errors
-                    .push(format!("{}: {error}", entry.path().display()));
-                continue;
-            }
-        };
-        found.push((entry, metadata));
-    }
-    let uncached: Vec<PathBuf> = found
-        .iter()
-        .map(|(entry, _)| entry.path())
-        .filter(|path| !cache.contains_key(path))
-        .collect();
-    let measured = measure_all(&uncached, control);
-    let mut sizes: HashMap<&PathBuf, Size> = uncached.iter().zip(measured.sizes).collect();
-    for (entry, metadata) in found {
-        let path = entry.path();
-        let size = cache
-            .get(&path)
-            .copied()
-            .or_else(|| sizes.remove(&path))
-            .unwrap_or_default();
-        result.items.push(DiskItem {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            identity: item_identity(&path),
-            path,
-            bytes: size.bytes,
-            is_directory: metadata.is_dir(),
-            complete: size.complete,
-            modified: metadata.modified().ok(),
-        });
-    }
-    result
-        .items
-        .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
-    let mut folders = measured.folders;
-    if !control.is_stopped() {
-        let own = fs::symlink_metadata(root).map_or(0, |metadata| allocated(&metadata));
-        folders.push((
-            root.to_path_buf(),
-            Size {
-                bytes: result
-                    .items
-                    .iter()
-                    .fold(own, |total, item| total.saturating_add(item.bytes)),
-                complete: result.errors.is_empty() && result.items.iter().all(|item| item.complete),
-            },
-        ));
-    }
-    Ok((result, folders))
-}
-
 // Large files and build folders ---------------------------------------------
 
 /// Home-folder children the searches never enter: Library holds other apps'
@@ -949,19 +1203,17 @@ const SEARCH_SKIPPED_HOME_CHILDREN: [&str; 2] = ["library", ".trash"];
 /// Applications, and reading a Photos library raises a privacy prompt.
 const SEARCH_SKIPPED_EXTENSIONS: [&str; 2] = ["app", "photoslibrary"];
 
-fn search_enters(path: &Path, home: &Path, metadata: &fs::Metadata, device: u64) -> bool {
-    if !metadata.is_dir()
-        || metadata.dev() != device
-        || has_extension(path, &SEARCH_SKIPPED_EXTENSIONS)
+pub(crate) fn search_enters(entry: &Entry, home: &Path, device: u64) -> bool {
+    if !entry.facts.is_dir
+        || entry.facts.device != device
+        || has_extension(Path::new(entry.name), &SEARCH_SKIPPED_EXTENSIONS)
     {
         return false;
     }
-    !(path.parent() == Some(home)
-        && path.file_name().is_some_and(|name| {
-            SEARCH_SKIPPED_HOME_CHILDREN
-                .iter()
-                .any(|skipped| name.to_string_lossy().eq_ignore_ascii_case(skipped))
-        }))
+    !(entry.directory == home
+        && SEARCH_SKIPPED_HOME_CHILDREN
+            .iter()
+            .any(|skipped| entry.name.to_string_lossy().eq_ignore_ascii_case(skipped)))
 }
 
 /// Walks the home folder, outside Library and Trash, and calls `found` for
@@ -970,30 +1222,57 @@ fn search_enters(path: &Path, home: &Path, metadata: &fs::Metadata, device: u64)
 fn search_home(
     home: &Path,
     control: &Control,
-    found: &(dyn Fn(&Path, &fs::Metadata) -> bool + Sync),
+    max_depth: Option<usize>,
+    found: &(dyn Fn(&Entry) -> bool + Sync),
 ) -> Option<()> {
     let device = fs::symlink_metadata(home).ok()?.dev();
+    let enters = |entry: &Entry| {
+        search_enters(entry, home, device)
+            && max_depth.is_none_or(|max_depth| {
+                let depth = entry
+                    .directory
+                    .strip_prefix(home)
+                    .map_or(usize::MAX, |rest| rest.components().count() + 1);
+                !entry.name.to_string_lossy().starts_with('.') && depth < max_depth
+            })
+    };
     let mut starts = Vec::new();
-    for entry in fs::read_dir(home).ok()?.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = entry.metadata() else {
+    for listed in fs::read_dir(home).ok()?.flatten() {
+        let Ok(metadata) = listed.metadata() else {
             continue;
         };
-        if !found(&path, &metadata) && search_enters(&path, home, &metadata, device) {
-            starts.push((starts.len(), path));
+        let name = listed.file_name();
+        let entry = Entry {
+            directory: home,
+            name: &name,
+            facts: EntryFacts::from(&metadata),
+        };
+        if !found(&entry) && enters(&entry) {
+            starts.push((starts.len(), entry.path()));
         }
     }
     control.started(starts.len());
-    let visit = |_: usize, path: &Path, metadata: &fs::Metadata| {
-        let claimed = found(path, metadata);
+    let visit = |_: usize, _: usize, entry: &Entry| {
+        let claimed = found(entry);
         Visit {
             bytes: 0,
-            descend: !claimed && search_enters(path, home, metadata, device),
+            descend: !claimed && enters(entry),
             complete: true,
         }
     };
     walk(starts, control, &visit);
     Some(())
+}
+
+pub(crate) fn search_home_within(
+    home: &Path,
+    max_depth: usize,
+    control: &Control,
+    found: &(dyn Fn(&Path, &OsStr, bool) -> bool + Sync),
+) -> Option<()> {
+    search_home(home, control, Some(max_depth), &|entry: &Entry| {
+        found(entry.directory, entry.name, entry.facts.is_dir)
+    })
 }
 
 /// Files of at least `min_bytes` on disk that have not changed for `min_age`.
@@ -1005,19 +1284,19 @@ pub fn scan_large_files(
 ) -> ScanResult<CleanItem> {
     let now = SystemTime::now();
     let matches = Mutex::new(Vec::new());
-    let found = |path: &Path, metadata: &fs::Metadata| {
-        let old = metadata
-            .modified()
-            .ok()
+    let found = |entry: &Entry| {
+        let facts = entry.facts;
+        let old = facts
+            .modified
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= min_age);
-        if metadata.is_file() && allocated(metadata) >= min_bytes && old {
-            lock(&matches).push((path.to_path_buf(), CleanCategory::LargeFile));
+        if facts.is_file && facts.allocated >= min_bytes && old {
+            lock(&matches).push((entry.path(), CleanCategory::LargeFile));
         }
         false
     };
     let mut result = ScanResult::default();
-    if search_home(home, control, &found).is_none() {
+    if search_home(home, control, None, &found).is_none() {
         result
             .errors
             .push(format!("{}: cannot be read", home.display()));
@@ -1034,15 +1313,16 @@ pub fn scan_large_files(
 /// `node_modules` folders next to a `package.json`.
 pub fn scan_build_folders(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let matches = Mutex::new(Vec::new());
-    let found = |path: &Path, metadata: &fs::Metadata| {
-        let hit = metadata.is_dir() && is_build_folder(path);
+    let found = |entry: &Entry| {
+        let path = entry.path();
+        let hit = entry.facts.is_dir && is_build_folder(&path);
         if hit {
-            lock(&matches).push((path.to_path_buf(), CleanCategory::BuildFolder));
+            lock(&matches).push((path, CleanCategory::BuildFolder));
         }
         hit
     };
     let mut result = ScanResult::default();
-    if search_home(home, control, &found).is_none() {
+    if search_home(home, control, None, &found).is_none() {
         result
             .errors
             .push(format!("{}: cannot be read", home.display()));
@@ -1055,7 +1335,7 @@ pub fn scan_build_folders(home: &Path, control: &Control) -> ScanResult<CleanIte
     result
 }
 
-fn is_build_folder(path: &Path) -> bool {
+pub(crate) fn is_build_folder(path: &Path) -> bool {
     let is_file = |path: PathBuf| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     match path.file_name().and_then(|name| name.to_str()) {
         Some("target") => is_file(path.join("CACHEDIR.TAG")),
@@ -1068,7 +1348,7 @@ fn is_build_folder(path: &Path) -> bool {
 
 /// True when `path` is inside the home folder, outside Library and Trash,
 /// and not a protected disk-map path.
-fn is_in_searched_home(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_in_searched_home(path: &Path, home: &Path) -> bool {
     if !has_safe_path_text(path) || !path.is_absolute() || has_parent_component(path) {
         return false;
     }
@@ -1112,12 +1392,12 @@ pub fn identity_matches(path: &Path, expected: Option<ItemIdentity>) -> bool {
     expected.is_some_and(|expected| item_identity(path) == Some(expected))
 }
 
-fn has_safe_path_text(path: &Path) -> bool {
+pub(crate) fn has_safe_path_text(path: &Path) -> bool {
     path.to_str()
         .is_some_and(|text| !text.chars().any(|character| character.is_control()))
 }
 
-fn has_parent_component(path: &Path) -> bool {
+pub(crate) fn has_parent_component(path: &Path) -> bool {
     path.components()
         .any(|component| matches!(component, Component::ParentDir))
 }
@@ -1208,6 +1488,25 @@ pub mod tests {
         path
     }
 
+    /// A new, empty folder under target/test-scratch that no other test or
+    /// run uses.
+    pub fn fresh_scratch(name: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch");
+        fs::create_dir_all(&parent).unwrap();
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = parent.join(format!(
+            "{name}-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        fs::canonicalize(path).unwrap()
+    }
+
     #[test]
     fn cleanup_scan_finds_fixture_caches_without_selecting_them() {
         let result = scan_cleanup(&fixture_home(), &go());
@@ -1259,7 +1558,7 @@ pub mod tests {
         let file = fs::File::create(&sparse).unwrap();
         file.set_len(64 * 1024 * 1024).unwrap();
 
-        let size = measure_all(std::slice::from_ref(&folder), &go()).sizes[0];
+        let size = measure_all(std::slice::from_ref(&folder), &go())[0];
         assert!(size.complete);
         assert_eq!(size.bytes, du_bytes(&folder));
         let one_copy = fs::metadata(&original).unwrap().blocks() * 512;
@@ -1278,7 +1577,7 @@ pub mod tests {
             home.join("missing"),
             home.join("Library/Logs/example.log"),
         ];
-        let sizes = measure_all(&paths, &go()).sizes;
+        let sizes = measure_all(&paths, &go());
         assert_eq!(sizes[0].bytes, du_bytes(&paths[0]));
         assert_eq!(sizes[1], Size::default());
         assert_eq!(sizes[2].bytes, du_bytes(&paths[2]));
@@ -1313,44 +1612,110 @@ pub mod tests {
     fn stopped_walk_marks_sizes_incomplete_and_caches_nothing() {
         let stop = Control::default();
         stop.stop();
-        let measured = measure_all(&[fixture_home()], &stop);
-        assert!(!measured.sizes[0].complete);
-        assert!(measured.folders.is_empty());
-        let (_, folders) = analyze_directory(&fixture_home(), &SizeCache::new(), &stop).unwrap();
-        assert!(folders.is_empty());
+        let sizes = measure_all(&[fixture_home()], &stop);
+        assert!(!sizes[0].complete);
+        let home = fixture_home();
+        let tree = measure_tree(&home, &stop).unwrap();
+        let listed = tree.list(&home, &home).unwrap();
+        let folders: Vec<_> = listed
+            .items
+            .iter()
+            .filter(|item| item.is_directory)
+            .collect();
+        assert!(!folders.is_empty());
+        assert!(folders.iter().all(|item| !item.complete));
     }
 
     #[test]
-    fn analyzer_reports_sizes_and_reuses_cached_folders() {
-        let caches = fixture_home().join("Library/Caches");
-        let (result, folders) = analyze_directory(&caches, &SizeCache::new(), &go()).unwrap();
-        assert_eq!(result.items.len(), 2);
-        assert!(result
+    fn disk_tree_lists_any_measured_folder_with_du_sizes() {
+        let home = fixture_home();
+        let tree = measure_tree(&home, &go()).unwrap();
+        for folder in [
+            home.clone(),
+            home.join("Library"),
+            home.join("Library/Caches"),
+        ] {
+            assert!(tree.covers(&folder), "{}", folder.display());
+            let listed = tree.list(&folder, &home).unwrap();
+            assert!(listed.errors.is_empty(), "{:?}", listed.errors);
+            assert!(!listed.items.is_empty());
+            for item in &listed.items {
+                assert_eq!(item.bytes, du_bytes(&item.path), "{}", item.path.display());
+                assert!(item.complete && item.identity.is_some() && !item.selected);
+            }
+            assert!(listed
+                .items
+                .windows(2)
+                .all(|pair| pair[0].bytes >= pair[1].bytes));
+        }
+        assert!(!tree.covers(&home.join("missing")));
+        assert!(!tree.covers(home.parent().unwrap()));
+        assert!(tree.list(&home.join("missing"), &home).is_err());
+        let listed = tree.list(&home, &home).unwrap();
+        let library = listed.items.iter().find(|item| item.name == "Library");
+        assert!(library.is_some_and(|item| item.protected));
+    }
+
+    #[test]
+    fn disk_tree_keeps_large_files_and_draws_the_largest_children_inside_folders() {
+        let home = scratch("tree-home");
+        let big = home.join("media/films/big.bin");
+        fs::create_dir_all(big.parent().unwrap()).unwrap();
+        fs::write(&big, vec![5_u8; 3_000_000]).unwrap();
+        fs::write(home.join("media/films/small.txt"), "small").unwrap();
+        fs::write(home.join("media/notes.bin"), vec![6_u8; 1_500_000]).unwrap();
+        let tree = measure_tree(&home, &go()).unwrap();
+        let listed = tree.list(&home, &home).unwrap();
+        let media = listed
             .items
             .iter()
-            .all(|item| item.is_directory && item.complete));
-        for item in &result.items {
-            assert_eq!(item.bytes, du_bytes(&item.path));
-            assert!(item.identity.is_some());
-        }
-        assert_eq!(folders.last().unwrap().0, caches);
+            .find(|item| item.name == "media")
+            .unwrap();
+        assert_eq!(media.bytes, du_bytes(&media.path));
+        let names = |nested: &[DiskNested]| -> Vec<String> {
+            nested.iter().map(|item| item.name.clone()).collect()
+        };
+        assert_eq!(names(&media.nested), ["films", "notes.bin"]);
+        let films = &media.nested[0];
+        assert!(films.is_directory && films.path == home.join("media/films"));
+        assert_eq!(films.bytes, du_bytes(&films.path));
+        assert_eq!(
+            names(&films.nested),
+            ["big.bin"],
+            "small files only add size"
+        );
+        assert!(!films.nested[0].is_directory && films.nested[0].nested.is_empty());
+    }
 
-        let mut cache = SizeCache::new();
-        let alpha = caches.join("com.example.alpha");
-        cache.insert(
-            alpha.clone(),
-            Size {
-                bytes: 123_456,
-                complete: true,
-            },
-        );
-        let (result, _) = analyze_directory(&caches, &cache, &go()).unwrap();
-        let item = result.items.iter().find(|item| item.path == alpha).unwrap();
-        assert_eq!(item.bytes, 123_456);
-        assert!(
-            item.identity.is_some(),
-            "identity is read fresh, not cached"
-        );
+    #[test]
+    fn disk_tree_forgets_a_moved_item_and_shrinks_the_folders_that_held_it() {
+        let home = scratch("tree-remove");
+        fs::create_dir_all(home.join("a/b")).unwrap();
+        fs::write(home.join("a/b/large.bin"), vec![1_u8; 2_000_000]).unwrap();
+        fs::write(home.join("a/b/tiny.txt"), vec![2_u8; 9_000]).unwrap();
+        fs::write(home.join("a/keep.bin"), vec![3_u8; 1_200_000]).unwrap();
+        let mut tree = measure_tree(&home, &go()).unwrap();
+        let size = |tree: &DiskTree, folder: &Path, name: &str| {
+            let listed = tree.list(folder, &home).unwrap();
+            listed
+                .items
+                .iter()
+                .find(|item| item.name == name)
+                .unwrap()
+                .bytes
+        };
+        let before = size(&tree, &home, "a");
+        let large = du_bytes(&home.join("a/b/large.bin"));
+        let tiny = du_bytes(&home.join("a/b/tiny.txt"));
+        tree.remove(&home.join("a/b/large.bin"), 0);
+        assert_eq!(size(&tree, &home, "a"), before - large);
+        tree.remove(&home.join("a/b/tiny.txt"), tiny);
+        assert_eq!(size(&tree, &home, "a"), before - large - tiny);
+        assert_eq!(size(&tree, &home.join("a"), "b"), 0);
+        tree.remove(&home.join("a/b"), 0);
+        assert!(!tree.covers(&home.join("a/b")));
+        tree.remove(Path::new("/etc/hosts"), 5);
+        assert_eq!(size(&tree, &home, "a"), before - large - tiny);
     }
 
     #[test]
@@ -1425,7 +1790,7 @@ pub mod tests {
     #[test]
     fn installer_scan_finds_images_and_bundle_packages_two_levels_deep_only() {
         let home = fixture_home();
-        let result = scan_installers(&home, &go());
+        let result = scan_installers_in(&home, &home.join("Applications"), &go());
         let mut names: Vec<_> = result.items.iter().map(|item| item.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -1473,6 +1838,76 @@ pub mod tests {
     }
 
     #[test]
+    fn installer_scan_lists_ipsw_files_and_install_macos_apps_but_not_other_apps() {
+        let root = fresh_scratch("installers-macos");
+        let home = root.join("home");
+        let applications = root.join("Applications");
+        for folder in [
+            "home/Applications/Install macOS Sonoma.app/Contents",
+            "home/Applications/Utilities/Install macOS Deep.app/Contents",
+            "home/Applications/Editor.app/Contents",
+            "home/Downloads/Install macOS Tahoe.app/Contents",
+            "home/Downloads/Normal.app/Contents",
+            "home/Downloads/sub",
+            "Applications/Install macOS Sequoia.app/Contents",
+            "Applications/Install Something.app/Contents",
+            "Applications/Install macOS Inner.dmg.app/Contents",
+            "Applications/Normal.app/Contents",
+        ] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for file in [
+            "home/Downloads/iPhone.ipsw",
+            "home/Downloads/sub/Mac.IPSW",
+            "home/Downloads/Normal.app/Contents/Hidden.ipsw",
+            "home/Downloads/Install macOS File.app",
+            "Applications/Normal.app/Contents/Inside.ipsw",
+        ] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        let result = scan_installers_in(&home, &applications, &go());
+        let mut names: Vec<_> = result.items.iter().map(|item| item.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "Install macOS Inner.dmg.app",
+                "Install macOS Sequoia.app",
+                "Install macOS Sonoma.app",
+                "Install macOS Tahoe.app",
+                "Mac.IPSW",
+                "iPhone.ipsw",
+            ],
+            "{result:?}"
+        );
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        for item in &result.items {
+            assert!(
+                is_safe_installer_path_in(&item.path, &home, &applications),
+                "{}",
+                item.path.display()
+            );
+            assert_eq!(item.bytes, du_bytes(&item.path));
+        }
+        for rejected in [
+            "Applications/Normal.app",
+            "Applications/Install Something.app",
+            "Applications/Normal.app/Contents/Inside.ipsw",
+            "home/Applications/Editor.app",
+            "home/Applications/Utilities/Install macOS Deep.app",
+            "home/Downloads/Normal.app",
+            "home/Downloads/Normal.app/Contents/Hidden.ipsw",
+            "home/Downloads/Install macOS File.app",
+            "Applications/Missing.ipsw",
+        ] {
+            assert!(
+                !is_safe_installer_path_in(&root.join(rejected), &home, &applications),
+                "{rejected}"
+            );
+        }
+    }
+
+    #[test]
     fn analyzer_protects_home_structure_and_credentials() {
         let home = fixture_home();
         for protected in ["", "Library", "Downloads", "Desktop", ".ssh/id_ed25519"] {
@@ -1501,6 +1936,63 @@ pub mod tests {
             &home.join("Library/Caches/com.example.alpha"),
             &home
         ));
+    }
+
+    #[test]
+    fn outside_home_only_items_inside_shared_areas_can_move() {
+        let home = fixture_home();
+        for movable in [
+            "/Applications/Example.app",
+            "/Library/Caches/com.example.alpha",
+            "/Users/Shared/old-installer.dmg",
+            "/library/caches/Com.Example.Alpha",
+        ] {
+            assert!(
+                !is_protected_disk_path(Path::new(movable), &home),
+                "{movable}"
+            );
+        }
+        for protected in [
+            "/Applications",
+            "/Applications/Utilities",
+            "/Library",
+            "/Library/Caches",
+            "/Library/Keychains/System.keychain",
+            "/LIBRARY/KEYCHAINS/System.keychain",
+            "/Library/Preferences/com.example.plist",
+            "/Library/LaunchDaemons/com.example.plist",
+            "/Library/LaunchAgents/com.example.plist",
+            "/Library/Security/item",
+            "/Library/Apple/item",
+            "/Library/Caches/missing-folder/item",
+            "/System/Library/CoreServices",
+            "/usr/bin/true",
+            "/usr/local",
+            "/private/etc/hosts",
+            "/private/var/db/item",
+            "/Users",
+            "/Users/Shared",
+            "/Users/someone-else",
+            "/Users/someone-else/Documents",
+            "/Volumes",
+            "/Applications/../System/Library",
+        ] {
+            assert!(
+                is_protected_disk_path(Path::new(protected), &home),
+                "{protected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_out_of_the_home_folder_does_not_carry_its_permission_along() {
+        let home = fs::canonicalize(scratch("guard-home")).unwrap();
+        fs::create_dir_all(home.join("real")).unwrap();
+        if fs::symlink_metadata(home.join("system")).is_err() {
+            std::os::unix::fs::symlink("/System", home.join("system")).unwrap();
+        }
+        assert!(!is_protected_disk_path(&home.join("real/file"), &home));
+        assert!(is_protected_disk_path(&home.join("system/Library"), &home));
     }
 
     #[test]
@@ -1596,6 +2088,52 @@ pub mod tests {
             assert!(
                 !is_safe_build_folder_path(&home.join(rejected), &home),
                 "{rejected}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_tree_prints_sizes_and_moves_nothing() {
+        let roots = std::env::var_os("MACCLEANUP_BENCH_ROOTS").unwrap();
+        for root in std::env::split_paths(&roots) {
+            let control = go();
+            let started = std::time::Instant::now();
+            let tree = measure_tree(&root, &control).unwrap();
+            let elapsed = started.elapsed();
+            let listed = tree.list(&root, &root).unwrap();
+            let total: u64 = listed.items.iter().map(|item| item.bytes).sum();
+            println!(
+                "{}\t{:.3} s\t{} entries\t{} folders and large files\t{total} bytes",
+                root.display(),
+                elapsed.as_secs_f64(),
+                control.progress().checked,
+                tree.nodes.len()
+            );
+            for item in &listed.items {
+                println!("item\t{}\t{}\t{}", item.bytes, item.complete, item.name);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_measure_prints_timing_and_moves_nothing() {
+        let roots: Vec<PathBuf> = match std::env::var_os("MACCLEANUP_BENCH_ROOTS") {
+            Some(list) => std::env::split_paths(&list).collect(),
+            None => vec![PathBuf::from(std::env::var("HOME").unwrap())],
+        };
+        for run in 1..=4 {
+            let control = go();
+            let started = std::time::Instant::now();
+            let sizes = measure_all(&roots, &control);
+            let elapsed = started.elapsed();
+            let entries = control.progress().checked;
+            let bytes: u64 = sizes.iter().map(|size| size.bytes).sum();
+            println!(
+                "run {run}\t{:.3} s\t{entries} entries\t{:.0} entries/s\t{bytes} bytes",
+                elapsed.as_secs_f64(),
+                entries as f64 / elapsed.as_secs_f64()
             );
         }
     }

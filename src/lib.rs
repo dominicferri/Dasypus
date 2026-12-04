@@ -1,5 +1,11 @@
+pub mod ai_leftovers;
+pub mod duplicates;
+pub mod entries;
+pub mod homebrew;
 pub mod leftovers;
 pub mod model;
 pub mod scanner;
 pub mod system;
+pub mod terminal_chats;
 pub mod trash;
+pub mod virtual_machines;

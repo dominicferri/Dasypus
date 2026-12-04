@@ -1,19 +1,24 @@
 //! Application state and background jobs, independent of drawing.
 
+use maccleanup::ai_leftovers::scan_ai_leftovers;
+use maccleanup::duplicates::scan_duplicates;
+use maccleanup::homebrew::{
+    command_line, run_uninstall, scan_homebrew, uninstall_commands, BrewItem, BrewRunner,
+    HomebrewRoots, HomebrewScan, Refusal, SystemBrew, UninstallReport,
+};
 use maccleanup::leftovers::scan_leftovers;
 use maccleanup::model::{format_bytes, AppItem, CleanItem, DiskItem, OperationResult};
 use maccleanup::scanner::Control;
-#[cfg(test)]
-use maccleanup::scanner::Size;
 use maccleanup::scanner::{
-    analyze_directory, is_protected_disk_path, scan_apps, scan_build_folders, scan_cleanup,
-    scan_installers, scan_large_files, DiskScan, ScanResult, SizeCache, LARGE_FILE_AGE,
-    LARGE_FILE_BYTES,
+    is_protected_disk_path, measure_tree, scan_apps, scan_build_folders, scan_cleanup,
+    scan_installers, scan_large_files, DiskTree, ScanResult, LARGE_FILE_AGE, LARGE_FILE_BYTES,
 };
 use maccleanup::system::{
     self, Breakdown, CpuSample, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
 };
-use maccleanup::trash::{related_app_data, trash_apps, trash_disk_item, trash_items};
+use maccleanup::terminal_chats::{scan_terminal_chats, trash_conversations, Conversation};
+use maccleanup::trash::{related_app_data, trash_apps, trash_disk_items, trash_items};
+use maccleanup::virtual_machines::scan_virtual_machines;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -28,6 +33,14 @@ pub const CPU_WINDOW: Duration = Duration::from_secs(30);
 pub const CPU_MIN_WINDOW: Duration = Duration::from_secs(20);
 pub const CPU_BUSY_PERCENT: f64 = 80.0;
 
+pub const CHAT_NOTES: [&str; 3] = [
+    "Conversations in use are skipped.",
+    "Prompt history files and each tool's own index are not changed, so a tool may still list a moved conversation or recall its prompts.",
+    "Put Back in the Trash restores a conversation.",
+];
+
+pub const HOMEBREW_WARNING: &str = "This runs brew uninstall. It is not a move to the Trash, and Put Back will not work. To get an item back, install it again with brew install.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Section {
     Overview,
@@ -36,15 +49,20 @@ pub enum Section {
     Applications,
     Installers,
     LargeFiles,
+    Duplicates,
     BuildFolders,
     Leftovers,
+    AiLeftovers,
+    TerminalChats,
+    Homebrew,
+    VirtualMachines,
     Disk,
     Status,
     Activity,
 }
 
 impl Section {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 16;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Overview,
         Self::Storage,
@@ -52,8 +70,13 @@ impl Section {
         Self::Applications,
         Self::Installers,
         Self::LargeFiles,
+        Self::Duplicates,
         Self::BuildFolders,
         Self::Leftovers,
+        Self::AiLeftovers,
+        Self::TerminalChats,
+        Self::Homebrew,
+        Self::VirtualMachines,
         Self::Disk,
         Self::Status,
         Self::Activity,
@@ -67,8 +90,13 @@ impl Section {
             Self::Applications => "Applications",
             Self::Installers => "Installer files",
             Self::LargeFiles => "Large old files",
+            Self::Duplicates => "Duplicate files",
             Self::BuildFolders => "Build folders",
             Self::Leftovers => "Leftovers",
+            Self::AiLeftovers => "AI leftovers",
+            Self::TerminalChats => "Terminal chats",
+            Self::Homebrew => "Homebrew",
+            Self::VirtualMachines => "Virtual machines",
             Self::Disk => "Disk map",
             Self::Status => "System",
             Self::Activity => "Activity",
@@ -81,13 +109,18 @@ impl Section {
             Self::Storage => "Everything on your startup disk, part by part. Click a part to see what it holds.",
             Self::Clean => "Tick the items you want to clear, then move them to Trash.",
             Self::Applications => "Uninstall moves the app and its exact caches and logs. Settings and app data move only if you tick them.",
-            Self::Installers => "Disk images and packages left in Downloads, Desktop, Documents, Public, and iCloud Downloads.",
+            Self::Installers => "Disk images, packages, and IPSW files left in Downloads, Desktop, Documents, Public, and iCloud Downloads, and Install macOS apps in the Applications folders.",
             Self::LargeFiles => "Files of 1 GB or more, unchanged for 6 months, anywhere in your home folder outside Library.",
+            Self::Duplicates => "Files of 1 MB or more with exactly the same contents in Desktop, Documents, and Downloads. The oldest copy of each group stays; tick the other copies to move them to Trash.",
             Self::BuildFolders => "Cargo target and npm node_modules folders in your projects. Your build tools make them again.",
             Self::Leftovers => "Startup items whose program is gone, and settings, data, and helpers that no installed app uses.",
-            Self::Disk => "The largest items in a folder, drawn to scale. Double-click a folder to open it.",
+            Self::AiLeftovers => "Caches and temporary files of AI tools, and data of AI apps that are not installed. Settings, keys, models, and saved conversations are never listed.",
+            Self::TerminalChats => "Saved conversations of command-line AI assistants. Tick one, a tool, or all of them to move them to Trash. Conversations in use and stores kept in a database are shown but never moved.",
+            Self::VirtualMachines => "Virtual machines, simulator devices, and Docker and OrbStack data. Docker and OrbStack data is shown but never moved.",
+            Self::Homebrew => "Old versions and downloads, unused taps, cask records whose app is gone, and large formulae nothing depends on. Removing one runs brew uninstall; it does not go to the Trash.",
+            Self::Disk => "A folder drawn to scale, with the largest items inside each folder. Double-click to open one. Tick items, or Command-click them, to move them to Trash.",
             Self::Status => "Memory, storage, and load. Updates every 2 seconds.",
-            Self::Activity => "Everything MacCleanUp moved to Trash since it opened.",
+            Self::Activity => "Everything MacCleanUp moved to Trash or uninstalled since it opened.",
         }
     }
 
@@ -116,8 +149,11 @@ impl Section {
             Self::Clean
                 | Self::Installers
                 | Self::LargeFiles
+                | Self::Duplicates
                 | Self::BuildFolders
                 | Self::Leftovers
+                | Self::AiLeftovers
+                | Self::VirtualMachines
         )
     }
 }
@@ -148,7 +184,9 @@ pub struct Notice {
 pub enum PendingAction {
     Items(Section),
     Applications,
-    Disk(DiskItem, PathBuf),
+    Disk(Vec<DiskItem>, PathBuf),
+    Homebrew(Vec<BrewItem>),
+    Chats(Vec<Conversation>),
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +213,7 @@ type ItemScan = fn(&Path, &Control) -> ScanResult<CleanItem>;
 #[derive(Debug)]
 enum WorkerMessage {
     Items(u64, Section, ScanResult<CleanItem>),
+    Chats(u64, ScanResult<Conversation>),
     Applications(u64, ScanResult<AppItem>),
     Overview(
         u64,
@@ -183,9 +222,15 @@ enum WorkerMessage {
         Option<VolumeUsage>,
     ),
     Breakdown(u64, Option<VolumeUsage>, Breakdown),
-    Disk(u64, PathBuf, DiskScan),
+    Disk(
+        u64,
+        PathBuf,
+        std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
+    ),
     Storage(u64, StorageExtras, Option<VolumeUsage>),
     Operation(u64, Section, Vec<(String, u64)>, OperationResult),
+    Homebrew(u64, HomebrewScan),
+    BrewRun(u64, UninstallReport),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -197,8 +242,19 @@ pub struct State {
     pub app_items: Vec<AppItem>,
     pub installer_items: Vec<CleanItem>,
     pub large_items: Vec<CleanItem>,
+    /// Duplicate groups in scan order, each kept copy first.
+    pub duplicate_items: Vec<CleanItem>,
     pub build_items: Vec<CleanItem>,
     pub leftover_items: Vec<CleanItem>,
+    pub ai_items: Vec<CleanItem>,
+    pub chats: Vec<Conversation>,
+    /// The Terminal chats "Older than" choice in days; None shows all.
+    pub chat_age: Option<u64>,
+    pub vm_items: Vec<CleanItem>,
+    /// The latest Homebrew scan; its items carry the selection.
+    pub homebrew: HomebrewScan,
+    /// Runs `brew`; None when Homebrew is not installed.
+    pub brew: Option<Arc<dyn BrewRunner>>,
     /// Installed app names by lowercased bundle ID, for cache folder names.
     pub app_names: HashMap<String, String>,
     pub disk_items: Vec<DiskItem>,
@@ -223,8 +279,8 @@ pub struct State {
     pub scan_errors: [Vec<String>; Section::COUNT],
     pub activity: Vec<ActivityEntry>,
     pub path_draft: String,
-    /// Folder sizes the disk map already measured, shared with workers.
-    pub size_cache: Arc<SizeCache>,
+    /// The folders the disk map already measured, shared with workers.
+    pub disk_tree: Option<Arc<DiskTree>>,
     loaded: [bool; Section::COUNT],
     /// Set when the person stops a scan, so it does not restart by itself.
     stopped: [bool; Section::COUNT],
@@ -261,8 +317,19 @@ impl State {
             app_items: Vec::new(),
             installer_items: Vec::new(),
             large_items: Vec::new(),
+            duplicate_items: Vec::new(),
             build_items: Vec::new(),
             leftover_items: Vec::new(),
+            ai_items: Vec::new(),
+            chats: Vec::new(),
+            chat_age: None,
+            vm_items: Vec::new(),
+            homebrew: HomebrewScan::default(),
+            brew: if cfg!(test) {
+                None
+            } else {
+                SystemBrew::find().map(|brew| Arc::new(brew) as Arc<dyn BrewRunner>)
+            },
             app_names: HashMap::new(),
             disk_items: Vec::new(),
             focus: [None; Section::COUNT],
@@ -279,7 +346,7 @@ impl State {
             notice: None,
             scan_errors: Default::default(),
             activity: Vec::new(),
-            size_cache: Arc::default(),
+            disk_tree: None,
             loaded: [false; Section::COUNT],
             stopped: [false; Section::COUNT],
             status_read_at: None,
@@ -321,8 +388,11 @@ impl State {
             Section::Clean => Some(&self.clean_items),
             Section::Installers => Some(&self.installer_items),
             Section::LargeFiles => Some(&self.large_items),
+            Section::Duplicates => Some(&self.duplicate_items),
             Section::BuildFolders => Some(&self.build_items),
             Section::Leftovers => Some(&self.leftover_items),
+            Section::AiLeftovers => Some(&self.ai_items),
+            Section::VirtualMachines => Some(&self.vm_items),
             _ => None,
         }
     }
@@ -332,8 +402,11 @@ impl State {
             Section::Clean => Some(&mut self.clean_items),
             Section::Installers => Some(&mut self.installer_items),
             Section::LargeFiles => Some(&mut self.large_items),
+            Section::Duplicates => Some(&mut self.duplicate_items),
             Section::BuildFolders => Some(&mut self.build_items),
             Section::Leftovers => Some(&mut self.leftover_items),
+            Section::AiLeftovers => Some(&mut self.ai_items),
+            Section::VirtualMachines => Some(&mut self.vm_items),
             _ => None,
         }
     }
@@ -438,7 +511,7 @@ impl State {
         self.stopped[section.index()] = false;
         if section == Section::Disk {
             // "Measure again" means fresh numbers, not remembered ones.
-            self.size_cache = Arc::default();
+            self.disk_tree = None;
         }
         self.start_scan(section);
     }
@@ -455,8 +528,13 @@ impl State {
             Section::LargeFiles => Some(("Looking for large old files", |home, cancel| {
                 scan_large_files(home, LARGE_FILE_BYTES, LARGE_FILE_AGE, cancel)
             })),
+            Section::Duplicates => Some(("Looking for duplicate files", scan_duplicates)),
             Section::BuildFolders => Some(("Looking for build folders", scan_build_folders)),
             Section::Leftovers => Some(("Looking for leftovers", scan_leftovers)),
+            Section::AiLeftovers => Some(("Looking for AI leftovers", scan_ai_leftovers)),
+            Section::VirtualMachines => {
+                Some(("Looking for virtual machines", scan_virtual_machines))
+            }
             _ => None,
         };
         if let Some((label, scan)) = list {
@@ -466,6 +544,13 @@ impl State {
             return;
         }
         match section {
+            Section::TerminalChats => self.spawn(
+                "Looking for terminal chats",
+                vec![section],
+                move |generation, cancel| {
+                    WorkerMessage::Chats(generation, scan_terminal_chats(&home, cancel))
+                },
+            ),
             Section::Applications => self.spawn(
                 "Measuring installed apps",
                 vec![section],
@@ -474,6 +559,21 @@ impl State {
                 },
             ),
             Section::Disk => self.open_folder(self.disk_root.clone()),
+            Section::Homebrew => {
+                if let Some(brew) = self.brew.clone() {
+                    self.spawn(
+                        "Reading Homebrew",
+                        vec![section],
+                        move |generation, cancel| {
+                            let roots = HomebrewRoots::for_home(&home);
+                            WorkerMessage::Homebrew(
+                                generation,
+                                scan_homebrew(brew.as_ref(), &roots, cancel),
+                            )
+                        },
+                    );
+                }
+            }
             Section::Status | Section::Storage => {
                 self.read_status();
                 self.spawn(
@@ -552,11 +652,24 @@ impl State {
         self.path_draft = tilde_path(&root, &self.home);
         self.disk_root = root.clone();
         let label = format!("Measuring {}", tilde_path(&root, &self.home));
-        let cache = Arc::clone(&self.size_cache);
+        let measured = self.disk_tree.clone().filter(|tree| tree.covers(&root));
+        let home = self.home.clone();
         self.spawn(label, vec![Section::Disk], move |generation, cancel| {
-            let result = analyze_directory(&root, &cache, cancel);
+            let tree = match measured {
+                Some(tree) => Ok(tree),
+                None => measure_tree(&root, cancel).map(Arc::new),
+            };
+            let result = tree.and_then(|tree| Ok((tree.list(&root, &home)?, tree)));
             WorkerMessage::Disk(generation, root, result)
         });
+    }
+
+    pub fn open_home(&mut self) {
+        self.open_folder(self.home.clone());
+    }
+
+    pub fn open_startup_disk(&mut self) {
+        self.open_folder(PathBuf::from("/"));
     }
 
     /// Opens the folder typed in the path field. Accepts `~` for home.
@@ -640,12 +753,15 @@ impl State {
         while let Ok(message) = self.receiver.try_recv() {
             let generation = match &message {
                 WorkerMessage::Items(generation, ..)
+                | WorkerMessage::Chats(generation, _)
                 | WorkerMessage::Applications(generation, _)
                 | WorkerMessage::Overview(generation, ..)
                 | WorkerMessage::Breakdown(generation, ..)
                 | WorkerMessage::Disk(generation, ..)
                 | WorkerMessage::Storage(generation, ..)
-                | WorkerMessage::Operation(generation, ..) => *generation,
+                | WorkerMessage::Operation(generation, ..)
+                | WorkerMessage::Homebrew(generation, _)
+                | WorkerMessage::BrewRun(generation, _) => *generation,
             };
             if generation != self.generation {
                 continue;
@@ -653,6 +769,7 @@ impl State {
             self.busy = None;
             // The finished job's counts must not show under the next one.
             self.control = Arc::default();
+            let mut refresh_failed = false;
             let message = match message {
                 WorkerMessage::Items(_, section, result) => {
                     let count = result.items.len();
@@ -660,6 +777,11 @@ impl State {
                         *items = result.items;
                     }
                     self.finish_scan(section, count, result.errors)
+                }
+                WorkerMessage::Chats(_, result) => {
+                    let count = result.items.len();
+                    self.chats = result.items;
+                    self.finish_scan(Section::TerminalChats, count, result.errors)
                 }
                 WorkerMessage::Applications(_, result) => self.finish_apps(result),
                 WorkerMessage::Overview(_, clean, apps, volumes) => {
@@ -685,10 +807,21 @@ impl State {
                     self.finish_operation(section, moves, result);
                     continue;
                 }
+                WorkerMessage::Homebrew(_, scan) => {
+                    let count = scan.items.len();
+                    refresh_failed = !scan.errors.is_empty();
+                    self.homebrew.items = scan.items;
+                    self.finish_scan(Section::Homebrew, count, scan.errors)
+                }
+                WorkerMessage::BrewRun(_, report) => {
+                    self.finish_brew_run(report);
+                    continue;
+                }
             };
             // A rescan after a Trash operation keeps the operation's outcome
             // visible instead of replacing it with the scan count.
             self.message = match self.operation_summary.take() {
+                Some(summary) if refresh_failed => format!("{summary} {message}"),
                 Some(summary) => format!("{summary} List refreshed."),
                 None => message,
             };
@@ -708,12 +841,16 @@ impl State {
         self.finish_scan(Section::Applications, self.app_items.len(), result.errors)
     }
 
-    fn finish_disk(&mut self, root: &Path, result: DiskScan) -> String {
+    fn finish_disk(
+        &mut self,
+        root: &Path,
+        result: std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
+    ) -> String {
         let index = Section::Disk.index();
         match result {
-            Ok((scan, folders)) => {
+            Ok((scan, tree)) => {
                 self.disk_items = scan.items;
-                Arc::make_mut(&mut self.size_cache).extend(folders);
+                self.disk_tree = Some(tree);
                 self.focus[index] = (!self.disk_items.is_empty()).then_some(0);
                 let mut text = format!(
                     "{} in {}",
@@ -755,17 +892,28 @@ impl State {
         text
     }
 
-    /// Forgets remembered sizes of the moved paths, what was inside them,
-    /// and every folder that contained them.
+    /// Takes the moved paths out of the measured disk map folders and the
+    /// app lists. When the map cannot be corrected, it is measured again
+    /// the next time a folder opens.
     fn invalidate(&mut self, moved: &[PathBuf]) {
         if moved.is_empty() {
             return;
         }
-        Arc::make_mut(&mut self.size_cache).retain(|cached, _| {
-            !moved
+        let size = |path: &PathBuf| {
+            self.disk_items
                 .iter()
-                .any(|path| path.starts_with(cached) || cached.starts_with(path))
-        });
+                .find(|item| &item.path == path)
+                .map(|item| item.bytes)
+        };
+        let sizes: Option<Vec<u64>> = moved.iter().map(size).collect();
+        match (self.disk_tree.as_mut().and_then(Arc::get_mut), sizes) {
+            (Some(tree), Some(sizes)) => {
+                for (path, bytes) in moved.iter().zip(sizes) {
+                    tree.remove(path, bytes);
+                }
+            }
+            _ => self.disk_tree = None,
+        }
         for app in &mut self.app_items {
             app.related.retain(|related| !moved.contains(&related.path));
             app.data.retain(|data| !moved.contains(&data.path));
@@ -830,9 +978,63 @@ impl State {
         self.scan(section);
     }
 
+    fn finish_brew_run(&mut self, report: UninstallReport) {
+        let failed = report.ran.iter().filter(|record| !record.success).count();
+        let ran = plural(report.ran.len(), "brew command", "brew commands");
+        let summary = if failed == 0 && report.refused.is_empty() {
+            format!("Ran {ran} ({} removed).", format_bytes(report.bytes))
+        } else {
+            format!(
+                "Ran {ran}; {failed} failed, {} refused.",
+                report.refused.len()
+            )
+        };
+        let mut details = Vec::new();
+        for record in &report.ran {
+            details.push(format!("{}: {}", record.command, record.status));
+            details.extend(record.output.iter().map(|line| format!("    {line}")));
+        }
+        details.extend(
+            report
+                .refused
+                .iter()
+                .map(|reason| format!("Refused: {reason}")),
+        );
+        if failed > 0 || !report.refused.is_empty() {
+            let mut lines: Vec<String> = report
+                .ran
+                .iter()
+                .filter(|record| !record.success)
+                .map(|record| format!("{} failed ({}).", record.command, record.status))
+                .collect();
+            lines.extend(report.refused.iter().cloned());
+            self.notice = Some(Notice {
+                title: "Some Homebrew items need your attention".to_string(),
+                lines,
+            });
+        }
+        self.activity.insert(
+            0,
+            ActivityEntry {
+                when: SystemTime::now(),
+                summary: summary.clone(),
+                details,
+                failed: failed > 0 || !report.refused.is_empty(),
+            },
+        );
+        if report.ran.iter().any(|record| record.success) {
+            self.breakdown = None;
+        }
+        self.message = summary.clone();
+        self.operation_summary = Some(summary);
+        self.scan(Section::Homebrew);
+    }
+
     pub fn len(&self, section: Section) -> usize {
         match section {
             Section::Applications => self.app_items.len(),
+            Section::Homebrew => self.homebrew.items.len(),
+            Section::TerminalChats => self.chats.len(),
             Section::Disk => self.disk_items.len(),
             Section::Activity => self.activity.len(),
             section => self.items(section).map_or(0, Vec::len),
@@ -850,6 +1052,13 @@ impl State {
     pub fn is_selected(&self, index: usize) -> bool {
         match self.section {
             Section::Applications => self.app_items.get(index).is_some_and(|app| app.selected),
+            Section::Disk => self.disk_items.get(index).is_some_and(|item| item.selected),
+            Section::Homebrew => self
+                .homebrew
+                .items
+                .get(index)
+                .is_some_and(|item| item.selected),
+            Section::TerminalChats => self.chats.get(index).is_some_and(|chat| chat.selected),
             section => self
                 .items(section)
                 .and_then(|items| items.get(index))
@@ -857,13 +1066,28 @@ impl State {
         }
     }
 
-    /// Selectable lists for the current section. Disk items are reviewed one
-    /// at a time, so they have no selection.
+    /// Ticks or clears one item of the current section. A protected disk
+    /// or Homebrew item stays clear.
     pub fn toggle(&mut self, index: usize) {
         match self.section {
+            Section::Disk => {
+                if let Some(item) = self.disk_items.get_mut(index) {
+                    item.selected = !item.selected && !item.protected;
+                }
+            }
+            Section::Homebrew => {
+                if let Some(item) = self.homebrew.items.get_mut(index) {
+                    item.selected = !item.selected && item.protected.is_none();
+                }
+            }
             Section::Applications => {
                 if let Some(app) = self.app_items.get_mut(index) {
                     app.selected = !app.selected;
+                }
+            }
+            Section::TerminalChats => {
+                if let Some(chat) = self.chats.get_mut(index) {
+                    chat.selected = !chat.selected && chat.can_move();
                 }
             }
             section => {
@@ -871,10 +1095,51 @@ impl State {
                     .items_mut(section)
                     .and_then(|items| items.get_mut(index))
                 {
-                    item.selected = !item.selected;
+                    item.selected = !item.selected && item.category.can_move();
                 }
             }
         }
+    }
+
+    /// False for a list item MacCleanUp shows but never moves.
+    pub fn can_tick(&self, index: usize) -> bool {
+        match self.section {
+            Section::Homebrew => self
+                .homebrew
+                .items
+                .get(index)
+                .is_some_and(|item| item.protected.is_none()),
+            Section::Disk => self
+                .disk_items
+                .get(index)
+                .is_some_and(|item| !item.protected),
+            Section::TerminalChats => self.chats.get(index).is_some_and(Conversation::can_move),
+            section => self
+                .items(section)
+                .and_then(|items| items.get(index))
+                .is_none_or(|item| item.category.can_move()),
+        }
+    }
+
+    /// The Terminal chats rows the filter and the "Older than" choice let
+    /// through, in scan order: grouped by tool, newest first.
+    pub fn visible_chats(&self) -> Vec<usize> {
+        let filter = self.filter[Section::TerminalChats.index()].to_lowercase();
+        let cutoff = self
+            .chat_age
+            .and_then(|days| SystemTime::now().checked_sub(Duration::from_secs(days * 86_400)));
+        (0..self.chats.len())
+            .filter(|&index| {
+                let chat = &self.chats[index];
+                let matches = filter.is_empty()
+                    || [chat.tool.name(), &chat.project, &chat.name()]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&filter));
+                let old_enough = cutoff
+                    .is_none_or(|cutoff| chat.changed.is_some_and(|changed| changed <= cutoff));
+                matches && old_enough
+            })
+            .collect()
     }
 
     /// Ticks or clears "also move settings and app data" for one app.
@@ -887,8 +1152,13 @@ impl State {
     /// Selects every item in `indices` unless all are already selected, in
     /// which case it clears them.
     pub fn toggle_all(&mut self, indices: &[usize]) {
+        let indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&index| self.can_tick(index))
+            .collect();
         let select = indices.iter().any(|&index| !self.is_selected(index));
-        for &index in indices {
+        for &index in &indices {
             if self.is_selected(index) != select {
                 self.toggle(index);
             }
@@ -905,6 +1175,22 @@ impl State {
                 .iter()
                 .filter(|item| item.selected)
                 .map(|item| item.bytes)),
+            Section::Disk => sum(&mut self
+                .disk_items
+                .iter()
+                .filter(|item| item.selected)
+                .map(|item| item.bytes)),
+            Section::Homebrew => sum(&mut self
+                .homebrew
+                .items
+                .iter()
+                .filter(|item| item.selected)
+                .map(|item| item.bytes)),
+            Section::TerminalChats => sum(&mut self
+                .chats
+                .iter()
+                .filter(|chat| chat.selected)
+                .map(|chat| chat.bytes)),
             section => self.items(section).map_or((0, 0), |items| {
                 sum(&mut items
                     .iter()
@@ -963,30 +1249,92 @@ impl State {
                 }
             }
             Section::Disk => {
-                let Some(item) = self
-                    .focus_index()
-                    .and_then(|index| self.disk_items.get(index))
-                else {
-                    self.message = "Select an item on the map first.".to_string();
+                let selected: Vec<DiskItem> = self
+                    .disk_items
+                    .iter()
+                    .filter(|item| item.selected)
+                    .cloned()
+                    .collect();
+                let Some(confirmation) = self.disk_confirmation(selected) else {
                     return;
                 };
-                if is_protected_disk_path(&item.path, &home) {
-                    self.message = format!(
-                        "{} is protected. MacCleanUp does not move it to Trash.",
-                        item.name
-                    );
+                confirmation
+            }
+            Section::Homebrew => {
+                let chosen: Vec<BrewItem> = self
+                    .homebrew
+                    .items
+                    .iter()
+                    .filter(|item| item.selected)
+                    .cloned()
+                    .collect();
+                let commands = match uninstall_commands(&self.homebrew, &chosen) {
+                    Ok(commands) => commands,
+                    Err(Refusal(reason)) => {
+                        self.message = reason;
+                        return;
+                    }
+                };
+                let moves: Vec<(String, u64)> = commands
+                    .iter()
+                    .map(|args| {
+                        let bytes = chosen
+                            .iter()
+                            .find(|item| item.command() == *args)
+                            .map_or(0, |item| item.bytes);
+                        (command_line(args), bytes)
+                    })
+                    .collect();
+                Confirmation {
+                    title: format!(
+                        "Uninstall {}?",
+                        plural(moves.len(), "Homebrew item", "Homebrew items")
+                    ),
+                    button: "Uninstall".to_string(),
+                    notes: Vec::new(),
+                    moves,
+                    action: PendingAction::Homebrew(chosen),
+                }
+            }
+            Section::TerminalChats => {
+                let chosen: Vec<Conversation> = self
+                    .chats
+                    .iter()
+                    .filter(|chat| chat.selected && chat.can_move())
+                    .cloned()
+                    .collect();
+                if chosen.is_empty() {
+                    self.message = "Select at least one conversation first.".to_string();
                     return;
                 }
+                let moves = chosen
+                    .iter()
+                    .map(|chat| {
+                        let project = if chat.project.is_empty() {
+                            "No project"
+                        } else {
+                            &chat.project
+                        };
+                        (
+                            format!(
+                                "{} · {} · {}",
+                                chat.tool.name(),
+                                project,
+                                local_date(chat.changed)
+                            ),
+                            chat.bytes,
+                        )
+                    })
+                    .collect();
                 Confirmation {
-                    title: format!("Move {} to Trash?", item.name),
+                    title: format!(
+                        "Move {} to Trash?",
+                        plural(chosen.len(), "conversation", "conversations")
+                    ),
                     button: "Move to Trash".to_string(),
-                    notes: vec![if item.is_directory {
-                        "The whole folder and everything in it moves.".to_string()
-                    } else {
-                        "Only this file moves.".to_string()
-                    }],
-                    moves: vec![(tilde(&item.path), item.bytes)],
-                    action: PendingAction::Disk(item.clone(), self.disk_root.clone()),
+                    notes: CHAT_NOTES.iter().map(|note| note.to_string()).collect(),
+                    moves,
+                    action: PendingAction::Chats(chosen),
                 }
             }
             section => {
@@ -1005,11 +1353,21 @@ impl State {
                 let note = match section {
                     Section::Installers => "Installed apps keep working without their installers.",
                     Section::LargeFiles => "Check each file before you move it. MacCleanUp cannot tell whether you still need it.",
+                    Section::Duplicates => "The oldest copy of each group stays. Before each move, MacCleanUp checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
                     Section::BuildFolders => "The projects' source code stays. Build again to make these folders again.",
                     Section::Leftovers => "MacCleanUp guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
+                    Section::AiLeftovers => "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
+                    Section::VirtualMachines => "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
                     _ => "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
                 };
                 let mut notes = vec![note.to_string()];
+                if section == Section::Installers
+                    && items
+                        .iter()
+                        .any(|item| item.selected && !item.path.starts_with(&self.home))
+                {
+                    notes.push("Items in /Applications belong to the whole Mac. macOS may ask for an administrator password to move them.".to_string());
+                }
                 if section == Section::Leftovers {
                     let selected = || items.iter().filter(|item| item.selected);
                     if selected().any(|item| {
@@ -1040,6 +1398,57 @@ impl State {
         self.confirmation = Some(confirmation);
     }
 
+    /// Opens the review dialog for the one disk map item in the inspector,
+    /// whatever is ticked.
+    pub fn review_focused_disk_item(&mut self) {
+        if !self.can_start() || self.section != Section::Disk {
+            return;
+        }
+        let focused = self
+            .focus_index()
+            .and_then(|index| self.disk_items.get(index))
+            .cloned();
+        self.confirmation = self.disk_confirmation(focused.into_iter().collect());
+    }
+
+    fn disk_confirmation(&mut self, items: Vec<DiskItem>) -> Option<Confirmation> {
+        if items.is_empty() {
+            self.message = "Select an item on the map first.".to_string();
+            return None;
+        }
+        if let Some(item) = items
+            .iter()
+            .find(|item| is_protected_disk_path(&item.path, &self.home))
+        {
+            self.message = format!(
+                "{} is protected. MacCleanUp does not move it to Trash.",
+                item.name
+            );
+            return None;
+        }
+        let mut notes = Vec::new();
+        if items.iter().any(|item| item.is_directory) {
+            notes.push("A folder moves with everything in it.".to_string());
+        }
+        if items.iter().any(|item| !item.path.starts_with(&self.home)) {
+            notes.push("Items outside your home folder belong to the whole Mac. Other people and apps on this Mac may use them, and macOS may ask for an administrator password to move them.".to_string());
+        }
+        let title = match items.as_slice() {
+            [item] => format!("Move {} to Trash?", item.name),
+            items => format!("Move {} to Trash?", plural(items.len(), "item", "items")),
+        };
+        Some(Confirmation {
+            title,
+            button: "Move to Trash".to_string(),
+            notes,
+            moves: items
+                .iter()
+                .map(|item| (tilde_path(&item.path, &self.home), item.bytes))
+                .collect(),
+            action: PendingAction::Disk(items, self.disk_root.clone()),
+        })
+    }
+
     pub fn cancel_confirmation(&mut self) {
         self.confirmation = None;
     }
@@ -1060,16 +1469,36 @@ impl State {
             }
             PendingAction::Items(section) => ("Moving items to Trash", *section),
             PendingAction::Applications => ("Moving apps to Trash", Section::Applications),
-            PendingAction::Disk(..) => ("Moving item to Trash", Section::Disk),
+            PendingAction::Disk(..) => ("Moving items to Trash", Section::Disk),
+            PendingAction::Homebrew(_) => ("Uninstalling with Homebrew", Section::Homebrew),
+            PendingAction::Chats(_) => ("Moving conversations to Trash", Section::TerminalChats),
         };
         let items = self.items(section).cloned().unwrap_or_default();
         let apps = self.app_items.clone();
+        let brew = self.brew.clone();
+        let scan = self.homebrew.clone();
         let action = confirmation.action;
         self.start_job(label.to_string(), true, Vec::new(), move |generation, _| {
             let result = match action {
                 PendingAction::Items(_) => trash_items(&items, &home),
                 PendingAction::Applications => trash_apps(&apps, &home),
-                PendingAction::Disk(item, root) => trash_disk_item(&item, &root, &home),
+                PendingAction::Disk(items, root) => trash_disk_items(&items, &root, &home),
+                PendingAction::Chats(chosen) => trash_conversations(&chosen, &home),
+                PendingAction::Homebrew(chosen) => {
+                    let report = match brew {
+                        Some(brew) => run_uninstall(
+                            brew.as_ref(),
+                            &scan,
+                            &chosen,
+                            &HomebrewRoots::for_home(&home),
+                        ),
+                        None => UninstallReport {
+                            refused: vec!["Homebrew is not installed on this Mac.".to_string()],
+                            ..UninstallReport::default()
+                        },
+                    };
+                    return WorkerMessage::BrewRun(generation, report);
+                }
             };
             WorkerMessage::Operation(generation, section, moves, result)
         });
@@ -1078,6 +1507,138 @@ impl State {
     #[cfg(test)]
     pub fn inject_operation(&mut self, section: Section, result: OperationResult) {
         self.finish_operation(section, Vec::new(), result);
+    }
+
+    #[cfg(test)]
+    pub fn inject_homebrew(&mut self, brew: Arc<dyn BrewRunner>, scan: HomebrewScan) {
+        self.brew = Some(brew);
+        self.homebrew = scan;
+        self.loaded[Section::Homebrew.index()] = true;
+    }
+}
+
+#[cfg(test)]
+pub mod fake_brew {
+    use maccleanup::homebrew::{BrewItem, BrewRunner, CommandOutput, Group, HomebrewScan, Kind};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    pub const INFO: &str = r#"{"formulae":[
+        {"name":"ghidra","full_name":"ghidra","tap":"homebrew/core","pinned":false,"dependencies":[],"installed":[{"version":"12.0","poured_from_bottle":true,"runtime_dependencies":[]}]},
+        {"name":"gnupg","full_name":"gnupg","tap":"homebrew/core","pinned":false,"dependencies":[],"installed":[{"version":"2.5.24","poured_from_bottle":true,"runtime_dependencies":[]}]}
+    ],"casks":[
+        {"token":"obsidian","full_token":"obsidian","tap":"homebrew/cask","pinned":false,"url":"https://example.invalid/obsidian.zip","artifacts":[{"app":["MacCleanUp Test Missing Obsidian.app"]}],"depends_on":{}}
+    ]}"#;
+
+    #[derive(Default)]
+    pub struct FakeBrew {
+        pub calls: Mutex<Vec<Vec<String>>>,
+        pub fail: Vec<String>,
+    }
+
+    impl FakeBrew {
+        pub fn calls(&self) -> Vec<Vec<String>> {
+            self.calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+
+        pub fn changes(&self) -> Vec<Vec<String>> {
+            self.calls()
+                .into_iter()
+                .filter(|call| matches!(call[0].as_str(), "uninstall" | "untap" | "cleanup"))
+                .filter(|call| call.get(1).map(String::as_str) != Some("--dry-run"))
+                .collect()
+        }
+    }
+
+    impl BrewRunner for FakeBrew {
+        fn run(&self, args: &[String]) -> CommandOutput {
+            self.calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(args.to_vec());
+            if self.fail.contains(&args.join(" ")) {
+                return CommandOutput {
+                    success: false,
+                    code: Some(1),
+                    stdout: String::new(),
+                    stderr: "Error: fake failure\n".to_string(),
+                };
+            }
+            let missing = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("target/test-scratch/fake-brew-none");
+            let stdout = match args.join(" ").as_str() {
+                "info --json=v2 --installed" => INFO.to_string(),
+                "--cellar" => missing.join("Cellar").display().to_string(),
+                "--caskroom" => missing.join("Caskroom").display().to_string(),
+                "--repository" => missing.display().to_string(),
+                "leaves" | "tap" | "cleanup --dry-run" => String::new(),
+                other => format!("==> {other}\n"),
+            };
+            CommandOutput {
+                success: true,
+                code: Some(0),
+                stdout,
+                stderr: String::new(),
+            }
+        }
+    }
+
+    fn item(kind: Kind, group: Group, name: &str, bytes: u64, protected: Option<&str>) -> BrewItem {
+        BrewItem {
+            kind,
+            group,
+            name: name.to_string(),
+            tap: match kind {
+                Kind::Formula => Some("homebrew/core".to_string()),
+                Kind::Cask => Some("homebrew/cask".to_string()),
+                Kind::Tap | Kind::Cleanup => None,
+            },
+            bytes,
+            paths: Vec::new(),
+            detail: format!("Fixed {} row.", kind.label().to_lowercase()),
+            protected: protected.map(str::to_string),
+            selected: false,
+        }
+    }
+
+    pub fn scan() -> HomebrewScan {
+        let mut cleanup = item(
+            Kind::Cleanup,
+            Group::Cleanup,
+            "Old versions and downloads",
+            174_798_438,
+            None,
+        );
+        cleanup.paths = vec![
+            PathBuf::from("/opt/homebrew/Cellar/ripgrep/15.2.0"),
+            PathBuf::from("/opt/homebrew/bin/orbctl"),
+        ];
+        HomebrewScan {
+            items: vec![
+                cleanup,
+                item(Kind::Tap, Group::UnusedTaps, "exoscale/tap", 1_204_224, None),
+                item(Kind::Cask, Group::CasksWithoutApp, "obsidian", 389_120_000, None),
+                item(Kind::Formula, Group::LargeFormulae, "ghidra", 813_072_384, None),
+                item(
+                    Kind::Formula,
+                    Group::LargeFormulae,
+                    "pandoc",
+                    290_779_136,
+                    Some("On the protected list: signing, access tools and shared runtimes stay installed."),
+                ),
+                item(
+                    Kind::Formula,
+                    Group::Protected,
+                    "gnupg",
+                    0,
+                    Some("On the protected list: signing, access tools and shared runtimes stay installed."),
+                ),
+            ],
+            errors: Vec::new(),
+        }
     }
 }
 
@@ -1099,6 +1660,29 @@ pub fn tilde_path(path: &Path, home: &Path) -> String {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// The local calendar date, such as "2026-11-23".
+pub fn local_date(when: Option<SystemTime>) -> String {
+    let Some(seconds) = when
+        .and_then(|when| when.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .and_then(|elapsed| libc::time_t::try_from(elapsed.as_secs()).ok())
+    else {
+        return "Unknown date".to_string();
+    };
+    let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: localtime_r writes a complete tm into the provided buffer.
+    if unsafe { libc::localtime_r(&seconds, parts.as_mut_ptr()) }.is_null() {
+        return "Unknown date".to_string();
+    }
+    // SAFETY: localtime_r returned non-null, so it filled the buffer.
+    let parts = unsafe { parts.assume_init() };
+    format!(
+        "{:04}-{:02}-{:02}",
+        parts.tm_year + 1900,
+        parts.tm_mon + 1,
+        parts.tm_mday
+    )
 }
 
 /// "Today", "Yesterday", "3 days ago", "5 weeks ago", "2 years ago".
@@ -1155,12 +1739,14 @@ mod tests {
         assert!(state.busy.is_none(), "nothing else starts on its own");
         assert!(!state.is_loaded(Section::Installers));
         assert!(!state.is_loaded(Section::LargeFiles));
+        assert!(!state.is_loaded(Section::Duplicates));
         assert!(!state.is_loaded(Section::BuildFolders));
         assert!(!state.is_loaded(Section::Disk));
         assert!(state.status.is_some());
         for section in [
             Section::Installers,
             Section::LargeFiles,
+            Section::Duplicates,
             Section::BuildFolders,
         ] {
             state.select_section(section);
@@ -1330,28 +1916,17 @@ mod tests {
         let home = fixture_home();
         let library = home.join("Library");
         let mut state = State::new(home.clone());
-        Arc::make_mut(&mut state.size_cache).insert(
-            library.clone(),
-            Size {
-                bytes: 987_654,
-                complete: true,
-            },
-        );
         state.open_folder(home.clone());
         wait_idle(&mut state);
-        let size = |state: &State| {
-            state
-                .disk_items
-                .iter()
-                .find(|item| item.path == library)
-                .unwrap()
-                .bytes
-        };
-        assert_eq!(size(&state), 987_654, "remembered size used");
-        assert!(
-            state.size_cache.contains_key(&home),
-            "the opened folder is remembered"
+        let measured = Arc::as_ptr(state.disk_tree.as_ref().unwrap());
+        state.open_folder(library.clone());
+        wait_idle(&mut state);
+        assert_eq!(
+            Arc::as_ptr(state.disk_tree.as_ref().unwrap()),
+            measured,
+            "a folder inside the measured one opens without a new walk"
         );
+        assert_eq!(state.disk_items.len(), 5);
 
         state.inject_operation(
             Section::Installers,
@@ -1361,27 +1936,45 @@ mod tests {
                 ..OperationResult::default()
             },
         );
-        assert!(!state.size_cache.contains_key(&library));
-        assert!(!state.size_cache.contains_key(&home));
+        assert!(
+            state.disk_tree.is_none(),
+            "a move from another view makes the measured sizes stale"
+        );
         wait_idle(&mut state);
         state.open_folder(home.clone());
         wait_idle(&mut state);
-        assert_ne!(size(&state), 987_654);
+        assert!(state.disk_tree.is_some());
 
-        Arc::make_mut(&mut state.size_cache).insert(library.clone(), Size::default());
         state.scan(Section::Disk);
-        assert!(state.size_cache.is_empty(), "Measure again forgets sizes");
+        assert!(state.disk_tree.is_none(), "Measure again forgets sizes");
         wait_idle(&mut state);
     }
 
     #[test]
     fn a_disk_map_move_drops_the_item_without_measuring_again() {
-        let home = fixture_home();
+        let home =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/state-disk-home");
+        std::fs::create_dir_all(home.join("Library/Caches/com.example")).unwrap();
+        std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
+        std::fs::write(
+            home.join("Library/Caches/com.example/data.bin"),
+            vec![1_u8; 2_000_000],
+        )
+        .unwrap();
+        std::fs::write(home.join("Library/Logs/app.log"), vec![2_u8; 30_000]).unwrap();
         let mut state = State::new(home.clone());
+        state.open_folder(home.clone());
+        wait_idle(&mut state);
         state.open_folder(home.join("Library"));
         wait_idle(&mut state);
-        let moved = home.join("Library/Logs");
-        assert!(state.disk_items.iter().any(|item| item.path == moved));
+        let moved = home.join("Library/Caches");
+        let moved_bytes = state
+            .disk_items
+            .iter()
+            .find(|item| item.path == moved)
+            .unwrap()
+            .bytes;
+        assert!(moved_bytes > 0);
         let count = state.disk_items.len();
         state.inject_operation(
             Section::Disk,
@@ -1394,6 +1987,71 @@ mod tests {
         assert!(state.busy.is_none(), "no rescan");
         assert_eq!(state.disk_items.len(), count - 1);
         assert!(!state.disk_items.iter().any(|item| item.path == moved));
+        let remaining: u64 = state.disk_items.iter().map(|item| item.bytes).sum();
+
+        let measured = Arc::as_ptr(state.disk_tree.as_ref().unwrap());
+        state.open_folder(home.clone());
+        wait_idle(&mut state);
+        assert_eq!(Arc::as_ptr(state.disk_tree.as_ref().unwrap()), measured);
+        let library = state
+            .disk_items
+            .iter()
+            .find(|item| item.path == home.join("Library"))
+            .unwrap();
+        assert_eq!(
+            library.bytes, remaining,
+            "the folder that held the moved item shrank by its size"
+        );
+    }
+
+    #[test]
+    fn disk_items_tick_together_and_protected_ones_stay_clear() {
+        let home = fixture_home();
+        let mut state = State::new(home.clone());
+        state.section = Section::Disk;
+        state.open_folder(home.join("Library"));
+        wait_idle(&mut state);
+        let index = |state: &State, name: &str| {
+            state
+                .disk_items
+                .iter()
+                .position(|item| item.name == name)
+                .unwrap()
+        };
+        let (caches, logs, keychains) = (
+            index(&state, "Caches"),
+            index(&state, "Logs"),
+            index(&state, "Keychains"),
+        );
+        assert!(state.disk_items[keychains].protected);
+        state.toggle(keychains);
+        assert!(!state.is_selected(keychains));
+        state.toggle(caches);
+        state.toggle(logs);
+        let (count, bytes) = state.selected_total(Section::Disk);
+        assert_eq!(count, 2);
+        assert_eq!(
+            bytes,
+            state.disk_items[caches].bytes + state.disk_items[logs].bytes
+        );
+
+        state.review();
+        let confirmation = state.confirmation.clone().unwrap();
+        assert_eq!(confirmation.title, "Move 2 items to Trash?");
+        assert_eq!(confirmation.moves.len(), 2);
+        assert!(
+            matches!(&confirmation.action, PendingAction::Disk(items, root)
+                if items.len() == 2 && root == &home.join("Library"))
+        );
+        state.cancel_confirmation();
+        assert!(home.join("Library/Caches").exists() && home.join("Library/Logs").exists());
+
+        state.set_focus(logs);
+        state.review_focused_disk_item();
+        let confirmation = state.confirmation.clone().unwrap();
+        assert_eq!(confirmation.title, "Move Logs to Trash?");
+        assert_eq!(confirmation.moves.len(), 1);
+        state.cancel_confirmation();
     }
 
     #[test]
@@ -1424,9 +2082,16 @@ mod tests {
             complete: true,
             identity: None,
             modified: None,
+            selected: true,
+            protected: true,
+            nested: Vec::new(),
         }];
         state.set_focus(0);
         state.review();
+        assert!(state.confirmation.is_none());
+        assert!(state.message.contains("protected"));
+        state.message.clear();
+        state.review_focused_disk_item();
         assert!(state.confirmation.is_none());
         assert!(state.message.contains("protected"));
     }
@@ -1572,5 +2237,202 @@ mod tests {
             "13 months ago"
         );
         assert_eq!(age(None), "Unknown");
+    }
+
+    fn homebrew_state() -> (State, Arc<fake_brew::FakeBrew>) {
+        let mut state = State::new(fixture_home());
+        let brew = Arc::new(fake_brew::FakeBrew::default());
+        state.inject_homebrew(brew.clone(), fake_brew::scan());
+        state.section = Section::Homebrew;
+        (state, brew)
+    }
+
+    fn index_of(state: &State, name: &str) -> usize {
+        state
+            .homebrew
+            .items
+            .iter()
+            .position(|item| item.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn homebrew_never_scans_by_itself_and_needs_brew() {
+        let mut state = State::new(fixture_home());
+        assert!(state.brew.is_none(), "tests never reach the real brew");
+        state.select_section(Section::Homebrew);
+        state.update();
+        assert!(state.busy.is_none());
+        assert!(!state.is_loaded(Section::Homebrew));
+        state.scan(Section::Homebrew);
+        assert!(state.busy.is_none(), "no brew, no job");
+
+        let brew = Arc::new(fake_brew::FakeBrew::default());
+        state.inject_homebrew(brew.clone(), HomebrewScan::default());
+        state.scan(Section::Homebrew);
+        wait_idle(&mut state);
+        assert_eq!(
+            state
+                .homebrew
+                .items
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["obsidian", "gnupg"],
+            "a cask whose app is missing, and an installed protected formula"
+        );
+        assert!(brew.changes().is_empty(), "a scan runs read commands only");
+        assert!(brew
+            .calls()
+            .contains(&vec!["cleanup".to_string(), "--dry-run".to_string()]));
+    }
+
+    #[test]
+    fn protected_homebrew_rows_cannot_be_ticked() {
+        let (mut state, brew) = homebrew_state();
+        for name in ["gnupg", "pandoc"] {
+            let index = index_of(&state, name);
+            state.toggle(index);
+            assert!(!state.is_selected(index), "{name}");
+        }
+        let all: Vec<usize> = (0..state.len(Section::Homebrew)).collect();
+        assert!(!state.can_tick(index_of(&state, "gnupg")));
+        assert!(!state.can_tick(index_of(&state, "pandoc")));
+        assert!(state.can_tick(index_of(&state, "ghidra")));
+        state.toggle_all(&all);
+        assert!(!state.is_selected(index_of(&state, "gnupg")));
+        assert!(state.is_selected(index_of(&state, "ghidra")));
+        state.toggle_all(&all);
+        assert_eq!(
+            state.selected_total(Section::Homebrew).0,
+            0,
+            "a second toggle of all rows clears every tickable row"
+        );
+        state.toggle_all(&all);
+        let gnupg = index_of(&state, "gnupg");
+        state.homebrew.items[gnupg].selected = true;
+        state.review();
+        assert!(state.confirmation.is_none());
+        assert!(
+            state.message.contains("gnupg is protected"),
+            "{}",
+            state.message
+        );
+        assert!(brew.calls().is_empty());
+    }
+
+    #[test]
+    fn homebrew_review_lists_the_commands_and_cancel_runs_nothing() {
+        let (mut state, brew) = homebrew_state();
+        state.toggle(index_of(&state, "ghidra"));
+        state.toggle(index_of(&state, "exoscale/tap"));
+        state.review();
+        let confirmation = state.confirmation.clone().expect("review dialog");
+        assert_eq!(confirmation.title, "Uninstall 2 Homebrew items?");
+        assert_eq!(confirmation.button, "Uninstall");
+        assert!(
+            matches!(confirmation.action, PendingAction::Homebrew(ref items) if items.len() == 2)
+        );
+        assert_eq!(
+            confirmation.moves,
+            [
+                (
+                    "brew uninstall --formula -- ghidra".to_string(),
+                    813_072_384
+                ),
+                ("brew untap -- exoscale/tap".to_string(), 1_204_224),
+            ]
+        );
+        state.cancel_confirmation();
+        assert!(state.busy.is_none());
+        assert!(brew.calls().is_empty());
+
+        state.review();
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert_eq!(
+            brew.changes(),
+            [
+                vec![
+                    "uninstall".to_string(),
+                    "--formula".to_string(),
+                    "--".to_string(),
+                    "ghidra".to_string()
+                ],
+                vec![
+                    "untap".to_string(),
+                    "--".to_string(),
+                    "exoscale/tap".to_string()
+                ],
+            ]
+        );
+        let entry = &state.activity[0];
+        assert!(!entry.failed);
+        assert!(
+            entry.summary.starts_with("Ran 2 brew commands"),
+            "{}",
+            entry.summary
+        );
+        assert_eq!(
+            entry.details[0],
+            "brew uninstall --formula -- ghidra: exit 0"
+        );
+        assert!(entry
+            .details
+            .contains(&"    ==> uninstall --formula -- ghidra".to_string()));
+        assert!(
+            state.is_loaded(Section::Homebrew),
+            "the section scanned again"
+        );
+        assert!(
+            state.message.ends_with("List refreshed."),
+            "{}",
+            state.message
+        );
+    }
+
+    #[test]
+    fn a_failed_homebrew_scan_keeps_its_error() {
+        let mut state = State::new(fixture_home());
+        let brew = Arc::new(fake_brew::FakeBrew {
+            fail: vec!["info --json=v2 --installed".to_string()],
+            ..Default::default()
+        });
+        state.inject_homebrew(brew.clone(), fake_brew::scan());
+        state.section = Section::Homebrew;
+        state.scan(Section::Homebrew);
+        wait_idle(&mut state);
+        assert!(state.homebrew.items.is_empty());
+        assert_eq!(
+            state.scan_errors[Section::Homebrew.index()],
+            ["brew info --json=v2 --installed failed: Error: fake failure"]
+        );
+        assert_eq!(
+            state.message,
+            "Found 0 items; 1 location could not be read."
+        );
+
+        let mut state = State::new(fixture_home());
+        let brew = Arc::new(fake_brew::FakeBrew {
+            fail: vec!["leaves".to_string()],
+            ..Default::default()
+        });
+        state.inject_homebrew(brew.clone(), fake_brew::scan());
+        state.section = Section::Homebrew;
+        state.toggle(index_of(&state, "ghidra"));
+        state.review();
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert_eq!(brew.changes().len(), 1);
+        assert!(
+            state.message.starts_with("Ran 1 brew command")
+                && state.message.ends_with("could not be read."),
+            "the rescan error stays in place of List refreshed: {}",
+            state.message
+        );
+        assert_eq!(
+            state.scan_errors[Section::Homebrew.index()],
+            ["brew leaves failed: Error: fake failure"]
+        );
     }
 }

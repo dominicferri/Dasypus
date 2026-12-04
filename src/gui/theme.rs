@@ -13,9 +13,50 @@ pub const SHALE: Color32 = Color32::from_rgb(0x34, 0x40, 0x4A);
 pub const RIDGE: Color32 = Color32::from_rgb(0x45, 0x53, 0x5F);
 pub const CHALK: Color32 = Color32::from_rgb(0xE8, 0xED, 0xF0);
 pub const SILT: Color32 = Color32::from_rgb(0x93, 0xA2, 0xAE);
+pub const FROSTED_SILT: Color32 = Color32::from_rgb(0xC4, 0xCF, 0xD8);
 pub const HEADLAMP: Color32 = Color32::from_rgb(0x66, 0xD6, 0xE8);
 pub const ORE: Color32 = Color32::from_rgb(0xE3, 0xA9, 0x4B);
 pub const FLARE: Color32 = Color32::from_rgb(0xE8, 0x65, 0x6F);
+pub const DIVIDER: Color32 = Color32::from_rgb(0x5C, 0x6B, 0x78);
+pub const EDGE: Color32 = Color32::from_rgba_unmultiplied_const(0xE8, 0xED, 0xF0, 0x70);
+pub const WINDOW_CORNER: u8 = 12;
+
+/// How the window's panels are filled: translucent over the system blur, or
+/// solid when there is no blur or Reduce Transparency is on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Surface {
+    Frosted,
+    Solid,
+}
+
+/// Fill colors for the window's areas under one [`Surface`].
+#[derive(Clone, Copy, Debug)]
+pub struct Fills {
+    pub sidebar: Color32,
+    pub content: Color32,
+    pub rows: Color32,
+    /// Secondary text, brighter over the blur so it keeps its contrast.
+    pub secondary: Color32,
+}
+
+impl Surface {
+    pub fn fills(self) -> Fills {
+        let (sidebar, content, secondary) = match self {
+            Surface::Frosted => (209, 230, FROSTED_SILT),
+            Surface::Solid => (255, 255, SILT),
+        };
+        Fills {
+            sidebar: with_alpha(SEAM, sidebar),
+            content: with_alpha(BEDROCK, content),
+            rows: BEDROCK,
+            secondary,
+        }
+    }
+}
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 /// Mineral tones for storage strata and treemap tiles. Muted so the headlamp
 /// outline of the selected tile stays the brightest thing on screen.
@@ -46,7 +87,7 @@ const AVENIR_CONDENSED: &str = "/System/Library/Fonts/Avenir Next Condensed.ttc"
 /// Loads Avenir Next from macOS at run time (it ships with every supported
 /// macOS release and is not bundled). Falls back to egui's own fonts when a
 /// file is missing, so the named families always resolve.
-pub fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context, surface: Surface) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts
         .families
@@ -97,13 +138,14 @@ pub fn install(ctx: &egui::Context) {
 
         let visuals = &mut style.visuals;
         *visuals = egui::Visuals::dark();
-        visuals.panel_fill = BEDROCK;
+        visuals.panel_fill = surface.fills().content;
         visuals.window_fill = SEAM;
         // Text fields sit a step darker than the page so they read as inputs.
         visuals.extreme_bg_color = WELL;
         visuals.text_edit_bg_color = Some(WELL);
         visuals.faint_bg_color = SEAM;
         visuals.override_text_color = Some(CHALK);
+        visuals.weak_text_color = Some(surface.fills().secondary);
         visuals.hyperlink_color = HEADLAMP;
         visuals.selection.bg_fill = HEADLAMP.gamma_multiply(0.22);
         visuals.selection.stroke = Stroke::new(1.0, HEADLAMP);
@@ -131,4 +173,92 @@ pub fn install(ctx: &egui::Context) {
         widgets.active.weak_bg_fill = RIDGE;
         widgets.active.bg_stroke = Stroke::new(1.0, HEADLAMP);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: [f32; 3]) -> f32 {
+        let channel = |value: f32| {
+            let value = value / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
+    }
+
+    fn over(fill: Color32, backdrop: f32) -> [f32; 3] {
+        let alpha = f32::from(fill.a()) / 255.0;
+        let [r, g, b, _] = fill.to_srgba_unmultiplied();
+        [r, g, b].map(|channel| alpha * f32::from(channel) + (1.0 - alpha) * backdrop)
+    }
+
+    fn contrast(text: Color32, background: [f32; 3]) -> f32 {
+        let text = luminance([text.r(), text.g(), text.b()].map(f32::from));
+        let background = luminance(background);
+        (text.max(background) + 0.05) / (text.min(background) + 0.05)
+    }
+
+    fn installed(surface: Surface) -> egui::Visuals {
+        let ctx = egui::Context::default();
+        install(&ctx, surface);
+        ctx.global_style().visuals.clone()
+    }
+
+    #[test]
+    fn frosted_panels_are_translucent_and_solid_panels_are_opaque() {
+        let frosted = Surface::Frosted.fills();
+        assert!(frosted.sidebar.a() < 255);
+        assert!(frosted.content.a() < 255);
+        let solid = Surface::Solid.fills();
+        assert_eq!(solid.sidebar.a(), 255);
+        assert_eq!(solid.content.a(), 255);
+        assert!(installed(Surface::Frosted).panel_fill.a() < 255);
+        assert_eq!(installed(Surface::Solid).panel_fill.a(), 255);
+    }
+
+    #[test]
+    fn secondary_text_is_brighter_only_over_the_blur() {
+        assert_eq!(Surface::Solid.fills().secondary, SILT);
+        assert_eq!(installed(Surface::Solid).weak_text_color(), SILT);
+        assert_eq!(Surface::Frosted.fills().secondary, FROSTED_SILT);
+        assert_eq!(installed(Surface::Frosted).weak_text_color(), FROSTED_SILT);
+        assert!(luminance(rgb(FROSTED_SILT)) > luminance(rgb(SILT)));
+    }
+
+    fn rgb(color: Color32) -> [f32; 3] {
+        [color.r(), color.g(), color.b()].map(f32::from)
+    }
+
+    #[test]
+    fn rows_fields_dialogs_and_tooltips_stay_opaque_on_both_surfaces() {
+        for surface in [Surface::Frosted, Surface::Solid] {
+            assert_eq!(surface.fills().rows.a(), 255);
+            let visuals = installed(surface);
+            assert_eq!(visuals.window_fill.a(), 255);
+            assert_eq!(visuals.extreme_bg_color.a(), 255);
+            assert_eq!(visuals.text_edit_bg_color.map(|fill| fill.a()), Some(255));
+            assert_eq!(visuals.faint_bg_color.a(), 255);
+        }
+    }
+
+    #[test]
+    fn text_keeps_body_contrast_over_a_black_or_white_backdrop() {
+        let fills = Surface::Frosted.fills();
+        for panel in [fills.sidebar, fills.content] {
+            for backdrop in [0.0, 255.0] {
+                for text in [CHALK, fills.secondary] {
+                    let ratio = contrast(text, over(panel, backdrop));
+                    assert!(
+                        ratio >= 4.5,
+                        "{text:?} on {panel:?} over {backdrop}: {ratio:.2}"
+                    );
+                }
+            }
+        }
+    }
 }

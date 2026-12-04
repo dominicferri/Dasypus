@@ -1,0 +1,9 @@
+anomalyco/tap
+charmbracelet/tap
+exoscale/tap
+gauthierpiarrette/highball
+homebrew/cask
+local/oldversions
+powershell/tap
+stacklok/tap
+steipete/tap

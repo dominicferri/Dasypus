@@ -1,0 +1,965 @@
+{
+  "formulae": [
+    {
+      "name": "bat",
+      "full_name": "bat",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "oniguruma"
+      ],
+      "installed": [
+        {
+          "version": "0.26.1",
+          "runtime_dependencies": [
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-05-14"
+            },
+            {
+              "full_name": "openssl@3",
+              "version": "3.6.3"
+            },
+            {
+              "full_name": "libssh2",
+              "version": "1.11.1"
+            },
+            {
+              "full_name": "llhttp",
+              "version": "9.4.2"
+            },
+            {
+              "full_name": "libgit2",
+              "version": "1.9.4"
+            },
+            {
+              "full_name": "oniguruma",
+              "version": "6.9.10"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "crush",
+      "full_name": "charmbracelet/tap/crush",
+      "tap": "charmbracelet/tap",
+      "dependencies": [],
+      "installed": [
+        {
+          "version": "0.100.0",
+          "runtime_dependencies": [],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "ghidra",
+      "full_name": "ghidra",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "openjdk@25"
+      ],
+      "installed": [
+        {
+          "version": "12.2",
+          "runtime_dependencies": [
+            {
+              "full_name": "brotli",
+              "version": "1.2.1"
+            },
+            {
+              "full_name": "libpng",
+              "version": "1.6.59"
+            },
+            {
+              "full_name": "freetype",
+              "version": "2.15.0"
+            },
+            {
+              "full_name": "giflib",
+              "version": "6.1.3"
+            },
+            {
+              "full_name": "json-c",
+              "version": "0.19"
+            },
+            {
+              "full_name": "libunistring",
+              "version": "1.5"
+            },
+            {
+              "full_name": "gettext",
+              "version": "1.0"
+            },
+            {
+              "full_name": "fontconfig",
+              "version": "2.18.3"
+            },
+            {
+              "full_name": "pcre2",
+              "version": "10.49"
+            },
+            {
+              "full_name": "glib",
+              "version": "2.90.1"
+            },
+            {
+              "full_name": "xorgproto",
+              "version": "2026.1"
+            },
+            {
+              "full_name": "libxau",
+              "version": "1.0.12"
+            },
+            {
+              "full_name": "libxdmcp",
+              "version": "1.1.5"
+            },
+            {
+              "full_name": "libxcb",
+              "version": "1.17.0"
+            },
+            {
+              "full_name": "libx11",
+              "version": "1.8.14"
+            },
+            {
+              "full_name": "libxext",
+              "version": "1.3.7"
+            },
+            {
+              "full_name": "libxrender",
+              "version": "0.9.13"
+            },
+            {
+              "full_name": "lzo",
+              "version": "2.10"
+            },
+            {
+              "full_name": "pixman",
+              "version": "0.46.4"
+            },
+            {
+              "full_name": "cairo",
+              "version": "1.18.6"
+            },
+            {
+              "full_name": "graphite2",
+              "version": "1.3.15"
+            },
+            {
+              "full_name": "icu4c@79",
+              "version": "79.1"
+            },
+            {
+              "full_name": "harfbuzz",
+              "version": "15.0.0"
+            },
+            {
+              "full_name": "jpeg-turbo",
+              "version": "3.2.0"
+            },
+            {
+              "full_name": "webp",
+              "version": "1.6.0"
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.4"
+            },
+            {
+              "full_name": "lz4",
+              "version": "1.10.0"
+            },
+            {
+              "full_name": "zstd",
+              "version": "1.5.7"
+            },
+            {
+              "full_name": "libtiff",
+              "version": "4.7.2"
+            },
+            {
+              "full_name": "little-cms2",
+              "version": "2.19.1"
+            },
+            {
+              "full_name": "openjdk@25",
+              "version": "25.0.5.0.2"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "git",
+      "full_name": "git",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "pcre2",
+        "gettext"
+      ],
+      "installed": [
+        {
+          "version": "2.56.0_2",
+          "runtime_dependencies": [
+            {
+              "full_name": "brotli",
+              "version": "1.2.1"
+            },
+            {
+              "full_name": "libnghttp2",
+              "version": "1.71.0"
+            },
+            {
+              "full_name": "libnghttp3",
+              "version": "1.19.0"
+            },
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-11-05"
+            },
+            {
+              "full_name": "openssl@4",
+              "version": "4.1.0"
+            },
+            {
+              "full_name": "libngtcp2",
+              "version": "1.26.0"
+            },
+            {
+              "full_name": "libpsl",
+              "version": "0.23.3"
+            },
+            {
+              "full_name": "libssh2",
+              "version": "1.11.1"
+            },
+            {
+              "full_name": "lz4",
+              "version": "1.11.0"
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.4"
+            },
+            {
+              "full_name": "zstd",
+              "version": "1.5.7"
+            },
+            {
+              "full_name": "curl",
+              "version": "8.23.0"
+            },
+            {
+              "full_name": "pcre2",
+              "version": "10.49"
+            },
+            {
+              "full_name": "json-c",
+              "version": "0.19"
+            },
+            {
+              "full_name": "libunistring",
+              "version": "1.5"
+            },
+            {
+              "full_name": "gettext",
+              "version": "1.0"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "gmp",
+      "full_name": "gmp",
+      "tap": "homebrew/core",
+      "dependencies": [],
+      "installed": [
+        {
+          "version": "6.3.0",
+          "runtime_dependencies": [],
+          "installed_as_dependency": null,
+          "installed_on_request": false,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "gnupg",
+      "full_name": "gnupg",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "gnutls",
+        "libassuan",
+        "libgcrypt",
+        "libgpg-error",
+        "libksba",
+        "libusb",
+        "npth",
+        "pinentry",
+        "readline",
+        "gettext"
+      ],
+      "installed": [
+        {
+          "version": "2.5.24_1",
+          "runtime_dependencies": [
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-10-20"
+            },
+            {
+              "full_name": "gmp",
+              "version": "6.3.0"
+            },
+            {
+              "full_name": "libunistring",
+              "version": "1.5"
+            },
+            {
+              "full_name": "json-c",
+              "version": "0.19"
+            },
+            {
+              "full_name": "gettext",
+              "version": "1.0"
+            },
+            {
+              "full_name": "libidn2",
+              "version": "2.3.8"
+            },
+            {
+              "full_name": "libtasn1",
+              "version": "4.21.0"
+            },
+            {
+              "full_name": "nettle",
+              "version": "4.0"
+            },
+            {
+              "full_name": "p11-kit",
+              "version": "0.26.5"
+            },
+            {
+              "full_name": "gnutls",
+              "version": "3.8.13"
+            },
+            {
+              "full_name": "libgpg-error",
+              "version": "1.61"
+            },
+            {
+              "full_name": "libassuan",
+              "version": "3.0.2"
+            },
+            {
+              "full_name": "libgcrypt",
+              "version": "1.12.4"
+            },
+            {
+              "full_name": "libksba",
+              "version": "1.8.1"
+            },
+            {
+              "full_name": "libusb",
+              "version": "1.0.30"
+            },
+            {
+              "full_name": "npth",
+              "version": "1.8"
+            },
+            {
+              "full_name": "pinentry",
+              "version": "1.3.3"
+            },
+            {
+              "full_name": "readline",
+              "version": "8.3.6"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": false,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "gpgme",
+      "full_name": "gpgme",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "gnupg",
+        "libassuan",
+        "libgpg-error"
+      ],
+      "installed": [
+        {
+          "version": "2.2.0",
+          "runtime_dependencies": [
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-08-13"
+            },
+            {
+              "full_name": "gmp",
+              "version": "6.3.0"
+            },
+            {
+              "full_name": "libunistring",
+              "version": "1.4.2"
+            },
+            {
+              "full_name": "json-c",
+              "version": "0.19"
+            },
+            {
+              "full_name": "gettext",
+              "version": "1.0"
+            },
+            {
+              "full_name": "libidn2",
+              "version": "2.3.8"
+            },
+            {
+              "full_name": "libtasn1",
+              "version": "4.21.0"
+            },
+            {
+              "full_name": "nettle",
+              "version": "4.0"
+            },
+            {
+              "full_name": "p11-kit",
+              "version": "0.26.5"
+            },
+            {
+              "full_name": "gnutls",
+              "version": "3.8.13"
+            },
+            {
+              "full_name": "libgpg-error",
+              "version": "1.61"
+            },
+            {
+              "full_name": "libassuan",
+              "version": "3.0.2"
+            },
+            {
+              "full_name": "libgcrypt",
+              "version": "1.12.4"
+            },
+            {
+              "full_name": "libksba",
+              "version": "1.8.1"
+            },
+            {
+              "full_name": "libusb",
+              "version": "1.0.30"
+            },
+            {
+              "full_name": "npth",
+              "version": "1.8"
+            },
+            {
+              "full_name": "pinentry",
+              "version": "1.3.3"
+            },
+            {
+              "full_name": "readline",
+              "version": "8.3.3"
+            },
+            {
+              "full_name": "gnupg",
+              "version": "2.5.22"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": false,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "libassuan",
+      "full_name": "libassuan",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "libgpg-error"
+      ],
+      "installed": [
+        {
+          "version": "3.0.2",
+          "runtime_dependencies": [
+            {
+              "full_name": "libunistring",
+              "version": "1.4.1"
+            },
+            {
+              "full_name": "gettext",
+              "version": "0.26"
+            },
+            {
+              "full_name": "libgpg-error",
+              "version": "1.56"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": false,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "opencode-v2",
+      "full_name": "anomalyco/tap/opencode-v2",
+      "tap": "anomalyco/tap",
+      "dependencies": [
+        "ripgrep"
+      ],
+      "installed": [
+        {
+          "version": "2.4.4",
+          "runtime_dependencies": [
+            {
+              "full_name": "pcre2",
+              "version": "10.49"
+            },
+            {
+              "full_name": "ripgrep",
+              "version": "16.0.0"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "pandoc",
+      "full_name": "pandoc",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "gmp"
+      ],
+      "installed": [
+        {
+          "version": "3.13",
+          "runtime_dependencies": [
+            {
+              "full_name": "gmp",
+              "version": "6.3.0"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    },
+    {
+      "name": "python@3.14",
+      "full_name": "python@3.14",
+      "tap": "homebrew/core",
+      "dependencies": [
+        "ca-certificates",
+        "mpdecimal",
+        "openssl@4",
+        "sqlite",
+        "xz",
+        "zstd"
+      ],
+      "installed": [
+        {
+          "version": "3.14.10",
+          "runtime_dependencies": [
+            {
+              "full_name": "ca-certificates",
+              "version": "2026-10-20"
+            },
+            {
+              "full_name": "mpdecimal",
+              "version": "4.0.1"
+            },
+            {
+              "full_name": "openssl@4",
+              "version": "4.1.0"
+            },
+            {
+              "full_name": "readline",
+              "version": "8.3.6"
+            },
+            {
+              "full_name": "sqlite",
+              "version": "3.54.1"
+            },
+            {
+              "full_name": "xz",
+              "version": "5.8.4"
+            },
+            {
+              "full_name": "lz4",
+              "version": "1.10.0"
+            },
+            {
+              "full_name": "zstd",
+              "version": "1.5.7"
+            }
+          ],
+          "installed_as_dependency": null,
+          "installed_on_request": true,
+          "poured_from_bottle": true
+        }
+      ],
+      "pinned": false,
+      "aliases": [],
+      "oldnames": [],
+      "build_dependencies": []
+    }
+  ],
+  "casks": [
+    {
+      "token": "1password-cli",
+      "full_token": "1password-cli",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "binary": [
+            "op"
+          ],
+          "target": "/opt/homebrew/bin/op"
+        },
+        {
+          "generate_completions_from_executable": [
+            "op",
+            "completion",
+            {
+              "base_name": null,
+              "shell_parameter_format": null,
+              "shells": [
+                "bash",
+                "zsh",
+                "fish"
+              ]
+            }
+          ]
+        },
+        {
+          "zap": [
+            {
+              "trash": "~/.config/op"
+            }
+          ]
+        }
+      ],
+      "depends_on": {},
+      "installed": "2.42.0",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/1password-cli.zip"
+    },
+    {
+      "token": "azure-cli",
+      "full_token": "azure-cli",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "binary": [
+            "bin/az"
+          ],
+          "target": "/opt/homebrew/bin/az"
+        },
+        {
+          "bash_completion": [
+            "completions/bash/az"
+          ],
+          "target": "/opt/homebrew/etc/bash_completion.d/az"
+        },
+        {
+          "zsh_completion": [
+            "completions/zsh/_az"
+          ],
+          "target": "/opt/homebrew/share/zsh/site-functions/_az"
+        },
+        {
+          "fish_completion": [
+            "completions/fish/az.fish"
+          ],
+          "target": "/opt/homebrew/share/fish/vendor_completions.d/az.fish"
+        },
+        {
+          "zap": [
+            {
+              "trash": "~/.azure"
+            }
+          ]
+        }
+      ],
+      "depends_on": {
+        "formula": [
+          "python@3.14"
+        ]
+      },
+      "installed": "2.92.0",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/azure-cli.zip"
+    },
+    {
+      "token": "brave-browser",
+      "full_token": "brave-browser",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "app": [
+            "Brave Browser.app"
+          ],
+          "target": "/Applications/Brave Browser.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Support/BraveSoftware/Brave-Browser",
+                "~/Library/Caches/BraveSoftware/Brave-Browser",
+                "~/Library/Caches/com.brave.Browser",
+                "~/Library/HTTPStorages/com.brave.Browser",
+                "~/Library/Preferences/com.brave.Browser.plist",
+                "~/Library/Saved Application State/com.brave.Browser.savedState"
+              ],
+              "rmdir": [
+                "~/Library/Application Support/BraveSoftware",
+                "~/Library/Caches/BraveSoftware"
+              ]
+            }
+          ]
+        }
+      ],
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "13"
+          ]
+        }
+      },
+      "installed": "1.86.142.0",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/brave-browser.zip"
+    },
+    {
+      "token": "obsidian",
+      "full_token": "obsidian",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "app": [
+            "Obsidian.app"
+          ],
+          "target": "/Applications/Obsidian.app"
+        },
+        {
+          "binary": [
+            "/Applications/Obsidian.app/Contents/MacOS/obsidian-cli",
+            {
+              "target": "obsidian"
+            }
+          ],
+          "target": "/opt/homebrew/bin/obsidian"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/md.obsidian.sfl*",
+                "~/Library/Application Support/obsidian",
+                "~/Library/Preferences/md.obsidian.plist",
+                "~/Library/Saved Application State/md.obsidian.savedState"
+              ]
+            }
+          ]
+        }
+      ],
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "12"
+          ]
+        }
+      },
+      "installed": "1.15.0",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/obsidian.zip"
+    },
+    {
+      "token": "protonvpn",
+      "full_token": "protonvpn",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "launchctl": "ch.protonvpn.ProtonVPNStarter",
+              "quit": "ch.protonvpn.mac"
+            }
+          ]
+        },
+        {
+          "app": [
+            "ProtonVPN.app"
+          ],
+          "target": "/Applications/ProtonVPN.app"
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "~/Library/Application Scripts/*.group.ch.protonvpn.mac",
+                "~/Library/Application Scripts/ch.protonvpn.*",
+                "~/Library/Application Support/CrashReporter/ProtonVPN*",
+                "~/Library/Application Support/ProtonVPN",
+                "~/Library/Caches/ch.protonvpn.mac",
+                "~/Library/Caches/com.apple.nsurlsessiond/Downloads/ch.protonvpn.mac",
+                "~/Library/Caches/SentryCrash/ProtonVPN",
+                "~/Library/Containers/ch.protonvpn.*",
+                "~/Library/Cookies/ch.protonvpn.mac.binarycookies",
+                "~/Library/Group Containers/*.group.ch.protonvpn.mac",
+                "~/Library/Logs/ProtonVPN.log",
+                "~/Library/Preferences/ch.protonvpn.mac.plist",
+                "~/Library/WebKit/ch.protonvpn.mac"
+              ]
+            }
+          ]
+        }
+      ],
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "14"
+          ]
+        }
+      },
+      "installed": "6.5.2",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/protonvpn.zip"
+    },
+    {
+      "token": "tailscale-app",
+      "full_token": "tailscale-app",
+      "tap": "homebrew/cask",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "quit": "io.tailscale.ipn.macsys",
+              "login_item": "Tailscale",
+              "pkgutil": "com.tailscale.ipn.macsys",
+              "delete": [
+                "/usr/local/bin/tailscale",
+                "/usr/local/share/man/man8/tssentineld.8"
+              ]
+            }
+          ]
+        },
+        {
+          "pkg": [
+            "Tailscale-1.106.3-macos.pkg"
+          ]
+        },
+        {
+          "zap": [
+            {
+              "trash": [
+                "/Library/Tailscale",
+                "~/Library/Application Scripts/*.io.tailscale.ipn.macsys",
+                "~/Library/Application Scripts/group.W5364U7YZB.io.tailscale.shared",
+                "~/Library/Application Scripts/io.tailscale.ipn.macsys",
+                "~/Library/Application Scripts/io.tailscale.ipn.macsys.login-item-helper",
+                "~/Library/Application Scripts/io.tailscale.ipn.macsys.share-extension",
+                "~/Library/Application Scripts/io.tailscale.ipn.macsys.widgets",
+                "~/Library/Caches/io.tailscale.ipn.macsys",
+                "~/Library/Containers/io.tailscale.ipn.macos.network-extension",
+                "~/Library/Containers/io.tailscale.ipn.macsys",
+                "~/Library/Containers/io.tailscale.ipn.macsys.login-item-helper",
+                "~/Library/Containers/io.tailscale.ipn.macsys.share-extension",
+                "~/Library/Containers/io.tailscale.ipn.macsys.widgets",
+                "~/Library/Containers/Tailscale",
+                "~/Library/Group Containers/*.io.tailscale.ipn.macsys",
+                "~/Library/Group Containers/group.W5364U7YZB.io.tailscale.shared",
+                "~/Library/HTTPStorages/io.tailscale.ipn.macsys",
+                "~/Library/HTTPStorages/io.tailscale.ipn.macsys.binarycookies",
+                "~/Library/Preferences/io.tailscale.ipn.macsys.plist"
+              ]
+            }
+          ]
+        }
+      ],
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "13"
+          ]
+        }
+      },
+      "installed": "1.96.5",
+      "pinned": false,
+      "old_tokens": [],
+      "url": "https://example.invalid/tailscale-app.zip"
+    }
+  ]
+}

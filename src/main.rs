@@ -32,13 +32,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         viewport: egui::ViewportBuilder::default()
             .with_title("MacCleanUp")
             .with_inner_size([1240.0, 800.0])
-            .with_min_inner_size([980.0, 620.0]),
+            .with_min_inner_size([980.0, 620.0])
+            .with_transparent(true),
         ..Default::default()
     };
     eframe::run_native(
         "MacCleanUp",
         options,
-        Box::new(move |_creation| Ok(Box::new(gui::MacCleanUp::new(home)))),
+        Box::new(move |creation| {
+            let surface = gui::vibrancy::install(creation);
+            Ok(Box::new(gui::MacCleanUp::new(home, surface)))
+        }),
     )?;
     Ok(())
 }

@@ -35,6 +35,14 @@ pub enum CleanCategory {
     BuildFolder,
     LaunchItem,
     Leftover,
+    AiCache,
+    AiAppData,
+    TerminalChat,
+    ContainerData,
+    VirtualMachine,
+    Simulator,
+    Duplicate,
+    KeptCopy,
 }
 
 impl CleanCategory {
@@ -49,7 +57,20 @@ impl CleanCategory {
             Self::BuildFolder => "Build folder",
             Self::LaunchItem => "Startup item, program gone",
             Self::Leftover => "Possible leftover",
+            Self::AiCache => "AI tool cache",
+            Self::AiAppData => "AI app data, app not installed",
+            Self::TerminalChat => "Terminal chat",
+            Self::ContainerData => "Container data, kept",
+            Self::VirtualMachine => "Virtual machine",
+            Self::Simulator => "Simulator device",
+            Self::Duplicate => "Duplicate copy",
+            Self::KeptCopy => "Kept copy",
         }
+    }
+
+    /// False for items MacCleanUp shows but never moves.
+    pub fn can_move(self) -> bool {
+        !matches!(self, Self::ContainerData | Self::KeptCopy)
     }
 
     /// What the item is and what happens after it moves to Trash, in words
@@ -60,11 +81,19 @@ impl CleanCategory {
             Self::Log => "A log is a record an app or macOS keeps of what it did, mostly to help fix problems. Old logs are not needed. Removing one does not change your files, settings, or apps.",
             Self::Temporary => "Leftover downloads from tools you have installed. A tool downloads them again if it needs them.",
             Self::Developer => "Files that programming tools, such as Xcode, make while building apps or copy from a connected iPhone. They are safe to remove; the next build, or the next time you connect the device, takes longer. If you do not write software, you can ignore these.",
-            Self::Installer => "A disk image or package you downloaded to install an app. The installed app keeps working without it.",
+            Self::Installer => "A disk image or package you downloaded to install an app, an Install macOS app, or an IPSW restore file for a Mac, iPhone, or iPad. The installed app or system keeps working without it.",
             Self::LargeFile => "A file of 1 GB or more that has not changed in at least 6 months. Check what it is before you remove it: it can be a video, a backup, or a virtual machine disk that you still need.",
             Self::BuildFolder => "Files a build tool made from a project's source code: a Cargo target folder or an npm node_modules folder. The project's source stays. The next build or npm install makes the folder again, and takes longer.",
             Self::LaunchItem => "A small file that tells macOS to start a program at login or at startup. The program it names is no longer on this Mac, usually because its app was removed, so macOS tries to start it and fails. Removing the file stops those tries; it stops fully after the next restart.",
             Self::Leftover => "Settings, data, or a background helper named after an app that is not installed. It is often left behind when an app is removed by dragging it to the Trash. MacCleanUp guesses this from the name, so check it first: a command-line tool, or an app outside the Applications folders, may still use it.",
+            Self::AiCache => "Files an AI tool or its package manager keeps so it can start faster or work offline. The tool downloads or makes them again when it needs them, so its next start can be slower.",
+            Self::AiAppData => "Settings and data of an AI app that is not installed on this Mac. They are often left behind when an app is removed by dragging it to the Trash. If you install the app again, it starts fresh, as on first use.",
+            Self::TerminalChat => "A saved conversation of a command-line AI assistant, with the files that belong to it. Nothing makes it again: once it moves, the conversation cannot be resumed until you put it back from the Trash.",
+            Self::ContainerData => "The disk image or data folder where Docker Desktop or OrbStack keeps its containers, images, and volumes. MacCleanUp never moves it, because moving it breaks the app. To free space, remove images and volumes inside the app, or uninstall the app.",
+            Self::VirtualMachine => "A virtual machine from UTM, Parallels Desktop, or VMware Fusion. The bundle holds the machine's disks, settings, and snapshots. Quit the app that runs it before you move it. Put Back in the Trash restores it.",
+            Self::Simulator => "An iPhone, iPad, Apple Watch, or Apple TV simulator that Xcode made, with the apps and data installed on it. Xcode makes a new one when you add a simulator again in Devices and Simulators.",
+            Self::Duplicate => "A file with exactly the same contents as another file in Desktop, Documents, or Downloads. The oldest copy of each group stays, so moving this one to the Trash keeps the contents on this Mac.",
+            Self::KeptCopy => "The oldest copy in a group of identical files. MacCleanUp never moves it, so one copy of the contents always stays. Moving a copy is refused if this file has gone or changed.",
         }
     }
 }
@@ -107,6 +136,21 @@ pub struct DiskItem {
     pub complete: bool,
     pub identity: Option<ItemIdentity>,
     pub modified: Option<SystemTime>,
+    pub selected: bool,
+    /// MacCleanUp never moves this item to the Trash.
+    pub protected: bool,
+    /// The largest items inside a folder, for the map to draw inside it.
+    pub nested: Vec<DiskNested>,
+}
+
+/// One item drawn inside a folder on the disk map.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiskNested {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub is_directory: bool,
+    pub nested: Vec<DiskNested>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

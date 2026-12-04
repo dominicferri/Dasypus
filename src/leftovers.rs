@@ -79,7 +79,7 @@ fn running_bundle() -> Option<PathBuf> {
 
 /// Bundle IDs of installed apps and the helpers inside them, lowercased.
 #[derive(Debug, Default)]
-struct Owners {
+pub(crate) struct Owners {
     ids: HashSet<String>,
     /// The first two parts of each ID, such as `com.adobe`. A name with an
     /// installed vendor counts as owned: vendors share data between apps.
@@ -96,7 +96,7 @@ impl Owners {
         self.ids.insert(id);
     }
 
-    fn owns(&self, name: &str) -> bool {
+    pub(crate) fn owns(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         self.ids.contains(&name)
             || self.vendors.contains(&vendor(&name))
@@ -124,7 +124,7 @@ const FOLDER_DEPTH: usize = 4;
 /// Bundles inside bundles inside an app.
 const EMBED_DEPTH: usize = 2;
 
-fn installed_owners(roots: &LeftoverRoots, control: &Control) -> Owners {
+pub(crate) fn installed_owners(roots: &LeftoverRoots, control: &Control) -> Owners {
     let mut owners = Owners::default();
     for root in &roots.app_roots {
         find_bundles(root, FOLDER_DEPTH, EMBED_DEPTH, &mut owners, control);

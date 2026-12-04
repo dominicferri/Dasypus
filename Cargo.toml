@@ -1,6 +1,6 @@
 [package]
 name = "maccleanup"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "A standalone native macOS cleanup utility"
@@ -12,11 +12,14 @@ categories = ["gui", "filesystem", "os::macos-apis"]
 publish = false
 
 [dependencies]
+blake3 = "1.8.9"
 eframe = "0.37"
 egui_extras = "0.37"
 libc = "0.2"
 objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSVisualEffectView", "NSWorkspace", "NSAccessibility", "NSGraphics", "NSAppearance"] }
 objc2-foundation = "0.3.2"
+serde_json = "1.0.154"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu"] }

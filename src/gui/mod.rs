@@ -1,24 +1,31 @@
 mod state;
 pub mod theme;
 mod treemap;
+pub mod vibrancy;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Margin, Modifiers, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
 };
 use egui_extras::{Column, TableBuilder};
-use maccleanup::model::{format_bytes, CleanCategory, CleanItem};
-use maccleanup::scanner::is_protected_disk_path;
+use maccleanup::homebrew::Group;
+use maccleanup::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
 use maccleanup::system::StoragePart;
+use maccleanup::terminal_chats::{ChatState, ChatTool, DATABASE_REASON};
 use maccleanup::trash::related_app_data;
-use state::{age, plural, tilde_path, Section, SortKey, State};
+use state::{age, local_date, plural, tilde_path, Section, SortKey, State};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use theme::{
-    condensed, medium, BEDROCK, CHALK, FLARE, HEADLAMP, ORE, RIDGE, SEAM, SHALE, SILT, STRATA,
+    condensed, medium, Surface, BEDROCK, CHALK, DIVIDER, EDGE, FLARE, HEADLAMP, ORE, RIDGE, SEAM,
+    SHALE, STRATA, WELL, WINDOW_CORNER,
 };
+
+fn silt(ui: &Ui) -> Color32 {
+    ui.visuals().weak_text_color()
+}
 
 pub struct MacCleanUp {
     state: State,
@@ -28,18 +35,20 @@ pub struct MacCleanUp {
     /// The current list's filtered, sorted row order, computed once per
     /// frame after anything that can change the section.
     order: Vec<usize>,
-    /// The part of the startup disk shown in the Storage view's details.
+    /// The part of the startup disk opened under the storage bar.
     storage_focus: Option<Part>,
+    surface: Surface,
 }
 
 impl MacCleanUp {
-    pub fn new(home: PathBuf) -> Self {
+    pub fn new(home: PathBuf, surface: Surface) -> Self {
         Self {
             state: State::new(home),
             focus_cancel: false,
             initialized: false,
             order: Vec::new(),
             storage_focus: None,
+            surface,
         }
     }
 
@@ -47,7 +56,7 @@ impl MacCleanUp {
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if !self.initialized {
-            theme::install(&ctx);
+            theme::install(&ctx, self.surface);
             let waker = ctx.clone();
             self.state
                 .set_waker(Arc::new(move || waker.request_repaint()));
@@ -58,40 +67,50 @@ impl MacCleanUp {
         }
         self.shortcuts(&ctx);
 
-        egui::Panel::left("navigation")
+        let fills = self.surface.fills();
+        let divider = Stroke::new(1.0, DIVIDER);
+        let sidebar = egui::Panel::left("navigation")
             .exact_size(214.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(SEAM)
+                    .fill(fills.sidebar)
                     .inner_margin(Margin::symmetric(14, 18)),
             )
-            .show(ui, |ui| self.navigation(ui));
-        egui::Panel::bottom("status_bar")
+            .show(ui, |ui| self.navigation(ui))
+            .response
+            .rect;
+        let status = egui::Panel::bottom("status_bar")
             .exact_size(34.0)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(BEDROCK)
-                    .stroke(Stroke::new(1.0, SHALE))
+                    .fill(fills.content)
                     .inner_margin(Margin::symmetric(18, 6)),
             )
-            .show(ui, |ui| self.status_bar(ui));
+            .show(ui, |ui| self.status_bar(ui))
+            .response
+            .rect;
         self.order = self.visible_order();
-        if has_inspector(self.state.section) {
+        let inspector = has_inspector(self.state.section).then(|| {
             egui::Panel::right("inspector")
                 .exact_size(316.0)
                 .resizable(false)
+                .show_separator_line(false)
                 .frame(
                     egui::Frame::new()
-                        .fill(SEAM)
+                        .fill(fills.sidebar)
                         .inner_margin(Margin::symmetric(18, 22)),
                 )
-                .show(ui, |ui| self.inspector(ui));
-        }
+                .show(ui, |ui| self.inspector(ui))
+                .response
+                .rect
+        });
         egui::CentralPanel::no_frame()
             .frame(
                 egui::Frame::new()
-                    .fill(BEDROCK)
+                    .fill(fills.content)
                     .inner_margin(Margin::symmetric(28, 22)),
             )
             .show(ui, |ui| match self.state.section {
@@ -105,8 +124,24 @@ impl MacCleanUp {
                     egui::ScrollArea::vertical().show(ui, |ui| self.status_page(ui));
                 }
                 Section::Activity => self.activity_page(ui),
+                Section::Homebrew => self.homebrew_page(ui),
+                Section::TerminalChats => self.chats_page(ui),
+                Section::Duplicates => self.duplicates_page(ui),
                 _ => self.list_page(ui),
             });
+
+        let painter = ui.painter();
+        painter.vline(sidebar.right() - 0.5, sidebar.y_range(), divider);
+        painter.hline(status.x_range(), status.top() + 0.5, divider);
+        if let Some(inspector) = inspector {
+            painter.vline(inspector.left() + 0.5, inspector.y_range(), divider);
+        }
+        painter.rect_stroke(
+            ctx.content_rect(),
+            CornerRadius::same(WINDOW_CORNER),
+            Stroke::new(1.0, EDGE),
+            StrokeKind::Inside,
+        );
 
         self.dialogs(&ctx);
     }
@@ -140,13 +175,21 @@ impl MacCleanUp {
                 self.state.scan(self.state.section);
             }
             if input.consume_key(Modifiers::NONE, Key::Escape) {
-                self.state.cancel_scan();
+                let storage_open = self.storage_focus.is_some()
+                    && matches!(self.state.section, Section::Overview | Section::Storage);
+                if storage_open {
+                    self.storage_focus = None;
+                } else {
+                    self.state.cancel_scan();
+                }
             }
         });
-        if typing || !is_list(self.state.section) {
-            return;
-        }
-        let order = self.visible_order();
+        let order = match self.state.section {
+            _ if typing => return,
+            Section::Disk => (0..self.state.disk_items.len()).collect(),
+            section if is_list(section) => self.visible_order(),
+            _ => return,
+        };
         if order.is_empty() {
             return;
         }
@@ -187,7 +230,7 @@ impl MacCleanUp {
         ui.label(
             RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
                 .small()
-                .color(SILT),
+                .color(silt(ui)),
         );
         ui.add_space(22.0);
         for section in Section::ALL {
@@ -203,9 +246,11 @@ impl MacCleanUp {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
-                RichText::new("Items move to Trash only after you review them. Nothing is erased.")
-                    .small()
-                    .color(SILT),
+                RichText::new(
+                    "Items move to Trash, or Homebrew items uninstall, only after you review them.",
+                )
+                .small()
+                .color(silt(ui)),
             );
         });
     }
@@ -214,11 +259,36 @@ impl MacCleanUp {
         let state = &self.state;
         let total = |items: &[CleanItem]| format_bytes(items.iter().map(|item| item.bytes).sum());
         match section {
+            Section::Duplicates if state.is_loaded(section) => format_bytes(
+                state
+                    .duplicate_items
+                    .iter()
+                    .filter(|item| item.category.can_move())
+                    .map(|item| item.bytes)
+                    .sum(),
+            ),
             section if section.has_clean_items() && state.is_loaded(section) => state
                 .items(section)
                 .map(|items| total(items))
                 .unwrap_or_default(),
             Section::Applications if state.is_loaded(section) => state.app_items.len().to_string(),
+            Section::Homebrew if state.is_loaded(section) => format_bytes(
+                state
+                    .homebrew
+                    .items
+                    .iter()
+                    .filter(|item| item.protected.is_none())
+                    .map(|item| item.bytes)
+                    .sum(),
+            ),
+            Section::TerminalChats if state.is_loaded(section) => format_bytes(
+                state
+                    .chats
+                    .iter()
+                    .filter(|chat| chat.can_move())
+                    .map(|chat| chat.bytes)
+                    .sum(),
+            ),
             Section::Activity if !state.activity.is_empty() => state.activity.len().to_string(),
             _ => String::new(),
         }
@@ -233,7 +303,7 @@ impl MacCleanUp {
         let installers: u64 = state.installer_items.iter().map(|item| item.bytes).sum();
         let apps: u64 = state.app_items.iter().map(|item| item.bytes).sum();
         let mut measure = false;
-        let mut look = None;
+        let mut explore = None;
 
         if let Some(disk) = state.status.as_ref().and_then(|status| status.disk) {
             let used = disk.total.saturating_sub(disk.available);
@@ -249,7 +319,7 @@ impl MacCleanUp {
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.add_space(12.0);
-                    ui.label(RichText::new("free on your startup disk").color(SILT));
+                    ui.label(RichText::new("free on your startup disk").color(silt(ui)));
                     ui.label(
                         RichText::new(format!(
                             "{} used of {}",
@@ -257,18 +327,13 @@ impl MacCleanUp {
                             format_bytes(disk.total)
                         ))
                         .small()
-                        .color(SILT),
+                        .color(silt(ui)),
                     );
                 });
             });
             ui.add_space(10.0);
-            look = strata_bar(ui, &strata, disk.total);
-            ui.add_space(10.0);
-            for stratum in &strata {
-                if legend_row(ui, stratum.color, &stratum.label, stratum.bytes, disk.total) {
-                    look = Some(stratum.part);
-                }
-            }
+            explore = self.storage_explorer(ui, &strata, true);
+            let state = &self.state;
             if let Some(breakdown) = &state.breakdown {
                 let mut unread = Vec::new();
                 if breakdown.backups.is_none() {
@@ -287,7 +352,7 @@ impl MacCleanUp {
                             unread.join(", ")
                         ))
                         .small()
-                        .color(SILT),
+                        .color(silt(ui)),
                     );
                 }
             }
@@ -311,6 +376,7 @@ impl MacCleanUp {
             });
         }
 
+        let state = &self.state;
         ui.add_space(26.0);
         ui.label(
             RichText::new("Ready to review")
@@ -397,7 +463,7 @@ impl MacCleanUp {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
                     ui.label(RichText::new(section.title()).font(medium(15.0)));
-                    ui.label(RichText::new(detail).small().color(SILT));
+                    ui.label(RichText::new(detail).small().color(silt(ui)));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(action).clicked() {
@@ -415,9 +481,8 @@ impl MacCleanUp {
         if measure {
             self.state.measure_storage();
         }
-        if let Some(part) = look {
-            self.state.select_section(Section::Storage);
-            self.storage_focus = Some(part);
+        if let Some(act) = explore {
+            self.run_storage_act(act);
         }
     }
 
@@ -453,6 +518,9 @@ impl MacCleanUp {
                 || name.to_lowercase().contains(&filter)
                 || extra.to_lowercase().contains(&filter)
         });
+        if section == Section::Duplicates {
+            return rows.into_iter().map(|row| row.0).collect();
+        }
         match sort {
             SortKey::Size => rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1))),
             SortKey::Name => rows.sort_by_cached_key(|row| row.1.to_lowercase()),
@@ -488,15 +556,11 @@ impl MacCleanUp {
             .on_hover_text("Filter by name");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (count, bytes) = self.state.selected_total(section);
-                let action = if section == Section::Applications {
-                    format!("Uninstall {}…", plural(count, "app", "apps"))
-                } else {
-                    format!("Move {} to Trash…", plural(count, "item", "items"))
-                };
+                let action = selection_action(section, count);
                 let trash = egui::Button::new(RichText::new(action).color(if count > 0 {
                     BEDROCK
                 } else {
-                    SILT
+                    silt(ui)
                 }))
                 .fill(if count > 0 { ORE } else { SHALE });
                 if ui.add_enabled(count > 0 && !busy, trash).clicked() {
@@ -504,7 +568,7 @@ impl MacCleanUp {
                     self.focus_cancel = true;
                 }
                 if count > 0 {
-                    ui.label(RichText::new(format_bytes(bytes)).color(SILT));
+                    ui.label(RichText::new(format_bytes(bytes)).color(silt(ui)));
                 }
                 let scan_label = if loaded { "Scan again" } else { "Scan" };
                 if ui
@@ -526,9 +590,11 @@ impl MacCleanUp {
                 ui,
                 "Not scanned yet",
                 match section {
-                    Section::Installers => "Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads. macOS may ask MacCleanUp for access to those folders the first time.",
+                    Section::Installers => "Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask MacCleanUp for access to those folders the first time.",
                     Section::LargeFiles | Section::BuildFolders => "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask MacCleanUp for access to Desktop, Documents, and Downloads the first time.",
                     Section::Leftovers => "Scan reads the startup items in LaunchAgents and LaunchDaemons, the helpers in PrivilegedHelperTools, and the folders in Application Support, Preferences, and other parts of Library, and compares them with the apps installed in the Applications folders.",
+                    Section::AiLeftovers => "Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders.",
+                    Section::VirtualMachines => "Scan looks for virtual machines in your home folder, four folders deep at most, outside Library and hidden folders, and reads the Docker, OrbStack, UTM, and Xcode simulator folders.",
                     _ if self.state.is_stopped(section) => "The scan was stopped. Scan to see what is here.",
                     _ => "Scan to see what is here.",
                 },
@@ -550,6 +616,8 @@ impl MacCleanUp {
                     }
                     Section::BuildFolders => "No Cargo or npm build folders were found.",
                     Section::Leftovers => "Every startup item's program is in place, and every app data name belongs to an installed app.",
+                    Section::AiLeftovers => "No AI tool caches or data of removed AI apps were found.",
+                    Section::VirtualMachines => "No virtual machines, simulator devices, or Docker and OrbStack data were found.",
                     _ => "Nothing to clear here right now.",
                 }
             } else {
@@ -564,101 +632,125 @@ impl MacCleanUp {
         let mut toggle_all = false;
         let mut sort = None;
         let focused = self.state.focus_index();
-        let all_selected = order.iter().all(|&index| self.is_selected(index));
+        let all_selected = order
+            .iter()
+            .filter(|&&index| self.state.can_tick(index))
+            .all(|&index| self.is_selected(index));
         let third = match section {
             Section::Applications => "Version",
-            Section::Clean | Section::Leftovers => "Type",
+            Section::Clean
+            | Section::Leftovers
+            | Section::AiLeftovers
+            | Section::VirtualMachines => "Type",
             _ => "Folder",
         };
         let row_height = 30.0;
-        TableBuilder::new(ui)
-            .id_salt(section.index())
-            .striped(false)
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(28.0))
-            .column(Column::remainder().at_least(160.0).clip(true))
-            .column(Column::exact(150.0).clip(true))
-            .column(Column::exact(86.0))
-            .column(Column::exact(104.0))
-            .header(28.0, |mut header| {
-                header.col(|ui| {
-                    let mut all = all_selected;
-                    if ui
-                        .checkbox(&mut all, "")
-                        .on_hover_text("Select or clear all shown")
-                        .clicked()
-                    {
-                        toggle_all = true;
-                    }
-                });
-                for (label, key) in [
-                    ("Name", Some(SortKey::Name)),
-                    (third, None),
-                    ("Size", Some(SortKey::Size)),
-                    ("Changed", Some(SortKey::Modified)),
-                ] {
-                    header.col(|ui| match key {
-                        Some(key) => {
-                            let active = self.state.sort[section.index()] == key;
-                            let text = RichText::new(label).font(medium(12.5)).color(if active {
-                                HEADLAMP
-                            } else {
-                                SILT
-                            });
-                            if ui
-                                .add(egui::Button::new(text).frame(false))
-                                .on_hover_text(format!("Sort by {}", label.to_lowercase()))
-                                .clicked()
-                            {
-                                sort = Some(key);
-                            }
-                        }
-                        None => {
-                            ui.label(RichText::new(label).font(medium(12.5)).color(SILT));
-                        }
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(row_height, order.len(), |mut row| {
-                    let index = order[row.index()];
-                    row.set_selected(focused == Some(index));
-                    let (name, third_text, bytes, modified, complete) = self.row_text(index);
-                    let mut selected = self.is_selected(index);
-                    row.col(|ui| {
+        let rows = self.surface.fills().rows;
+        egui::Frame::new().fill(rows).show(ui, |ui| {
+            TableBuilder::new(ui)
+                .id_salt(section.index())
+                .striped(false)
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(28.0))
+                .column(Column::remainder().at_least(160.0).clip(true))
+                .column(Column::exact(150.0).clip(true))
+                .column(Column::exact(86.0))
+                .column(Column::exact(104.0))
+                .header(28.0, |mut header| {
+                    header.col(|ui| {
+                        let mut all = all_selected;
                         if ui
-                            .checkbox(&mut selected, "")
-                            .on_hover_text(format!("Select {name}"))
+                            .checkbox(&mut all, "")
+                            .on_hover_text("Select or clear all shown")
                             .clicked()
                         {
-                            toggle = Some(index);
+                            toggle_all = true;
                         }
                     });
-                    row.col(|ui| {
-                        ui.label(RichText::new(&name).color(CHALK));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(third_text).color(SILT));
-                    });
-                    row.col(|ui| {
-                        let text = RichText::new(format_bytes(bytes))
+                    for (label, key) in [
+                        ("Name", Some(SortKey::Name)),
+                        (third, None),
+                        ("Size", Some(SortKey::Size)),
+                        ("Changed", Some(SortKey::Modified)),
+                    ] {
+                        header.col(|ui| match key {
+                            Some(key) => {
+                                let active = self.state.sort[section.index()] == key;
+                                let text = RichText::new(label)
+                                    .font(medium(12.5))
+                                    .color(if active { HEADLAMP } else { silt(ui) });
+                                if ui
+                                    .add(egui::Button::new(text).frame(false))
+                                    .on_hover_text(format!("Sort by {}", label.to_lowercase()))
+                                    .clicked()
+                                {
+                                    sort = Some(key);
+                                }
+                            }
+                            None => {
+                                ui.label(RichText::new(label).font(medium(12.5)).color(silt(ui)));
+                            }
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(row_height, order.len(), |mut row| {
+                        let index = order[row.index()];
+                        row.set_selected(focused == Some(index));
+                        let (name, third_text, bytes, modified, complete) = self.row_text(index);
+                        let reason = self.row_reason(index);
+                        let tickable = self.state.can_tick(index);
+                        let mut selected = self.is_selected(index);
+                        row.col(|ui| {
+                            if ui
+                                .add_enabled(tickable, egui::Checkbox::without_text(&mut selected))
+                                .on_hover_text(format!("Select {name}"))
+                                .on_disabled_hover_text(format!("MacCleanUp never moves {name}"))
+                                .clicked()
+                            {
+                                toggle = Some(index);
+                            }
+                        });
+                        row.col(|ui| {
+                            ui.label(RichText::new(&name).color(CHALK));
+                            if let Some(reason) = reason {
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(RichText::new(reason).small().color(silt(ui)))
+                                        .truncate(),
+                                );
+                            }
+                        });
+                        row.col(|ui| {
+                            ui.label(RichText::new(third_text).color(silt(ui)));
+                        });
+                        row.col(|ui| {
+                            let unavailable = !complete && bytes == 0;
+                            let text = RichText::new(if unavailable {
+                                "Unavailable".to_string()
+                            } else {
+                                format_bytes(bytes)
+                            })
                             .font(medium(13.0))
                             .color(if complete { CHALK } else { ORE });
-                        ui.label(text).on_hover_text(if complete {
-                            "Measured in full"
-                        } else {
-                            "Some files could not be read, so the size may be larger"
+                            ui.label(text).on_hover_text(if complete {
+                                "Measured in full"
+                            } else if unavailable {
+                                "macOS did not let MacCleanUp read the size"
+                            } else {
+                                "Some files could not be read, so the size may be larger"
+                            });
                         });
+                        row.col(|ui| {
+                            ui.label(RichText::new(age(modified)).color(silt(ui)));
+                        });
+                        if row.response().clicked() {
+                            focus = Some(index);
+                        }
                     });
-                    row.col(|ui| {
-                        ui.label(RichText::new(age(modified)).color(SILT));
-                    });
-                    if row.response().clicked() {
-                        focus = Some(index);
-                    }
                 });
-            });
+        });
 
         if let Some(index) = toggle {
             self.state.toggle(index);
@@ -697,7 +789,10 @@ impl MacCleanUp {
                 friendly_name(&item.name, &state.app_names),
                 item.category.label().to_string(),
             )
-        } else if state.section == Section::Leftovers {
+        } else if matches!(
+            state.section,
+            Section::Leftovers | Section::AiLeftovers | Section::VirtualMachines
+        ) {
             (item.name.clone(), item.category.label().to_string())
         } else {
             let folder = item
@@ -708,6 +803,20 @@ impl MacCleanUp {
             (item.name.clone(), folder)
         };
         (name, third, item.bytes, item.modified, item.complete)
+    }
+
+    fn row_reason(&self, index: usize) -> Option<String> {
+        let state = &self.state;
+        if !matches!(
+            state.section,
+            Section::AiLeftovers | Section::VirtualMachines
+        ) {
+            return None;
+        }
+        state
+            .items(state.section)
+            .and_then(|items| items.get(index))
+            .and_then(|item| item.note.clone())
     }
 
     // Disk map --------------------------------------------------------------
@@ -725,6 +834,20 @@ impl MacCleanUp {
                 .clicked()
             {
                 self.state.open_parent();
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Home"))
+                .on_hover_text("Open your home folder")
+                .clicked()
+            {
+                self.state.open_home();
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Startup disk"))
+                .on_hover_text("Measure the whole startup disk. This takes a while, and macOS may ask for access to protected folders.")
+                .clicked()
+            {
+                self.state.open_startup_disk();
             }
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.state.path_draft)
@@ -746,7 +869,34 @@ impl MacCleanUp {
             }
         });
         ui.add_space(6.0);
-        self.breadcrumbs(ui);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (count, bytes) = self.state.selected_total(Section::Disk);
+                let action = selection_action(Section::Disk, count);
+                let trash = egui::Button::new(RichText::new(action).color(if count > 0 {
+                    BEDROCK
+                } else {
+                    silt(ui)
+                }))
+                .fill(if count > 0 { ORE } else { SHALE });
+                if ui
+                    .add_enabled(count > 0 && !busy, trash)
+                    .on_disabled_hover_text(
+                        "Tick items in the list, or Command-click them on the map",
+                    )
+                    .clicked()
+                {
+                    self.state.review();
+                    self.focus_cancel = true;
+                }
+                if count > 0 {
+                    ui.label(RichText::new(format_bytes(bytes)).color(silt(ui)));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.breadcrumbs(ui);
+                });
+            });
+        });
         ui.add_space(10.0);
 
         if !self.state.is_loaded(Section::Disk) {
@@ -771,7 +921,9 @@ impl MacCleanUp {
             return;
         }
 
-        let map_height = (ui.available_height() * 0.58).max(180.0);
+        let (bar_clicked, bar_opened) = self.usage_bar(ui);
+        ui.add_space(8.0);
+        let map_height = (ui.available_height() * 0.52).max(180.0);
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), map_height), Sense::click());
         let items = &self.state.disk_items;
@@ -780,9 +932,9 @@ impl MacCleanUp {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(6), SEAM);
         let focused = self.state.focus_index();
-        let hovered = response
-            .hover_pos()
-            .and_then(|pos| tiles.iter().position(|tile| tile.contains(pos)));
+        let pointer = response.hover_pos();
+        let hovered = pointer.and_then(|pos| tiles.iter().position(|tile| tile.contains(pos)));
+        let mut hovered_inside = None;
         for (index, (tile, item)) in tiles.iter().zip(items).enumerate() {
             if !tile.is_positive() || tile.width() < 2.0 || tile.height() < 2.0 {
                 continue;
@@ -795,7 +947,38 @@ impl MacCleanUp {
             };
             let inner = tile.shrink(1.0);
             painter.rect_filled(inner, CornerRadius::same(3), fill);
-            if tile.width() > 64.0 && tile.height() > 34.0 {
+            let labelled = tile.width() > 64.0 && tile.height() > 34.0;
+            if labelled && !item.nested.is_empty() {
+                let inside = Rect::from_min_max(
+                    inner.min + Vec2::new(3.0, 40.0),
+                    inner.max - Vec2::splat(3.0),
+                );
+                let found =
+                    draw_nested(&painter, &item.nested, item.bytes, inside, base, 1, pointer);
+                hovered_inside = hovered_inside.or(found);
+            }
+            if item.selected {
+                painter.rect_stroke(
+                    inner,
+                    CornerRadius::same(3),
+                    Stroke::new(2.0, HEADLAMP),
+                    StrokeKind::Inside,
+                );
+                if tile.width() > 28.0 && tile.height() > 28.0 {
+                    let center = inner.right_top() + Vec2::new(-13.0, 13.0);
+                    painter.circle_filled(center, 8.0, HEADLAMP);
+                    let tick = Stroke::new(2.0, BEDROCK);
+                    painter.line_segment(
+                        [center + Vec2::new(-4.0, 0.0), center + Vec2::new(-1.0, 3.0)],
+                        tick,
+                    );
+                    painter.line_segment(
+                        [center + Vec2::new(-1.0, 3.0), center + Vec2::new(4.0, -3.0)],
+                        tick,
+                    );
+                }
+            }
+            if labelled {
                 let label_rect = inner.shrink2(Vec2::new(8.0, 6.0));
                 let name_galley = painter.layout_no_wrap(
                     elide(&item.name, label_rect.width(), 8.0),
@@ -817,38 +1000,69 @@ impl MacCleanUp {
                 painter.rect_stroke(
                     tile.shrink(1.0),
                     CornerRadius::same(3),
-                    Stroke::new(2.0, HEADLAMP),
-                    StrokeKind::Inside,
+                    Stroke::new(2.0, CHALK),
+                    StrokeKind::Outside,
                 );
             }
         }
-        if let Some(index) = hovered {
+        if let Some(inside) = hovered_inside {
+            response.clone().on_hover_text(format!(
+                "{}\n{}\nDouble-click to open {}",
+                tilde_path(&inside.path, &self.state.home),
+                format_bytes(inside.bytes),
+                if inside.is_directory {
+                    "it"
+                } else {
+                    "its folder"
+                }
+            ));
+        } else if let Some(index) = hovered {
             let item = &items[index];
             response.clone().on_hover_text(format!(
-                "{}\n{}{}",
+                "{}\n{}{}{}",
                 item.name,
                 format_bytes(item.bytes),
                 if item.is_directory {
                     "\nDouble-click to open"
                 } else {
                     ""
+                },
+                if item.protected {
+                    "\nProtected"
+                } else {
+                    "\nCommand-click to select"
                 }
             ));
         }
         let mut open = None;
-        let mut clicked_tile = None;
+        let mut focus = bar_clicked;
+        let mut toggle = None;
         if let Some(index) = hovered {
             if response.clicked() {
-                clicked_tile = Some(index);
+                if ui.input(|input| input.modifiers.command) {
+                    toggle = Some(index);
+                } else {
+                    focus = Some(index);
+                }
             }
-            if response.double_clicked() && items[index].is_directory && !busy {
-                open = Some(items[index].path.clone());
+            if response.double_clicked() {
+                open = match hovered_inside {
+                    Some(inside) if inside.is_directory => Some(inside.path.clone()),
+                    Some(inside) => inside.path.parent().map(Path::to_path_buf),
+                    None => items[index].is_directory.then(|| items[index].path.clone()),
+                };
             }
         }
-        if let Some(index) = clicked_tile {
+        if let Some(index) = bar_clicked.filter(|_| bar_opened) {
+            open = items[index].is_directory.then(|| items[index].path.clone());
+        }
+        if let Some(index) = focus {
             self.state.set_focus(index);
         }
-        if let Some(path) = open {
+        if let Some(index) = toggle {
+            self.state.toggle(index);
+        }
+        if let Some(path) = open.filter(|_| !busy) {
             self.state.open_folder(path);
             return;
         }
@@ -856,83 +1070,216 @@ impl MacCleanUp {
         ui.add_space(12.0);
         let total: u64 = self.state.disk_items.iter().map(|item| item.bytes).sum();
         let focused = self.state.focus_index();
+        let selectable: Vec<usize> = (0..self.state.disk_items.len())
+            .filter(|&index| !self.state.disk_items[index].protected)
+            .collect();
+        let all_selected =
+            !selectable.is_empty() && selectable.iter().all(|&index| self.is_selected(index));
         let mut clicked = None;
         let mut opened = None;
-        TableBuilder::new(ui)
-            .id_salt("disk")
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(14.0))
-            .column(Column::remainder().at_least(160.0).clip(true))
-            .column(Column::exact(86.0))
-            .column(Column::exact(64.0))
-            .column(Column::exact(104.0))
-            .header(26.0, |mut header| {
-                for label in ["", "Name", "Size", "Share", "Changed"] {
+        let mut toggled = None;
+        let mut toggle_all = false;
+        let rows = self.surface.fills().rows;
+        egui::Frame::new().fill(rows).show(ui, |ui| {
+            TableBuilder::new(ui)
+                .id_salt("disk")
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(28.0))
+                .column(Column::exact(14.0))
+                .column(Column::remainder().at_least(160.0).clip(true))
+                .column(Column::exact(86.0))
+                .column(Column::exact(64.0))
+                .column(Column::exact(104.0))
+                .header(26.0, |mut header| {
                     header.col(|ui| {
-                        ui.label(RichText::new(label).font(medium(12.5)).color(SILT));
+                        let mut all = all_selected;
+                        if ui
+                            .add_enabled(!selectable.is_empty(), egui::Checkbox::new(&mut all, ""))
+                            .on_hover_text("Select or clear every item MacCleanUp may move")
+                            .clicked()
+                        {
+                            toggle_all = true;
+                        }
                     });
-                }
-            })
-            .body(|body| {
-                body.rows(28.0, self.state.disk_items.len(), |mut row| {
-                    let index = row.index();
-                    let item = &self.state.disk_items[index];
-                    row.set_selected(focused == Some(index));
-                    row.col(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().rect_filled(
-                            rect,
-                            CornerRadius::same(2),
-                            STRATA[index % STRATA.len()],
-                        );
-                    });
-                    row.col(|ui| {
-                        let name = if item.is_directory {
-                            format!("{}/", item.name)
-                        } else {
-                            item.name.clone()
-                        };
-                        ui.label(RichText::new(name).color(CHALK));
-                    });
-                    row.col(|ui| {
-                        ui.label(
-                            RichText::new(format_bytes(item.bytes))
-                                .font(medium(13.0))
-                                .color(if item.complete { CHALK } else { ORE }),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(percent(item.bytes, total)).color(SILT));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(age(item.modified)).color(SILT));
-                    });
-                    let response = row.response();
-                    if response.clicked() {
-                        clicked = Some(index);
+                    for label in ["", "Name", "Size", "Share", "Changed"] {
+                        header.col(|ui| {
+                            ui.label(RichText::new(label).font(medium(12.5)).color(silt(ui)));
+                        });
                     }
-                    if response.double_clicked() && item.is_directory {
-                        opened = Some(item.path.clone());
-                    }
+                })
+                .body(|body| {
+                    body.rows(28.0, self.state.disk_items.len(), |mut row| {
+                        let index = row.index();
+                        let item = &self.state.disk_items[index];
+                        row.set_selected(focused == Some(index));
+                        row.col(|ui| {
+                            let mut selected = item.selected;
+                            let hint = if item.protected {
+                                format!("{} is protected", item.name)
+                            } else {
+                                format!("Select {}", item.name)
+                            };
+                            if ui
+                                .add_enabled(
+                                    !item.protected,
+                                    egui::Checkbox::new(&mut selected, ""),
+                                )
+                                .on_hover_text(hint.clone())
+                                .on_disabled_hover_text(hint)
+                                .clicked()
+                            {
+                                toggled = Some(index);
+                            }
+                        });
+                        row.col(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(2),
+                                STRATA[index % STRATA.len()],
+                            );
+                        });
+                        row.col(|ui| {
+                            let name = if item.is_directory {
+                                format!("{}/", item.name)
+                            } else {
+                                item.name.clone()
+                            };
+                            ui.label(RichText::new(name).color(CHALK));
+                        });
+                        row.col(|ui| {
+                            ui.label(
+                                RichText::new(format_bytes(item.bytes))
+                                    .font(medium(13.0))
+                                    .color(if item.complete { CHALK } else { ORE }),
+                            );
+                        });
+                        row.col(|ui| {
+                            ui.label(RichText::new(percent(item.bytes, total)).color(silt(ui)));
+                        });
+                        row.col(|ui| {
+                            ui.label(RichText::new(age(item.modified)).color(silt(ui)));
+                        });
+                        let response = row.response();
+                        if response.clicked() {
+                            clicked = Some(index);
+                        }
+                        if response.double_clicked() && item.is_directory {
+                            opened = Some(item.path.clone());
+                        }
+                    });
                 });
-            });
+        });
         if let Some(index) = clicked {
             self.state.set_focus(index);
+        }
+        if let Some(index) = toggled {
+            self.state.toggle(index);
+        }
+        if toggle_all {
+            self.state.toggle_all(&selectable);
         }
         if let Some(path) = opened.filter(|_| !busy) {
             self.state.open_folder(path);
         }
     }
 
+    fn usage_bar(&self, ui: &mut Ui) -> (Option<usize>, bool) {
+        const NAMED: usize = 9;
+        let items = &self.state.disk_items;
+        let free = (self.state.disk_root == Path::new("/"))
+            .then(|| self.state.status.as_ref()?.disk)
+            .flatten()
+            .map_or(0, |disk| disk.available);
+        let rest: u64 = items.iter().skip(NAMED).map(|item| item.bytes).sum();
+        let mut segments: Vec<(Option<usize>, String, u64, Color32)> = items
+            .iter()
+            .enumerate()
+            .take(NAMED)
+            .map(|(index, item)| {
+                (
+                    Some(index),
+                    item.name.clone(),
+                    item.bytes,
+                    STRATA[index % STRATA.len()],
+                )
+            })
+            .collect();
+        if rest > 0 {
+            let label = plural(items.len() - NAMED, "smaller item", "smaller items");
+            segments.push((None, label, rest, RIDGE));
+        }
+        if free > 0 {
+            segments.push((None, "Free".to_string(), free, WELL));
+        }
+        let total = segments
+            .iter()
+            .fold(0_u64, |total, segment| total.saturating_add(segment.2));
+
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(6), SEAM);
+        let mut x = rect.left();
+        let mut hovered = None;
+        for (item, label, bytes, color) in &segments {
+            let width = rect.width() * ratio(*bytes, total);
+            let segment = Rect::from_min_max(
+                Pos2::new(x, rect.top()),
+                Pos2::new(x + width, rect.bottom()),
+            );
+            painter.rect_filled(segment, CornerRadius::ZERO, *color);
+            if width > 1.0 {
+                painter.line_segment(
+                    [segment.right_top(), segment.right_bottom()],
+                    Stroke::new(1.0, BEDROCK),
+                );
+            }
+            if width > 72.0 {
+                painter.text(
+                    segment.left_center() + Vec2::new(8.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    elide(label, width - 16.0, 7.5),
+                    medium(12.5),
+                    CHALK,
+                );
+            }
+            if response
+                .hover_pos()
+                .is_some_and(|pos| segment.contains(pos))
+            {
+                hovered = Some((*item, label.clone(), *bytes));
+            }
+            x += width;
+        }
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, SHALE),
+            StrokeKind::Inside,
+        );
+        let clicked = response.clicked();
+        let opened = response.double_clicked();
+        let Some((item, label, bytes)) = hovered else {
+            return (None, false);
+        };
+        response.on_hover_text(format!(
+            "{label}: {} ({})",
+            format_bytes(bytes),
+            percent(bytes, total)
+        ));
+        (item.filter(|_| clicked || opened), opened)
+    }
+
     fn breadcrumbs(&mut self, ui: &mut Ui) {
         let root = self.state.disk_root.clone();
         let mut target = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let mut path = PathBuf::new();
-            let components: Vec<_> = root.components().collect();
-            for (index, component) in components.iter().enumerate() {
+        let mut path = PathBuf::new();
+        let crumbs: Vec<(String, PathBuf)> = root
+            .components()
+            .map(|component| {
                 path.push(component);
                 let label = if path == self.state.home {
                     "Home".to_string()
@@ -942,20 +1289,61 @@ impl MacCleanUp {
                         other => other.as_os_str().to_string_lossy().into_owned(),
                     }
                 };
-                let last = index + 1 == components.len();
+                (label, path.clone())
+            })
+            .collect();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let font = TextStyle::Small.resolve(ui.style());
+            let measure = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(text.to_string(), font.clone(), CHALK)
+                    .size()
+                    .x
+            };
+            let label_widths: Vec<f32> = crumbs.iter().map(|(label, _)| measure(label)).collect();
+            let ellipsis_width = measure("…");
+            let row_left = ui.cursor().left();
+            let mut hidden = 0..0;
+            for (index, (label, path)) in crumbs.iter().enumerate() {
+                if hidden.contains(&index) {
+                    if index == hidden.start {
+                        ui.add(
+                            egui::Button::new(RichText::new("…").small().color(silt(ui)))
+                                .frame(false),
+                        )
+                        .on_hover_text(root.display().to_string());
+                        ui.label(RichText::new("/").small().color(SHALE));
+                    }
+                    continue;
+                }
+                let last = index + 1 == crumbs.len();
                 let text = RichText::new(label)
                     .small()
-                    .color(if last { CHALK } else { SILT });
-                if ui
+                    .color(if last { CHALK } else { silt(ui) });
+                let crumb = ui
                     .add(egui::Button::new(text).frame(false))
-                    .on_hover_text(format!("Open {}", path.display()))
-                    .clicked()
-                    && !last
-                {
+                    .on_hover_text(format!("Open {}", path.display()));
+                if crumb.clicked() && !last {
                     target = Some(path.clone());
                 }
-                if !last {
-                    ui.label(RichText::new("/").small().color(SHALE));
+                if last {
+                    continue;
+                }
+                let separator = ui.label(RichText::new("/").small().color(SHALE));
+                if index == 0 {
+                    let padding = crumb.rect.width() - label_widths[0];
+                    let separator = separator.rect.width() + ui.spacing().item_spacing.x * 2.0;
+                    let first = ui.cursor().left() - row_left;
+                    let widths: Vec<f32> = std::iter::once(first)
+                        .chain(
+                            label_widths[1..]
+                                .iter()
+                                .map(|width| width + padding + separator),
+                        )
+                        .collect();
+                    let ellipsis = ellipsis_width + padding + separator;
+                    hidden = hidden_crumbs(&widths, ellipsis, first + ui.available_width());
                 }
             }
         });
@@ -978,7 +1366,7 @@ impl MacCleanUp {
                 "{}, {} logical CPUs",
                 status.os_version, status.logical_cpus
             ))
-            .color(SILT),
+            .color(silt(ui)),
         );
         ui.add_space(20.0);
         if let Some(memory) = status.memory {
@@ -1081,7 +1469,7 @@ impl MacCleanUp {
         let Some((busy, window)) = self.state.cpu_check() else {
             ui.label(
                 RichText::new("Watching CPU use. A result appears after 20 seconds on this page.")
-                    .color(SILT),
+                    .color(silt(ui)),
             );
             return;
         };
@@ -1092,7 +1480,7 @@ impl MacCleanUp {
                     "No app used more than {:.0}% of a processor core for the last {seconds} seconds.",
                     state::CPU_BUSY_PERCENT
                 ))
-                .color(SILT),
+                .color(silt(ui)),
             );
             return;
         }
@@ -1100,7 +1488,7 @@ impl MacCleanUp {
             RichText::new(format!(
                 "These kept the processor busy for the last {seconds} seconds:"
             ))
-            .color(SILT),
+            .color(silt(ui)),
         );
         ui.add_space(4.0);
         for high in busy.iter().take(8) {
@@ -1109,7 +1497,7 @@ impl MacCleanUp {
                 ui.label(
                     RichText::new(format!("process {}", high.pid))
                         .small()
-                        .color(SILT),
+                        .color(silt(ui)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
@@ -1124,7 +1512,7 @@ impl MacCleanUp {
         ui.label(
             RichText::new("MacCleanUp never quits apps. If one should not be this busy, quit it from the app itself or from Activity Monitor.")
                 .small()
-                .color(SILT),
+                .color(silt(ui)),
         );
     }
 
@@ -1147,7 +1535,7 @@ impl MacCleanUp {
                     ui.label(
                         RichText::new(clock(entry.when))
                             .font(medium(13.0))
-                            .color(SILT),
+                            .color(silt(ui)),
                     );
                     ui.label(
                         RichText::new(&entry.summary)
@@ -1156,11 +1544,591 @@ impl MacCleanUp {
                     );
                 });
                 for line in &entry.details {
-                    ui.label(RichText::new(line).small().color(SILT));
+                    ui.label(RichText::new(line).small().color(silt(ui)));
                 }
                 ui.add_space(6.0);
             }
         });
+    }
+
+    fn homebrew_page(&mut self, ui: &mut Ui) {
+        let section = Section::Homebrew;
+        page_heading(ui, section);
+        if self.state.brew.is_none() {
+            empty_state(
+                ui,
+                "Homebrew is not installed on this Mac.",
+                "MacCleanUp looks for brew in /opt/homebrew/bin and /usr/local/bin.",
+            );
+            return;
+        }
+        let loaded = self.state.is_loaded(section);
+        let busy = !self.state.can_start();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (count, bytes) = self.state.selected_total(section);
+                let action = egui::Button::new(
+                    RichText::new(selection_action(section, count)).color(if count > 0 {
+                        BEDROCK
+                    } else {
+                        silt(ui)
+                    }),
+                )
+                .fill(if count > 0 { FLARE } else { SHALE });
+                if ui.add_enabled(count > 0 && !busy, action).clicked() {
+                    self.state.review();
+                    self.focus_cancel = true;
+                }
+                if count > 0 {
+                    ui.label(RichText::new(format_bytes(bytes)).color(silt(ui)));
+                }
+                let scan_label = if loaded { "Scan again" } else { "Scan" };
+                if ui
+                    .add_enabled(!busy, egui::Button::new(scan_label))
+                    .clicked()
+                {
+                    self.state.scan(section);
+                }
+            });
+        });
+        ui.add_space(10.0);
+        if self.state.is_scanning(section) {
+            scan_bar(ui, self.state.progress, ui.available_width());
+            ui.add_space(10.0);
+        }
+        if !loaded {
+            empty_state(
+                ui,
+                "Not scanned yet",
+                "Scan runs brew info, brew leaves, brew tap and brew cleanup --dry-run. They only read; nothing changes until you review an uninstall.",
+            );
+            return;
+        }
+        let errors = &self.state.scan_errors[section.index()];
+        if self.state.homebrew.items.is_empty() && !errors.is_empty() {
+            empty_state(
+                ui,
+                "Homebrew could not be read",
+                &format!(
+                    "{}\nNothing is offered for removal. Fix the problem, then click Scan again.",
+                    errors.join("\n")
+                ),
+            );
+            return;
+        }
+        if self.state.homebrew.items.is_empty() && !self.state.is_scanning(section) {
+            empty_state(
+                ui,
+                "Nothing to show",
+                "brew cleanup has nothing to remove, every tap is in use, every cask's app is in place, and no large formula stands alone.",
+            );
+            return;
+        }
+
+        let mut toggle = None;
+        let mut focus = None;
+        let focused = self.state.focus_index();
+        let rows = self.surface.fills().rows;
+        let items = &self.state.homebrew.items;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for group in Group::ALL {
+                let indices: Vec<usize> = (0..items.len())
+                    .filter(|&index| items[index].group == group)
+                    .collect();
+                if indices.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("{}  {}", group.title(), indices.len()))
+                        .font(medium(14.0))
+                        .color(CHALK),
+                );
+                ui.add_space(4.0);
+                egui::Frame::new().fill(rows).show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt(("homebrew", group))
+                        .vscroll(false)
+                        .sense(Sense::click())
+                        .cell_layout(Layout::left_to_right(Align::Center))
+                        .column(Column::exact(28.0))
+                        .column(Column::remainder().at_least(160.0).clip(true))
+                        .column(Column::exact(300.0).clip(true))
+                        .column(Column::exact(86.0))
+                        .body(|body| {
+                            body.rows(30.0, indices.len(), |mut row| {
+                                let index = indices[row.index()];
+                                let item = &items[index];
+                                row.set_selected(focused == Some(index));
+                                let tickable = item.protected.is_none();
+                                row.col(|ui| {
+                                    let mut selected = item.selected;
+                                    let check = ui
+                                        .add_enabled(
+                                            tickable,
+                                            egui::Checkbox::new(&mut selected, ""),
+                                        )
+                                        .on_hover_text(format!("Select {}", item.name))
+                                        .on_disabled_hover_text(
+                                            item.protected.clone().unwrap_or_default(),
+                                        );
+                                    if check.clicked() {
+                                        toggle = Some(index);
+                                    }
+                                });
+                                row.col(|ui| {
+                                    let color = if tickable { CHALK } else { silt(ui) };
+                                    ui.label(RichText::new(&item.name).color(color));
+                                });
+                                row.col(|ui| {
+                                    let text = match &item.protected {
+                                        Some(reason) => format!("Protected. {reason}"),
+                                        None => item.kind.label().to_string(),
+                                    };
+                                    ui.label(RichText::new(text).color(silt(ui)));
+                                });
+                                row.col(|ui| {
+                                    if item.bytes > 0 {
+                                        ui.label(
+                                            RichText::new(format_bytes(item.bytes))
+                                                .font(medium(13.0))
+                                                .color(if tickable { CHALK } else { silt(ui) }),
+                                        );
+                                    }
+                                });
+                                if row.response().clicked() {
+                                    focus = Some(index);
+                                }
+                            });
+                        });
+                });
+            }
+        });
+        if let Some(index) = toggle {
+            self.state.toggle(index);
+            self.state.set_focus(index);
+        }
+        if let Some(index) = focus {
+            self.state.set_focus(index);
+        }
+    }
+
+    fn chats_page(&mut self, ui: &mut Ui) {
+        let section = Section::TerminalChats;
+        page_heading(ui, section);
+        let loaded = self.state.is_loaded(section);
+        let busy = !self.state.can_start();
+        let age_label = |age: Option<u64>| match age {
+            None => "All".to_string(),
+            Some(days) => format!("{days} days"),
+        };
+        ui.horizontal(|ui| {
+            let filter = &mut self.state.filter[section.index()];
+            ui.add(
+                egui::TextEdit::singleline(filter)
+                    .hint_text("Filter by tool, project or title")
+                    .desired_width(220.0),
+            )
+            .on_hover_text("Filter by tool, project or title");
+            ui.label(RichText::new("Older than").color(silt(ui)));
+            egui::ComboBox::from_id_salt("chat-age")
+                .selected_text(age_label(self.state.chat_age))
+                .show_ui(ui, |ui| {
+                    for age in [None, Some(7), Some(30), Some(90)] {
+                        ui.selectable_value(&mut self.state.chat_age, age, age_label(age));
+                    }
+                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (count, bytes) = self.state.selected_total(section);
+                let action = egui::Button::new(
+                    RichText::new(selection_action(section, count)).color(if count > 0 {
+                        BEDROCK
+                    } else {
+                        silt(ui)
+                    }),
+                )
+                .fill(if count > 0 { ORE } else { SHALE });
+                if ui.add_enabled(count > 0 && !busy, action).clicked() {
+                    self.state.review();
+                    self.focus_cancel = true;
+                }
+                if count > 0 {
+                    ui.label(RichText::new(format_bytes(bytes)).color(silt(ui)));
+                }
+                let scan_label = if loaded { "Scan again" } else { "Scan" };
+                if ui
+                    .add_enabled(!busy, egui::Button::new(scan_label))
+                    .clicked()
+                {
+                    self.state.scan(section);
+                }
+            });
+        });
+        ui.add_space(10.0);
+        if self.state.is_scanning(section) {
+            scan_bar(ui, self.state.progress, ui.available_width());
+            ui.add_space(10.0);
+        }
+        if !loaded {
+            empty_state(
+                ui,
+                "Not scanned yet",
+                "Scan reads the conversation folders of Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kimi, Reasonix and Grok in your home folder. It reads names, dates, sizes and titles, never what was said.",
+            );
+            return;
+        }
+        let visible = self.state.visible_chats();
+        if visible.is_empty() {
+            let text = if self.state.chats.is_empty() {
+                "No saved conversations of command-line AI assistants were found."
+            } else {
+                "No conversations match the filter. Clear it, or choose All, to see everything."
+            };
+            empty_state(ui, "Nothing to show", text);
+            return;
+        }
+
+        let chats = &self.state.chats;
+        let movable = |indices: &[usize]| -> Vec<usize> {
+            indices
+                .iter()
+                .copied()
+                .filter(|&index| chats[index].can_move())
+                .collect()
+        };
+        let ticked = |indices: &[usize]| {
+            let movable = movable(indices);
+            !movable.is_empty() && movable.iter().all(|&index| chats[index].selected)
+        };
+        let mut toggle = None;
+        let mut toggle_group: Option<Vec<usize>> = None;
+        let mut focus = None;
+        let mut reveal = None;
+        let focused = self.state.focus_index();
+        let rows = self.surface.fills().rows;
+        let mut all = ticked(&visible);
+        if ui
+            .add_enabled(
+                !movable(&visible).is_empty(),
+                egui::Checkbox::new(&mut all, "Select all"),
+            )
+            .on_hover_text("Select all conversations")
+            .clicked()
+        {
+            toggle_group = Some(visible.clone());
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for tool in ChatTool::ALL {
+                let indices: Vec<usize> = visible
+                    .iter()
+                    .copied()
+                    .filter(|&index| chats[index].tool == tool)
+                    .collect();
+                if indices.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let mut group = ticked(&indices);
+                    if ui
+                        .add_enabled(
+                            !movable(&indices).is_empty(),
+                            egui::Checkbox::without_text(&mut group),
+                        )
+                        .on_hover_text(format!("Select all {}", tool.name()))
+                        .clicked()
+                    {
+                        toggle_group = Some(indices.clone());
+                    }
+                    ui.label(
+                        RichText::new(format!("{}  {}", tool.name(), indices.len()))
+                            .font(medium(14.0))
+                            .color(CHALK),
+                    );
+                });
+                ui.add_space(4.0);
+                egui::Frame::new().fill(rows).show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt(("chats", tool))
+                        .vscroll(false)
+                        .sense(Sense::click())
+                        .cell_layout(Layout::left_to_right(Align::Center))
+                        .column(Column::exact(28.0))
+                        .column(Column::remainder().at_least(160.0).clip(true))
+                        .column(Column::exact(220.0).clip(true))
+                        .column(Column::exact(96.0))
+                        .column(Column::exact(86.0))
+                        .column(Column::exact(110.0))
+                        .body(|body| {
+                            body.rows(30.0, indices.len(), |mut row| {
+                                let index = indices[row.index()];
+                                let chat = &chats[index];
+                                row.set_selected(focused == Some(index));
+                                let tickable = chat.can_move();
+                                let name = chat.name();
+                                let shade = |ui: &Ui| if tickable { CHALK } else { silt(ui) };
+                                row.col(|ui| {
+                                    let mut selected = chat.selected;
+                                    let reason = match chat.state {
+                                        ChatState::InUse => "In use".to_string(),
+                                        _ => chat.note.clone().unwrap_or_default(),
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            tickable,
+                                            egui::Checkbox::without_text(&mut selected),
+                                        )
+                                        .on_hover_text(format!("Select {name}"))
+                                        .on_disabled_hover_text(reason)
+                                        .clicked()
+                                    {
+                                        toggle = Some(index);
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.label(RichText::new(&name).color(shade(ui)));
+                                    if let Some(note) = &chat.note {
+                                        ui.add_space(8.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(note).small().color(silt(ui)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.label(RichText::new(&chat.project).color(silt(ui)));
+                                });
+                                row.col(|ui| {
+                                    ui.label(RichText::new(age(chat.changed)).color(silt(ui)));
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format_bytes(chat.bytes))
+                                            .font(medium(13.0))
+                                            .color(shade(ui)),
+                                    );
+                                });
+                                row.col(|ui| match chat.state {
+                                    ChatState::Movable => {}
+                                    ChatState::InUse => {
+                                        ui.label(RichText::new("In use").color(ORE));
+                                    }
+                                    ChatState::Database => {
+                                        if ui.small_button("Show in Finder").clicked() {
+                                            reveal = Some(chat.main.clone());
+                                        }
+                                    }
+                                });
+                                if row.response().clicked() {
+                                    focus = Some(index);
+                                }
+                            });
+                        });
+                });
+            }
+        });
+        if let Some(index) = toggle {
+            self.state.toggle(index);
+            self.state.set_focus(index);
+        }
+        if let Some(index) = focus {
+            self.state.set_focus(index);
+        }
+        if let Some(indices) = toggle_group {
+            self.state.toggle_all(&indices);
+        }
+        if let Some(path) = reveal {
+            reveal_in_finder(&path);
+        }
+    }
+
+    fn duplicates_page(&mut self, ui: &mut Ui) {
+        let section = Section::Duplicates;
+        page_heading(ui, section);
+        let loaded = self.state.is_loaded(section);
+        let busy = !self.state.can_start();
+        ui.horizontal(|ui| {
+            let filter = &mut self.state.filter[section.index()];
+            ui.add(
+                egui::TextEdit::singleline(filter)
+                    .hint_text("Filter by name or folder")
+                    .desired_width(220.0),
+            )
+            .on_hover_text("Filter by name or folder");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (count, bytes) = self.state.selected_total(section);
+                let action = egui::Button::new(
+                    RichText::new(selection_action(section, count)).color(if count > 0 {
+                        BEDROCK
+                    } else {
+                        silt(ui)
+                    }),
+                )
+                .fill(if count > 0 { ORE } else { SHALE });
+                if ui.add_enabled(count > 0 && !busy, action).clicked() {
+                    self.state.review();
+                    self.focus_cancel = true;
+                }
+                if count > 0 {
+                    ui.label(RichText::new(format_bytes(bytes)).color(silt(ui)));
+                }
+                let scan_label = if loaded { "Scan again" } else { "Scan" };
+                if ui
+                    .add_enabled(!busy, egui::Button::new(scan_label))
+                    .clicked()
+                {
+                    self.state.scan(section);
+                }
+            });
+        });
+        ui.add_space(10.0);
+        if self.state.is_scanning(section) {
+            scan_bar(ui, self.state.progress, ui.available_width());
+            ui.add_space(10.0);
+        }
+        if !loaded {
+            let text = if self.state.is_stopped(section) {
+                "The scan was stopped. Scan to see what is here."
+            } else {
+                "Scan reads every file of 1 MB or more in Desktop, Documents, and Downloads, outside app bundles and Photos libraries, and compares the contents of files of the same size. Files kept only in iCloud are skipped, so nothing downloads. macOS may ask MacCleanUp for access to those folders the first time."
+            };
+            empty_state(ui, "Not scanned yet", text);
+            return;
+        }
+        let order = self.order.clone();
+        if order.is_empty() {
+            let text = if self.state.filter[section.index()].is_empty() {
+                "No files of 1 MB or more with the same contents were found in Desktop, Documents, or Downloads."
+            } else {
+                "No files match the filter. Clear it to see everything."
+            };
+            empty_state(ui, "Nothing to show", text);
+            return;
+        }
+
+        let items = &self.state.duplicate_items;
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            match groups.last_mut() {
+                Some(group) if items[group.start].id == item.id => group.end = index + 1,
+                _ => groups.push(index..index + 1),
+            }
+        }
+        let movable: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|&index| items[index].category.can_move())
+            .collect();
+        let mut all = !movable.is_empty() && movable.iter().all(|&index| items[index].selected);
+        let mut toggle = None;
+        let mut toggle_all = false;
+        let mut focus = None;
+        let focused = self.state.focus_index();
+        let home = &self.state.home;
+        let rows = self.surface.fills().rows;
+        if ui
+            .add_enabled(
+                !movable.is_empty(),
+                egui::Checkbox::new(&mut all, "Select all"),
+            )
+            .on_hover_text("Select every copy except the kept ones")
+            .clicked()
+        {
+            toggle_all = true;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for group in groups {
+                let indices: Vec<usize> = order
+                    .iter()
+                    .copied()
+                    .filter(|index| group.contains(index))
+                    .collect();
+                if indices.is_empty() {
+                    continue;
+                }
+                let first = &items[group.start];
+                let copies = group.len() as u64;
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} each · {} copies · {} reclaimable",
+                        first.name,
+                        format_bytes(first.bytes),
+                        copies,
+                        format_bytes(first.bytes * (copies - 1))
+                    ))
+                    .font(medium(14.0))
+                    .color(CHALK),
+                );
+                ui.add_space(4.0);
+                egui::Frame::new().fill(rows).show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt(("duplicates", group.start))
+                        .vscroll(false)
+                        .sense(Sense::click())
+                        .cell_layout(Layout::left_to_right(Align::Center))
+                        .column(Column::exact(28.0))
+                        .column(Column::remainder().at_least(200.0).clip(true))
+                        .column(Column::exact(120.0))
+                        .column(Column::exact(60.0))
+                        .body(|body| {
+                            body.rows(30.0, indices.len(), |mut row| {
+                                let index = indices[row.index()];
+                                let item = &items[index];
+                                row.set_selected(focused == Some(index));
+                                let tickable = item.category.can_move();
+                                let path = tilde_path(&item.path, home);
+                                row.col(|ui| {
+                                    let mut selected = item.selected;
+                                    if ui
+                                        .add_enabled(
+                                            tickable,
+                                            egui::Checkbox::without_text(&mut selected),
+                                        )
+                                        .on_hover_text(format!("Select {path}"))
+                                        .on_disabled_hover_text("The kept copy never moves")
+                                        .clicked()
+                                    {
+                                        toggle = Some(index);
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.label(RichText::new(&path).color(if tickable {
+                                        CHALK
+                                    } else {
+                                        silt(ui)
+                                    }));
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(local_date(item.modified)).color(silt(ui)),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    if !tickable {
+                                        ui.label(RichText::new("Kept").color(HEADLAMP));
+                                    }
+                                });
+                                if row.response().clicked() {
+                                    focus = Some(index);
+                                }
+                            });
+                        });
+                });
+            }
+        });
+        if let Some(index) = toggle {
+            self.state.toggle(index);
+            self.state.set_focus(index);
+        }
+        if let Some(index) = focus {
+            self.state.set_focus(index);
+        }
+        if toggle_all {
+            self.state.toggle_all(&order);
+        }
     }
 
     // Storage ---------------------------------------------------------------
@@ -1192,75 +2160,137 @@ impl MacCleanUp {
         };
         let used = disk.total.saturating_sub(disk.available);
         let strata = storage_strata(&self.state, used, disk.available);
-        let mut focus = strata_bar(ui, &strata, disk.total);
-        ui.add_space(12.0);
-        let focused = self.storage_focus;
-        TableBuilder::new(ui)
-            .id_salt("storage")
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(14.0))
-            .column(Column::remainder().at_least(200.0).clip(true))
-            .column(Column::exact(96.0))
-            .column(Column::exact(64.0))
-            .header(26.0, |mut header| {
-                for label in ["", "Part", "Size", "Share"] {
-                    header.col(|ui| {
-                        ui.label(RichText::new(label).font(medium(12.5)).color(SILT));
+        let fills = self.surface.fills();
+        let mut act = None;
+        let mut toggle = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            act = self.storage_explorer(ui, &strata, false);
+            ui.add_space(12.0);
+            let focused = self.storage_focus;
+            egui::Frame::new().fill(fills.rows).show(ui, |ui| {
+                TableBuilder::new(ui)
+                    .id_salt("storage")
+                    .vscroll(false)
+                    .sense(Sense::click())
+                    .cell_layout(Layout::left_to_right(Align::Center))
+                    .column(Column::exact(14.0))
+                    .column(Column::remainder().at_least(200.0).clip(true))
+                    .column(Column::exact(96.0))
+                    .column(Column::exact(64.0))
+                    .header(26.0, |mut header| {
+                        for label in ["", "Part", "Size", "Share"] {
+                            header.col(|ui| {
+                                ui.label(RichText::new(label).font(medium(12.5)).color(silt(ui)));
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(30.0, strata.len(), |mut row| {
+                            let stratum = &strata[row.index()];
+                            row.set_selected(focused == Some(stratum.part));
+                            row.col(|ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(2),
+                                    stratum.color,
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(RichText::new(&stratum.label).color(CHALK));
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(format_bytes(stratum.bytes)).font(medium(13.0)),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(percent(stratum.bytes, disk.total))
+                                        .color(silt(ui)),
+                                );
+                            });
+                            if row.response().clicked() {
+                                toggle = Some(stratum.part);
+                            }
+                        });
                     });
-                }
-            })
-            .body(|body| {
-                body.rows(30.0, strata.len(), |mut row| {
-                    let stratum = &strata[row.index()];
-                    row.set_selected(focused == Some(stratum.part));
-                    row.col(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(2), stratum.color);
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(&stratum.label).color(CHALK));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(format_bytes(stratum.bytes)).font(medium(13.0)));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(percent(stratum.bytes, disk.total)).color(SILT));
-                    });
-                    if row.response().clicked() {
-                        focus = Some(stratum.part);
-                    }
-                });
             });
-        if focus.is_some() {
-            self.storage_focus = focus;
+        });
+        if let Some(part) = toggle {
+            self.toggle_storage(part);
+        }
+        if let Some(act) = act {
+            self.run_storage_act(act);
         }
         if measure {
             self.state.measure_storage();
         }
     }
 
-    /// The details panel for the Storage view's selected part.
-    fn storage_inspector(&mut self, ui: &mut Ui) {
-        enum Act {
-            Disk(PathBuf),
-            Reveal(PathBuf),
-            Open(PathBuf),
-            Go(Section),
-            Measure,
+    fn toggle_storage(&mut self, part: Part) {
+        self.storage_focus = if self.storage_focus == Some(part) {
+            None
+        } else {
+            Some(part)
+        };
+    }
+
+    fn storage_explorer(
+        &mut self,
+        ui: &mut Ui,
+        strata: &[Stratum],
+        on_overview: bool,
+    ) -> Option<StorageAct> {
+        let open = self.storage_focus;
+        let mut clicked = strata_bar(ui, strata, open);
+        ui.add_space(8.0);
+        clicked = strata_legend(ui, strata, open).or(clicked);
+        if let Some(part) = clicked {
+            self.toggle_storage(part);
         }
+        let part = self.storage_focus?;
+        ui.add_space(10.0);
+        let act = egui::Frame::new()
+            .fill(SEAM)
+            .stroke(Stroke::new(1.0, SHALE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let mut act = self.storage_details(ui, part);
+                if on_overview {
+                    ui.add_space(8.0);
+                    if ui.link("Open in Storage").clicked() {
+                        act = Some(StorageAct::Go(Section::Storage));
+                    }
+                }
+                act
+            })
+            .inner;
+        ui.add_space(8.0);
+        act
+    }
+
+    fn run_storage_act(&mut self, act: StorageAct) {
+        match act {
+            StorageAct::Disk(path) if self.state.can_start() => {
+                self.state.select_section(Section::Disk);
+                self.state.open_folder(path);
+            }
+            StorageAct::Disk(_) => {}
+            StorageAct::Reveal(path) => reveal_in_finder(&path),
+            StorageAct::Open(path) => open_in_finder(&path),
+            StorageAct::Go(section) => self.state.select_section(section),
+            StorageAct::Measure => self.state.measure_storage(),
+        }
+    }
+
+    fn storage_details(&self, ui: &mut Ui, part: Part) -> Option<StorageAct> {
+        use StorageAct as Act;
         let state = &self.state;
         let home = state.home.clone();
-        let Some(part) = self.storage_focus else {
-            ui.label(RichText::new("Details").font(condensed(20.0)));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Click a part to see what it holds and where to look at it.")
-                    .color(SILT),
-            );
-            return;
-        };
         let mut act = None;
         let entries = |wanted: StoragePart| -> Vec<(PathBuf, u64)> {
             state
@@ -1289,7 +2319,7 @@ impl MacCleanUp {
                             "Open in the disk map"
                         });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format_bytes(*bytes)).small().color(SILT));
+                        ui.label(RichText::new(format_bytes(*bytes)).small().color(silt(ui)));
                     });
                     if link.clicked() {
                         clicked = Some(if reveal || !path.is_dir() {
@@ -1307,7 +2337,7 @@ impl MacCleanUp {
                 fact_row(ui, &name, bytes);
             }
         };
-        egui::ScrollArea::vertical().show(ui, |ui| match part {
+        match part {
             Part::MacOs => {
                 inspector_title(ui, "macOS", "System volumes");
                 ui.label("macOS keeps itself on separate volumes that are sealed and read-only. Nothing here can go to the Trash; updates replace it as a whole.");
@@ -1397,25 +2427,43 @@ impl MacCleanUp {
                 ui.label("macOS moves memory it is not using into swap files here, and keeps the sleep image here. It manages this space by itself.");
                 if let Some(swap) = state.status.as_ref().and_then(|status| status.swap) {
                     ui.add_space(10.0);
-                    fact(ui, "Swap in use", &format!("{} of {}", format_bytes(swap.used), format_bytes(swap.total)));
+                    fact(
+                        ui,
+                        "Swap in use",
+                        &format!(
+                            "{} of {}",
+                            format_bytes(swap.used),
+                            format_bytes(swap.total)
+                        ),
+                    );
                 }
             }
             Part::Purgeable => {
                 inspector_title(ui, "Purgeable", "macOS frees this by itself");
                 ui.label("Space macOS gives back when it needs room. Most of it is Time Machine local snapshots: copies of the startup disk that macOS keeps between backups. MacCleanUp does not delete them.");
                 ui.add_space(10.0);
-                match state.extras.as_ref().and_then(|extras| extras.snapshots.as_ref()) {
+                match state
+                    .extras
+                    .as_ref()
+                    .and_then(|extras| extras.snapshots.as_ref())
+                {
                     Some(names) if names.is_empty() => {
-                        ui.label(RichText::new("No local snapshots right now.").color(SILT));
+                        ui.label(RichText::new("No local snapshots right now.").color(silt(ui)));
                     }
                     Some(names) => {
-                        ui.label(RichText::new("Local snapshots").font(medium(13.0)).color(SILT));
+                        ui.label(
+                            RichText::new("Local snapshots")
+                                .font(medium(13.0))
+                                .color(silt(ui)),
+                        );
                         for name in names {
                             ui.label(snapshot_label(name));
                         }
                     }
                     None => {
-                        ui.label(RichText::new("The snapshot list could not be read.").color(SILT));
+                        ui.label(
+                            RichText::new("The snapshot list could not be read.").color(silt(ui)),
+                        );
                     }
                 }
             }
@@ -1424,7 +2472,13 @@ impl MacCleanUp {
                     inspector_title(ui, "Not measured yet", "Your files and the rest");
                     ui.label("This holds your own files and everything else MacCleanUp has not measured yet.");
                     ui.add_space(10.0);
-                    if ui.add_enabled(state.can_start(), egui::Button::new("Measure your files and more")).clicked() {
+                    if ui
+                        .add_enabled(
+                            state.can_start(),
+                            egui::Button::new("Measure your files and more"),
+                        )
+                        .clicked()
+                    {
                         act = Some(Act::Measure);
                     }
                 } else {
@@ -1438,29 +2492,17 @@ impl MacCleanUp {
             }
             Part::Free => {
                 inspector_title(ui, "Free", "Ready to use");
-                ui.label("Space free right now. When it runs low, macOS also frees the Purgeable space.");
+                ui.label(
+                    "Space free right now. When it runs low, macOS also frees the Purgeable space.",
+                );
             }
-        });
-        match act {
-            Some(Act::Disk(path)) if self.state.can_start() => {
-                self.state.select_section(Section::Disk);
-                self.state.open_folder(path);
-            }
-            Some(Act::Reveal(path)) => reveal_in_finder(&path),
-            Some(Act::Open(path)) => open_in_finder(&path),
-            Some(Act::Go(section)) => self.state.select_section(section),
-            Some(Act::Measure) => self.state.measure_storage(),
-            _ => {}
         }
+        act
     }
 
     // Inspector -------------------------------------------------------------
 
     fn inspector(&mut self, ui: &mut Ui) {
-        if self.state.section == Section::Storage {
-            self.storage_inspector(ui);
-            return;
-        }
         // A focused item hidden by the filter is not shown.
         let visible = !is_list(self.state.section)
             || self
@@ -1473,7 +2515,7 @@ impl MacCleanUp {
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Click an item to see where it lives, how large it is, and what happens when it moves to Trash.")
-                    .color(SILT),
+                    .color(silt(ui)),
             );
             return;
         };
@@ -1489,15 +2531,20 @@ impl MacCleanUp {
                     item.name.clone()
                 };
                 inspector_title(ui, &shown, item.category.label());
-                ui.label(RichText::new("What it is").font(medium(13.0)).color(SILT));
+                ui.label(RichText::new("What it is").font(medium(13.0)).color(silt(ui)));
                 ui.label(item.category.explanation());
                 if let Some(note) = &item.note {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(SILT));
+                    ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
                     ui.label(note);
                 }
                 ui.add_space(12.0);
-                fact(ui, "Size", &size_text(item.bytes, item.complete));
+                let size = if !item.complete && item.bytes == 0 {
+                    "Unavailable: macOS did not let MacCleanUp read it".to_string()
+                } else {
+                    size_text(item.bytes, item.complete)
+                };
+                fact(ui, "Size", &size);
                 fact(ui, "Changed", &age(item.modified));
                 if shown != item.name {
                     fact(ui, "Folder name", &item.name);
@@ -1528,7 +2575,7 @@ impl MacCleanUp {
                 );
                 fact(ui, "Location", &tilde_path(&app.path, &home));
                 ui.add_space(12.0);
-                ui.label(RichText::new("Uninstall moves").font(medium(13.0)).color(SILT));
+                ui.label(RichText::new("Uninstall moves").font(medium(13.0)).color(silt(ui)));
                 ui.label(format!("{}  {}", app.name, format_bytes(app.bytes)));
                 let related = related_app_data(&state.app_items, app);
                 for entry in &related.paths {
@@ -1541,10 +2588,10 @@ impl MacCleanUp {
                 if related.kept_shared {
                     ui.label(
                         RichText::new("Its caches and app data stay, because another installed copy uses them.")
-                            .color(SILT),
+                            .color(silt(ui)),
                     );
                 } else if related.paths.is_empty() {
-                    ui.label(RichText::new("No caches or logs were found for this app.").color(SILT));
+                    ui.label(RichText::new("No caches or logs were found for this app.").color(silt(ui)));
                 }
                 if !app.data.is_empty() && !related.kept_shared {
                     ui.add_space(10.0);
@@ -1564,13 +2611,13 @@ impl MacCleanUp {
                             ui.label(
                                 RichText::new(tilde_path(&data.path, &home))
                                     .small()
-                                    .color(SILT),
+                                    .color(silt(ui)),
                             );
                         }
                     }
                 }
                 ui.add_space(10.0);
-                ui.label(RichText::new("Stays on your Mac").font(medium(13.0)).color(SILT));
+                ui.label(RichText::new("Stays on your Mac").font(medium(13.0)).color(silt(ui)));
                 ui.label(if app.include_data {
                     "Documents, app containers, and folders not named after this app's bundle ID."
                 } else {
@@ -1594,15 +2641,104 @@ impl MacCleanUp {
                 fact(ui, "Changed", &age(item.modified));
                 fact(ui, "Location", &tilde_path(&item.path, &home));
                 ui.add_space(12.0);
-                let protected = is_protected_disk_path(&item.path, &home);
-                if protected {
+                if item.protected {
                     ui.label(
                         RichText::new("Protected. MacCleanUp does not move this item, because macOS or your own files depend on it.")
-                            .color(SILT),
+                            .color(silt(ui)),
                     );
                 }
                 if ui.button("Show in Finder").clicked() {
                     reveal = Some(item.path.clone());
+                }
+            }
+            Section::Homebrew => {
+                let item = &state.homebrew.items[index];
+                inspector_title(ui, &item.name, item.kind.label());
+                ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
+                ui.label(&item.detail);
+                ui.add_space(8.0);
+                if let Some(reason) = &item.protected {
+                    ui.label(RichText::new("Protected").font(medium(13.0)).color(silt(ui)));
+                    ui.label(reason);
+                    ui.label(
+                        RichText::new("MacCleanUp never uninstalls this item.").color(silt(ui)),
+                    );
+                } else {
+                    ui.label(RichText::new("Removal runs").font(medium(13.0)).color(silt(ui)));
+                    ui.label(
+                        RichText::new(maccleanup::homebrew::command_line(&item.command()))
+                            .monospace(),
+                    );
+                    ui.label(
+                        RichText::new("An uninstall, not a move to the Trash. Install the item again with brew install to get it back.")
+                            .color(silt(ui)),
+                    );
+                }
+                ui.add_space(12.0);
+                if item.bytes > 0 {
+                    fact(ui, "Size", &format_bytes(item.bytes));
+                }
+                match item.paths.as_slice() {
+                    [] => {}
+                    [path] => fact(ui, "Location", &tilde_path(path, &home)),
+                    paths => {
+                        ui.label(
+                            RichText::new(format!("{} paths", paths.len()))
+                                .font(medium(13.0))
+                                .color(silt(ui)),
+                        );
+                        for path in paths {
+                            ui.label(RichText::new(tilde_path(path, &home)).small());
+                        }
+                    }
+                }
+            }
+            Section::TerminalChats => {
+                let chat = &state.chats[index];
+                inspector_title(ui, &chat.name(), chat.tool.name());
+                ui.label(RichText::new("What it is").font(medium(13.0)).color(silt(ui)));
+                ui.label(match chat.state {
+                    ChatState::Database => DATABASE_REASON,
+                    _ => CleanCategory::TerminalChat.explanation(),
+                });
+                if chat.state == ChatState::InUse {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("In use").font(medium(13.0)).color(ORE));
+                    ui.label("A file of this conversation changed in the last 10 minutes, or the tool still holds it open. It cannot be ticked.");
+                }
+                if let Some(note) = chat.note.as_deref().filter(|note| *note != DATABASE_REASON) {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(note).color(silt(ui)));
+                }
+                ui.add_space(12.0);
+                if !chat.project.is_empty() {
+                    fact(ui, "Project", &chat.project);
+                }
+                fact(ui, "Started", &state::local_date(chat.started));
+                fact(
+                    ui,
+                    "Last changed",
+                    &format!("{} ({})", state::local_date(chat.changed), age(chat.changed)),
+                );
+                fact(ui, "Size", &size_text(chat.bytes, chat.complete));
+                if chat.paths.is_empty() {
+                    fact(ui, "Location", &tilde_path(&chat.main, &home));
+                } else {
+                    ui.label(RichText::new("Moves to Trash").font(medium(13.0)).color(silt(ui)));
+                    for item in &chat.paths {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {}",
+                                tilde_path(&item.path, &home),
+                                format_bytes(item.bytes)
+                            ))
+                            .small(),
+                        );
+                    }
+                }
+                ui.add_space(10.0);
+                if ui.button("Show in Finder").clicked() {
+                    reveal = Some(chat.main.clone());
                 }
             }
             _ => {}
@@ -1613,23 +2749,25 @@ impl MacCleanUp {
         }
         if self.state.section == Section::Disk {
             if let Some(index) = self.state.focus_index() {
-                let item = self.state.disk_items[index].clone();
-                let protected = is_protected_disk_path(&item.path, &self.state.home);
+                let item = &self.state.disk_items[index];
+                let (path, is_directory, protected) =
+                    (item.path.clone(), item.is_directory, item.protected);
                 ui.add_space(8.0);
-                if item.is_directory
+                if is_directory
                     && ui
                         .add_enabled(self.state.can_start(), egui::Button::new("Open folder"))
                         .clicked()
                 {
-                    self.state.open_folder(item.path.clone());
+                    self.state.open_folder(path);
                 }
                 let trash =
-                    egui::Button::new(RichText::new("Move to Trash…").color(BEDROCK)).fill(ORE);
+                    egui::Button::new(RichText::new("Move this item to Trash…").color(BEDROCK))
+                        .fill(ORE);
                 if ui
                     .add_enabled(!protected && self.state.can_start(), trash)
                     .clicked()
                 {
-                    self.state.review();
+                    self.state.review_focused_disk_item();
                     self.focus_cancel = true;
                 }
             }
@@ -1645,7 +2783,7 @@ impl MacCleanUp {
         ui.horizontal_centered(|ui| {
             let message = &self.state.message;
             let failed = message.contains("failed") || message.starts_with("Cannot");
-            ui.label(RichText::new(message).color(if failed { FLARE } else { SILT }));
+            ui.label(RichText::new(message).color(if failed { FLARE } else { silt(ui) }));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let errors = &self.state.scan_errors[self.state.section.index()];
                 if !errors.is_empty()
@@ -1698,12 +2836,14 @@ impl MacCleanUp {
         if let Some(confirmation) = self.state.confirmation.clone() {
             let mut cancel = false;
             let mut accept = false;
+            let uninstall = matches!(confirmation.action, state::PendingAction::Homebrew(_));
+            let accent = if uninstall { FLARE } else { ORE };
             let modal = egui::Modal::new(Id::unique("confirm"))
                 .backdrop_color(Color32::from_black_alpha(150))
                 .frame(
                     egui::Frame::new()
                         .fill(SEAM)
-                        .stroke(Stroke::new(1.0, ORE.gamma_multiply(0.6)))
+                        .stroke(Stroke::new(1.0, accent.gamma_multiply(0.6)))
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::same(24)),
                 )
@@ -1711,14 +2851,34 @@ impl MacCleanUp {
                     ui.set_width(520.0);
                     ui.label(RichText::new(&confirmation.title).font(condensed(26.0)));
                     let total: u64 = confirmation.moves.iter().map(|(_, bytes)| bytes).sum();
-                    ui.label(
-                        RichText::new(format!(
-                            "{} in {}. You can put them back from the Trash until you empty it.",
-                            format_bytes(total),
-                            plural(confirmation.moves.len(), "location", "locations")
-                        ))
-                        .color(SILT),
-                    );
+                    if uninstall {
+                        ui.label(
+                            RichText::new(state::HOMEBREW_WARNING)
+                                .font(medium(14.0))
+                                .color(CHALK),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} in total. These commands run, in this order:",
+                                format_bytes(total)
+                            ))
+                            .color(silt(ui)),
+                        );
+                    } else {
+                        let (one, many) = match confirmation.action {
+                            state::PendingAction::Chats(_) => ("conversation", "conversations"),
+                            _ => ("location", "locations"),
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} in {}. You can put them back from the Trash until you empty it.",
+                                format_bytes(total),
+                                plural(confirmation.moves.len(), one, many)
+                            ))
+                            .color(silt(ui)),
+                        );
+                    }
                     ui.add_space(12.0);
                     egui::Frame::new()
                         .fill(BEDROCK)
@@ -1741,7 +2901,7 @@ impl MacCleanUp {
                                                     ui.label(
                                                         RichText::new(format_bytes(*bytes))
                                                             .small()
-                                                            .color(SILT),
+                                                            .color(silt(ui)),
                                                     );
                                                 },
                                             );
@@ -1751,7 +2911,7 @@ impl MacCleanUp {
                         });
                     ui.add_space(10.0);
                     for note in &confirmation.notes {
-                        ui.label(RichText::new(note).small().color(SILT));
+                        ui.label(RichText::new(note).small().color(silt(ui)));
                     }
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
@@ -1759,7 +2919,7 @@ impl MacCleanUp {
                             let trash = egui::Button::new(
                                 RichText::new(&confirmation.button).color(BEDROCK),
                             )
-                            .fill(ORE);
+                            .fill(accent);
                             if ui.add(trash).clicked() {
                                 accept = true;
                             }
@@ -1832,7 +2992,11 @@ impl eframe::App for MacCleanUp {
 // Small drawing helpers ------------------------------------------------------
 
 fn has_inspector(section: Section) -> bool {
-    is_list(section) || matches!(section, Section::Disk | Section::Storage)
+    is_list(section)
+        || matches!(
+            section,
+            Section::Disk | Section::Homebrew | Section::TerminalChats
+        )
 }
 
 fn is_list(section: Section) -> bool {
@@ -1840,7 +3004,7 @@ fn is_list(section: Section) -> bool {
 }
 
 /// One part of the startup disk in the storage bar and the Storage view.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Part {
     MacOs,
     Applications,
@@ -1855,6 +3019,14 @@ enum Part {
     Purgeable,
     Rest,
     Free,
+}
+
+enum StorageAct {
+    Disk(PathBuf),
+    Reveal(PathBuf),
+    Open(PathBuf),
+    Go(Section),
+    Measure,
 }
 
 struct Stratum {
@@ -2068,7 +3240,7 @@ fn cache_explainer(ui: &mut Ui) {
                     // Columns justify text by default; keep it ragged-right.
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ui.label(RichText::new(question).font(medium(14.5)).color(CHALK));
-                        ui.label(RichText::new(answer).color(SILT));
+                        ui.label(RichText::new(answer).color(silt(ui)));
                     });
                 }
             });
@@ -2089,7 +3261,7 @@ fn page_heading(ui: &mut Ui, section: Section) {
             .font(condensed(32.0))
             .color(CHALK),
     );
-    ui.label(RichText::new(section.description()).color(SILT));
+    ui.label(RichText::new(section.description()).color(silt(ui)));
     ui.add_space(14.0);
 }
 
@@ -2116,7 +3288,7 @@ fn nav_row(ui: &mut Ui, title: &str, hint: &str, active: bool) -> egui::Response
         } else {
             egui::FontId::proportional(14.5)
         },
-        if active { CHALK } else { SILT },
+        if active { CHALK } else { silt(ui) },
     );
     if !hint.is_empty() {
         painter.text(
@@ -2124,86 +3296,227 @@ fn nav_row(ui: &mut Ui, title: &str, hint: &str, active: bool) -> egui::Response
             Align2::RIGHT_CENTER,
             hint,
             egui::FontId::proportional(12.0),
-            SILT,
+            silt(ui),
         );
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     response
 }
 
-/// The storage "core sample": one bar, each stratum proportional to its bytes.
-/// Draws the storage bar and returns the part under a click, if any.
-fn strata_bar(ui: &mut Ui, strata: &[Stratum], total: u64) -> Option<Part> {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(6), SEAM);
-    let mut x = rect.left();
+fn draw_nested<'a>(
+    painter: &egui::Painter,
+    nested: &'a [DiskNested],
+    folder_bytes: u64,
+    area: Rect,
+    base: Color32,
+    depth: u8,
+    pointer: Option<Pos2>,
+) -> Option<&'a DiskNested> {
+    if area.width() < 24.0 || area.height() < 18.0 {
+        return None;
+    }
+    let weights: Vec<u64> = nested.iter().map(|item| item.bytes).collect();
+    let shown = weights
+        .iter()
+        .fold(0_u64, |total, bytes| total.saturating_add(*bytes));
+    let covered = Rect::from_min_size(
+        area.min,
+        Vec2::new(area.width(), area.height() * ratio(shown, folder_bytes)),
+    );
     let mut hovered = None;
-    for (index, stratum) in strata.iter().enumerate() {
-        let width = rect.width() * ratio(stratum.bytes, total);
-        let segment = Rect::from_min_max(
-            Pos2::new(x, rect.top()),
-            Pos2::new(x + width, rect.bottom()),
-        );
-        painter.rect_filled(segment, CornerRadius::ZERO, stratum.color);
-        if response
-            .hover_pos()
-            .is_some_and(|pos| segment.contains(pos))
-        {
-            hovered = Some((stratum.label.clone(), stratum.bytes, stratum.part));
+    for (tile, item) in treemap::layout(&weights, covered).iter().zip(nested) {
+        if !tile.is_positive() || tile.width() < 3.0 || tile.height() < 3.0 {
+            continue;
         }
-        if index + 1 < strata.len() && width > 1.0 {
-            painter.line_segment(
-                [
-                    Pos2::new(x + width, rect.top()),
-                    Pos2::new(x + width, rect.bottom()),
-                ],
-                Stroke::new(1.0, BEDROCK),
+        let inner = tile.shrink(0.5);
+        let under_pointer = pointer.is_some_and(|pos| inner.contains(pos));
+        let fill = base.lerp_to_gamma(BEDROCK, 0.22 * f32::from(depth));
+        painter.rect_filled(
+            inner,
+            CornerRadius::same(2),
+            if under_pointer {
+                fill.lerp_to_gamma(CHALK, 0.18)
+            } else {
+                fill
+            },
+        );
+        painter.rect_stroke(
+            inner,
+            CornerRadius::same(2),
+            Stroke::new(1.0, BEDROCK.gamma_multiply(0.55)),
+            StrokeKind::Inside,
+        );
+        if under_pointer {
+            hovered = Some(item);
+        }
+        let labelled = tile.width() > 58.0 && tile.height() > 20.0;
+        if labelled {
+            painter.text(
+                inner.min + Vec2::new(5.0, 3.0),
+                Align2::LEFT_TOP,
+                elide(&item.name, inner.width() - 10.0, 7.0),
+                egui::FontId::proportional(11.5),
+                CHALK,
             );
         }
-        x += width;
+        if depth < 2 && !item.nested.is_empty() {
+            let inside = Rect::from_min_max(
+                inner.min + Vec2::new(2.0, if labelled { 19.0 } else { 2.0 }),
+                inner.max - Vec2::splat(2.0),
+            );
+            let found = draw_nested(
+                painter,
+                &item.nested,
+                item.bytes,
+                inside,
+                base,
+                depth + 1,
+                pointer,
+            );
+            hovered = found.or(hovered);
+        }
     }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, SHALE),
-        StrokeKind::Inside,
-    );
-    let clicked = response.clicked();
-    let part = hovered.as_ref().map(|(_, _, part)| *part);
-    if let Some((label, bytes, _)) = hovered {
-        response.on_hover_text(format!(
-            "{label}: {}\nClick to see what it holds",
-            format_bytes(bytes)
-        ));
-    }
-    part.filter(|_| clicked)
+    hovered
 }
 
-/// One legend row; returns true when it was clicked.
-fn legend_row(ui: &mut Ui, color: Color32, label: &str, bytes: u64, total: u64) -> bool {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(2), color);
-        let name = ui
-            .add(egui::Label::new(RichText::new(label).color(CHALK)).sense(Sense::click()))
-            .on_hover_text("See what it holds");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(percent(bytes, total)).color(SILT));
-            ui.add_space(12.0);
-            ui.label(RichText::new(format_bytes(bytes)).font(medium(13.0)));
+const BAR_HEIGHT: f32 = 24.0;
+const BAR_GAP: f32 = 2.0;
+
+fn strata_bar(ui: &mut Ui, strata: &[Stratum], open: Option<Part>) -> Option<Part> {
+    let shown: Vec<&Stratum> = strata.iter().filter(|stratum| stratum.bytes > 0).collect();
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), BAR_HEIGHT), Sense::hover());
+    let sum: u64 = shown.iter().map(|stratum| stratum.bytes).sum();
+    let gaps = BAR_GAP * shown.len().saturating_sub(1) as f32;
+    let room = (rect.width() - gaps).max(0.0);
+    let round = (BAR_HEIGHT / 2.0) as u8;
+    let last = shown.len().saturating_sub(1);
+    let mut x = rect.left();
+    let mut clicked = None;
+    for (index, stratum) in shown.iter().enumerate() {
+        let width = room * ratio(stratum.bytes, sum);
+        let segment = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(width, BAR_HEIGHT));
+        x += width + BAR_GAP;
+        let selected = open == Some(stratum.part);
+        let size = format_bytes(stratum.bytes);
+        let response = ui
+            .interact(
+                segment,
+                ui.scope_id().with(("storage-segment", stratum.part)),
+                Sense::click(),
+            )
+            .on_hover_text(format!("{}\n{size}", stratum.label));
+        response.widget_info(|| {
+            WidgetInfo::selected(
+                Role::DisclosureTriangle,
+                true,
+                selected,
+                format!("{}: {size}", stratum.label),
+            )
         });
-        name.clicked()
-    })
-    .inner
+        let left = if index == 0 { round } else { 0 };
+        let right = if index == last { round } else { 0 };
+        let corners = CornerRadius {
+            nw: left,
+            sw: left,
+            ne: right,
+            se: right,
+        };
+        let color = if response.hovered() || response.has_focus() {
+            stratum.color.lerp_to_gamma(Color32::WHITE, 0.22)
+        } else {
+            stratum.color
+        };
+        let painter = ui.painter();
+        painter.rect_filled(segment, corners, color);
+        if selected {
+            painter.rect_stroke(
+                segment,
+                corners,
+                Stroke::new(2.0, HEADLAMP),
+                StrokeKind::Inside,
+            );
+        }
+        if response.has_focus() {
+            painter.rect_stroke(
+                segment.expand(1.0),
+                corners,
+                Stroke::new(1.0, CHALK),
+                StrokeKind::Outside,
+            );
+        }
+        if response.clicked() {
+            clicked = Some(stratum.part);
+        }
+    }
+    clicked
+}
+
+fn strata_legend(ui: &mut Ui, strata: &[Stratum], open: Option<Part>) -> Option<Part> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+        let body = TextStyle::Body.resolve(ui.style());
+        for stratum in strata.iter().filter(|stratum| stratum.bytes > 0) {
+            let selected = open == Some(stratum.part);
+            let name = ui
+                .painter()
+                .layout_no_wrap(stratum.label.clone(), body.clone(), CHALK);
+            let size =
+                ui.painter()
+                    .layout_no_wrap(format_bytes(stratum.bytes), medium(13.0), silt(ui));
+            let dot = 10.0;
+            let pad = 8.0;
+            let width = pad + dot + 7.0 + name.size().x + 7.0 + size.size().x + pad;
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::DisclosureTriangle, true, selected, &stratum.label)
+            });
+            let painter = ui.painter();
+            let corners = CornerRadius::same(6);
+            if selected {
+                painter.rect(
+                    rect,
+                    corners,
+                    HEADLAMP.gamma_multiply(0.18),
+                    Stroke::new(1.0, HEADLAMP),
+                    StrokeKind::Inside,
+                );
+            } else if response.hovered() {
+                painter.rect_filled(rect, corners, RIDGE.gamma_multiply(0.6));
+            }
+            if response.has_focus() {
+                painter.rect_stroke(rect, corners, Stroke::new(1.0, CHALK), StrokeKind::Inside);
+            }
+            let center_y = rect.center().y;
+            let dot_center = Pos2::new(rect.left() + pad + dot / 2.0, center_y);
+            painter.circle_filled(dot_center, dot / 2.0, stratum.color);
+            if stratum.part == Part::Free {
+                painter.circle_stroke(dot_center, dot / 2.0 - 0.5, Stroke::new(1.0, silt(ui)));
+            }
+            let name_x = rect.left() + pad + dot + 7.0;
+            let name_height = name.size().y;
+            let size_height = size.size().y;
+            let size_x = name_x + name.size().x + 7.0;
+            painter.galley(Pos2::new(name_x, center_y - name_height / 2.0), name, CHALK);
+            painter.galley(
+                Pos2::new(size_x, center_y - size_height / 2.0),
+                size,
+                silt(ui),
+            );
+            if response.clicked() {
+                clicked = Some(stratum.part);
+            }
+        }
+    });
+    clicked
 }
 
 fn metric(ui: &mut Ui, label: &str, value: &str, detail: &str, share: f32, color: Color32) {
-    ui.label(RichText::new(label).color(SILT));
+    ui.label(RichText::new(label).color(silt(ui)));
     ui.horizontal(|ui| {
         ui.label(RichText::new(value).font(condensed(38.0)));
-        ui.label(RichText::new(detail).color(SILT));
+        ui.label(RichText::new(detail).color(silt(ui)));
     });
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), SEAM);
@@ -2218,15 +3531,15 @@ fn metric(ui: &mut Ui, label: &str, value: &str, detail: &str, share: f32, color
     ui.label(
         RichText::new(format!("{:.0}%", share * 100.0))
             .small()
-            .color(SILT),
+            .color(silt(ui)),
     );
     ui.add_space(16.0);
 }
 
 fn figure(ui: &mut Ui, label: &str, value: &str, detail: &str) {
-    ui.label(RichText::new(label).color(SILT));
+    ui.label(RichText::new(label).color(silt(ui)));
     ui.label(RichText::new(value).font(condensed(38.0)));
-    ui.label(RichText::new(detail).small().color(SILT));
+    ui.label(RichText::new(detail).small().color(silt(ui)));
 }
 
 fn empty_state(ui: &mut Ui, title: &str, text: &str) {
@@ -2235,7 +3548,7 @@ fn empty_state(ui: &mut Ui, title: &str, text: &str) {
         ui.set_max_width(440.0);
         ui.label(RichText::new(title).font(condensed(22.0)).color(CHALK));
         ui.add_space(4.0);
-        ui.label(RichText::new(text).color(SILT));
+        ui.label(RichText::new(text).color(silt(ui)));
     });
 }
 
@@ -2246,7 +3559,7 @@ fn inspector_title(ui: &mut Ui, name: &str, kind: &str) {
 }
 
 fn fact(ui: &mut Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).small().color(SILT));
+    ui.label(RichText::new(label).small().color(silt(ui)));
     ui.add(egui::Label::new(value).wrap());
     ui.add_space(6.0);
 }
@@ -2372,9 +3685,39 @@ fn fact_row(ui: &mut Ui, name: &str, bytes: u64) {
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(name).color(CHALK)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(format_bytes(bytes)).small().color(SILT));
+            ui.label(RichText::new(format_bytes(bytes)).small().color(silt(ui)));
         });
     });
+}
+
+fn hidden_crumbs(widths: &[f32], ellipsis: f32, available: f32) -> std::ops::Range<usize> {
+    let (Some(first), Some(last)) = (widths.first(), widths.last()) else {
+        return 0..0;
+    };
+    if widths.len() <= 2 || widths.iter().sum::<f32>() <= available {
+        return 0..0;
+    }
+    let mut start = widths.len() - 1;
+    let mut used = first + ellipsis + last;
+    while start > 1 && used + widths[start - 1] <= available {
+        start -= 1;
+        used += widths[start];
+    }
+    1..start
+}
+
+fn selection_action(section: Section, count: usize) -> String {
+    match (section, count) {
+        (Section::Applications | Section::Homebrew, 0) => "Uninstall…".to_string(),
+        (Section::Applications, count) => format!("Uninstall {}…", plural(count, "app", "apps")),
+        (Section::Homebrew, count) => format!("Uninstall {}…", plural(count, "item", "items")),
+        (Section::TerminalChats, count) if count > 0 => format!(
+            "Move {} to Trash…",
+            plural(count, "conversation", "conversations")
+        ),
+        (_, 0) => "Move to Trash…".to_string(),
+        (_, count) => format!("Move {} to Trash…", plural(count, "item", "items")),
+    }
 }
 
 /// Opens a folder in Finder. Runs only on an explicit button press.
@@ -2401,7 +3744,7 @@ fn reveal_in_finder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use std::time::Duration;
 
@@ -2415,7 +3758,7 @@ mod tests {
             .with_accessibility_check(false)
             .build_ui_state(
                 |ui, app: &mut MacCleanUp| app.show(ui),
-                MacCleanUp::new(home),
+                MacCleanUp::new(home, Surface::Frosted),
             )
     }
 
@@ -2695,63 +4038,106 @@ mod tests {
         assert_eq!(part("Free"), Some(500));
     }
 
-    #[test]
-    fn overview_shows_the_full_storage_breakdown() {
+    fn fill_storage_fixture(state: &mut State) {
         use maccleanup::scanner::Size;
         use maccleanup::system::{Breakdown, VolumeUsage};
-        let mut harness = harness(fixture_home());
-        settle(&mut harness);
-        settle(&mut harness);
-        {
-            let state = &mut harness.state_mut().state;
-            let total = state.status.as_ref().unwrap().disk.unwrap().total;
-            let share = |percent: u64| total / 100 * percent;
-            state.volumes = Some(VolumeUsage {
-                macos: share(5),
-                macos_volumes: vec![
-                    ("Macintosh HD".to_string(), share(3)),
-                    ("Preboot".to_string(), share(2)),
-                ],
-                data: share(85),
-                vm: share(2),
-                purgeable: Some(share(1)),
-            });
-            let documents = state.home.join("Documents");
-            state.breakdown = Some(Breakdown {
-                files: Size {
+        let total = state.status.as_ref().unwrap().disk.unwrap().total;
+        let share = |percent: u64| total / 100 * percent;
+        state.volumes = Some(VolumeUsage {
+            macos: share(5),
+            macos_volumes: vec![
+                ("Macintosh HD".to_string(), share(3)),
+                ("Preboot".to_string(), share(2)),
+            ],
+            data: share(85),
+            vm: share(2),
+            purgeable: Some(share(1)),
+        });
+        let documents = state.home.join("Documents");
+        state.breakdown = Some(Breakdown {
+            files: Size {
+                bytes: share(40),
+                complete: true,
+            },
+            developer: Size {
+                bytes: share(20),
+                complete: true,
+            },
+            developer_roots: Vec::new(),
+            backups: Some(Size {
+                bytes: share(6),
+                complete: true,
+            }),
+            mail: None,
+            trash: Some(Size {
+                bytes: share(1),
+                complete: true,
+            }),
+            entries: vec![maccleanup::system::StorageEntry {
+                part: StoragePart::Files,
+                path: documents,
+                size: Size {
                     bytes: share(40),
                     complete: true,
                 },
-                developer: Size {
-                    bytes: share(20),
-                    complete: true,
-                },
-                developer_roots: Vec::new(),
-                backups: Some(Size {
-                    bytes: share(6),
-                    complete: true,
-                }),
-                mail: None,
-                trash: Some(Size {
-                    bytes: share(1),
-                    complete: true,
-                }),
-                entries: vec![maccleanup::system::StorageEntry {
-                    part: StoragePart::Files,
-                    path: documents,
-                    size: Size {
-                        bytes: share(40),
-                        complete: true,
-                    },
-                }],
-            });
-            state.extras = Some(maccleanup::system::StorageExtras {
-                trash: None,
-                snapshots: Some(vec![
-                    "com.apple.TimeMachine.2026-11-23-092637.local".to_string()
-                ]),
-            });
-        }
+            }],
+        });
+        state.extras = Some(maccleanup::system::StorageExtras {
+            trash: None,
+            snapshots: Some(vec![
+                "com.apple.TimeMachine.2026-11-23-092637.local".to_string()
+            ]),
+        });
+    }
+
+    #[test]
+    fn overview_storage_bar_opens_a_part_in_place() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        settle(&mut harness);
+        fill_storage_fixture(&mut harness.state_mut().state);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Largest folders first").is_none());
+        shot(&mut harness, "overview-bar");
+
+        harness.get_by_label("Your files").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.section, Section::Overview);
+        assert_eq!(harness.state().storage_focus, Some(Part::Files));
+        harness.get_by_label("Largest folders first");
+        harness.get_by_label("~/Documents");
+        harness.get_by_label("Open in Storage");
+        let legend = harness.get_by_role_and_label(Role::DisclosureTriangle, "Your files");
+        assert_eq!(
+            legend.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        shot(&mut harness, "overview-bar-open");
+
+        harness
+            .get_by_role_and_label(Role::DisclosureTriangle, "Your files")
+            .click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().storage_focus, None);
+        assert!(harness.query_by_label("Largest folders first").is_none());
+
+        harness
+            .get_by_label_contains("Swap and sleep image:")
+            .click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().storage_focus, Some(Part::Swap));
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert_eq!(harness.state().storage_focus, None);
+        assert_eq!(harness.state().state.section, Section::Overview);
+    }
+
+    #[test]
+    fn overview_shows_the_full_storage_breakdown() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        settle(&mut harness);
+        fill_storage_fixture(&mut harness.state_mut().state);
         harness.run_steps(3);
         harness.get_by_label("Your files");
         harness.get_by_label("Developer tools");
@@ -2761,11 +4147,19 @@ mod tests {
         harness.get_by_label("Measure again");
         shot(&mut harness, "overview-breakdown");
 
-        // A legend row opens that part in the Storage tab.
+        // A legend row opens that part in place; the link opens the Storage tab.
         harness.get_by_label("Your files").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.section, Section::Overview);
+        assert_eq!(harness.state().storage_focus, Some(Part::Files));
+        harness.get_by_label("Largest folders first");
+        harness.get_by_label("Open in Storage").click();
         harness.run_steps(3);
         assert_eq!(harness.state().state.section, Section::Storage);
         assert_eq!(harness.state().storage_focus, Some(Part::Files));
+        settle(&mut harness);
+        fill_storage_fixture(&mut harness.state_mut().state);
+        harness.run_steps(2);
         harness.get_by_label("Largest folders first");
         harness.get_by_label("~/Documents");
         shot(&mut harness, "storage-files");
@@ -2901,6 +4295,490 @@ mod tests {
         shot(&mut harness, "leftovers");
     }
 
+    fn plant(home: &Path, files: &[(&str, usize)]) {
+        for (file, bytes) in files {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![6_u8; *bytes]).unwrap();
+        }
+    }
+
+    #[test]
+    fn ai_leftovers_list_groups_and_cancel_moves_nothing() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-ai-home");
+        plant(
+            &home,
+            &[
+                (".cache/uv/archive/pkg.whl", 3_000_000),
+                (".npm/_npx/4f2a/package.json", 900_000),
+                (".codex/tmp/run.log", 200_000),
+                (".gemini/tmp/chat.json", 60_000),
+                (".claude/settings.json", 1_000),
+                (".vault/vault.gpg", 1_000),
+                (".config/agents/AGENTS.md", 1_000),
+            ],
+        );
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        nav(&mut harness, "AI leftovers");
+        harness.get_by_label("Not scanned yet");
+        assert!(!harness.state().state.is_loaded(Section::AiLeftovers));
+        harness.get_by_label("Scan").click();
+        settle(&mut harness);
+        let names: Vec<String> = harness
+            .state()
+            .state
+            .ai_items
+            .iter()
+            .map(|item| item.name.clone())
+            .collect();
+        for listed in ["~/.cache/uv", "~/.npm/_npx", "~/.codex/tmp"] {
+            assert!(
+                names.iter().any(|name| name == listed),
+                "{listed} in {names:?}"
+            );
+        }
+        assert!(names.iter().all(|name| !name.contains(".claude")
+            && !name.contains(".vault")
+            && !name.contains("agents")
+            && !name.contains(".gemini/tmp")));
+        assert!(harness
+            .state()
+            .state
+            .ai_items
+            .iter()
+            .all(|item| !item.selected));
+        assert!(harness.query_all_by_label("AI tool cache").count() >= 3);
+        assert!(
+            harness
+                .query_all_by_label_contains("Packages download again when needed.")
+                .count()
+                >= 1
+        );
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        harness.get_by_label("Why it is listed");
+        shot(&mut harness, "ai-leftovers");
+
+        harness.get_by_label("Select ~/.cache/uv").click();
+        harness.run_steps(2);
+        harness.get_by_label("Select ~/.npm/_npx").click();
+        harness.run_steps(2);
+        harness.get_by_label("Move 2 items to Trash…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Move 2 items to Trash?");
+        let moves: Vec<String> = harness
+            .state()
+            .state
+            .confirmation
+            .as_ref()
+            .unwrap()
+            .moves
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(moves.len(), 2);
+        assert!(moves.contains(&"~/.cache/uv".to_string()));
+        assert!(moves.contains(&"~/.npm/_npx".to_string()));
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.busy.is_none());
+        assert!(harness.state().state.activity.is_empty());
+        assert!(home.join(".cache/uv/archive/pkg.whl").exists());
+        assert!(home.join(".npm/_npx/4f2a/package.json").exists());
+    }
+
+    const CHAT_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const CHAT_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const CHAT_C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    fn chats_home() -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-scratch/gui-chats-{}-{stamp}",
+            std::process::id()
+        ));
+        let claude = |id: &str, title: &str| {
+            format!("{{\"type\":\"user\",\"cwd\":\"/Users/me/p\",\"timestamp\":\"2026-11-01T10:00:00Z\"}}\n{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}\n{id}\n")
+        };
+        let files = [
+            (
+                format!(".claude/projects/-p/{CHAT_A}.jsonl"),
+                claude(CHAT_A, "Alpha chat"),
+            ),
+            (
+                format!(".claude/projects/-p/{CHAT_A}/sub.jsonl"),
+                "{}".to_string(),
+            ),
+            (
+                format!(".claude/projects/-p/{CHAT_B}.jsonl"),
+                claude(CHAT_B, "Beta chat"),
+            ),
+            (
+                format!(".codex/archived_sessions/rollout-2026-11-02T10-00-00-{CHAT_C}.jsonl"),
+                "{\"payload\":{\"cwd\":\"/Users/me/c\"}}\n".to_string(),
+            ),
+            (
+                ".local/share/opencode/opencode.db".to_string(),
+                "sqlite".to_string(),
+            ),
+            (".claude/settings.json".to_string(), "{}".to_string()),
+        ];
+        for (file, text) in &files {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            if !file.contains(CHAT_B) {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400))
+                    .unwrap();
+            }
+        }
+        home
+    }
+
+    fn scanned_chats(home: &Path) -> Harness<'static, MacCleanUp> {
+        let mut harness = harness(home.to_path_buf());
+        settle(&mut harness);
+        nav(&mut harness, "Terminal chats");
+        harness.get_by_label("Not scanned yet");
+        assert!(!harness.state().state.is_loaded(Section::TerminalChats));
+        harness.get_by_label("Scan").click();
+        settle(&mut harness);
+        harness
+    }
+
+    fn chat_index(harness: &Harness<'static, MacCleanUp>, id: &str) -> usize {
+        harness
+            .state()
+            .state
+            .chats
+            .iter()
+            .position(|chat| chat.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn terminal_chats_group_rows_and_a_tool_header_ticks_only_that_tools_movable_rows() {
+        let home = chats_home();
+        let mut harness = scanned_chats(&home);
+        for group in ["Claude Code  2", "Codex  1", "OpenCode  1"] {
+            harness.get_by_label(group);
+        }
+        for title in ["Alpha chat", "Beta chat"] {
+            assert!(harness.query_all_by_label(title).count() >= 1, "{title}");
+        }
+        harness.get_by_label(DATABASE_REASON);
+        assert!(harness.query_all_by_label("In use").count() >= 1);
+        assert_eq!(
+            harness.query_all_by_label("Show in Finder").count(),
+            2,
+            "the database row and the details panel"
+        );
+        let state = &harness.state().state;
+        assert_eq!(state.chats.len(), 4);
+        assert!(state.chats.iter().all(|chat| !chat.selected));
+        let (alpha, beta, codex) = (
+            chat_index(&harness, CHAT_A),
+            chat_index(&harness, CHAT_B),
+            chat_index(&harness, CHAT_C),
+        );
+        let database = state
+            .chats
+            .iter()
+            .position(|chat| chat.state == ChatState::Database)
+            .unwrap();
+        assert!(state.can_tick(alpha) && state.can_tick(codex));
+        assert!(!state.can_tick(beta), "in use");
+        assert!(!state.can_tick(database), "database store");
+        assert_eq!(state.chats[alpha].paths.len(), 2);
+
+        harness.get_by_label("Select all Claude Code").click();
+        harness.run_steps(2);
+        let state = &harness.state().state;
+        assert!(state.is_selected(alpha));
+        assert!(!state.is_selected(beta) && !state.is_selected(codex));
+        assert!(!state.is_selected(database));
+        assert_eq!(state.selected_total(Section::TerminalChats).0, 1);
+        harness.get_by_label("Move 1 conversation to Trash…");
+        harness.state_mut().state.set_focus(alpha);
+        harness.run_steps(2);
+        harness.get_by_label("Moves to Trash");
+        shot(&mut harness, "terminal-chats");
+
+        harness.state_mut().state.filter[Section::TerminalChats.index()] = "codex".to_string();
+        assert_eq!(harness.state().state.visible_chats(), [codex]);
+        harness.state_mut().state.filter[Section::TerminalChats.index()] = "alpha".to_string();
+        assert_eq!(harness.state().state.visible_chats(), [alpha]);
+        harness.state_mut().state.filter[Section::TerminalChats.index()].clear();
+        harness.state_mut().state.chat_age = Some(7);
+        assert!(harness.state().state.visible_chats().is_empty());
+        harness.state_mut().state.chat_age = None;
+        assert_eq!(harness.state().state.visible_chats().len(), 4);
+    }
+
+    #[test]
+    fn terminal_chats_select_all_skips_in_use_and_database_rows_and_cancel_moves_nothing() {
+        let home = chats_home();
+        let mut harness = scanned_chats(&home);
+        harness.get_by_label("Select all").click();
+        harness.run_steps(2);
+        let state = &harness.state().state;
+        let selected: Vec<&str> = state
+            .chats
+            .iter()
+            .filter(|chat| chat.selected)
+            .map(|chat| chat.id.as_str())
+            .collect();
+        assert_eq!(selected, [CHAT_A, CHAT_C]);
+
+        harness
+            .get_by_label("Move 2 conversations to Trash…")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Move 2 conversations to Trash?");
+        for note in state::CHAT_NOTES {
+            harness.get_by_label(note);
+        }
+        harness.get_by_label_contains("in 2 conversations");
+        let moves: Vec<String> = harness
+            .state()
+            .state
+            .confirmation
+            .as_ref()
+            .unwrap()
+            .moves
+            .iter()
+            .map(|(line, _)| line.clone())
+            .collect();
+        assert_eq!(moves.len(), 2);
+        assert!(
+            moves[0].starts_with("Claude Code · /Users/me/p · "),
+            "{moves:?}"
+        );
+        assert!(moves[1].starts_with("Codex · /Users/me/c · "), "{moves:?}");
+        shot(&mut harness, "terminal-chats-review");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.busy.is_none());
+        assert!(harness.state().state.activity.is_empty());
+        for chat in &harness.state().state.chats {
+            assert!(chat.main.exists(), "{}", chat.main.display());
+            for item in &chat.paths {
+                assert!(item.path.exists(), "{}", item.path.display());
+            }
+        }
+
+        harness
+            .get_by_label("Move 2 conversations to Trash…")
+            .click();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_none(),
+            "Return cancels"
+        );
+        assert!(harness.state().state.activity.is_empty());
+        assert!(home
+            .join(format!(".claude/projects/-p/{CHAT_A}.jsonl"))
+            .exists());
+    }
+
+    #[test]
+    fn duplicate_files_page_keeps_the_oldest_copy_unticked_and_select_all_skips_it() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/test-scratch/gui-duplicates-{}-{stamp}",
+            std::process::id()
+        ));
+        let data: Vec<u8> = (0..1_200_000).map(|index| (index % 253) as u8).collect();
+        for (file, days) in [
+            ("Documents/report.pdf", 30),
+            ("Downloads/report copy.pdf", 2),
+            ("Desktop/report.pdf", 1),
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &data).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+                .unwrap();
+        }
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Num7);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.section, Section::Duplicates);
+        harness.get_by_label("Not scanned yet");
+        assert!(!harness.state().state.is_loaded(Section::Duplicates));
+        harness.get_by_label("Scan").click();
+        settle(&mut harness);
+
+        harness.get_by_label("report.pdf · 1.20 MB each · 3 copies · 2.40 MB reclaimable");
+        assert!(
+            harness.query_all_by_label("~/Documents/report.pdf").count() >= 1,
+            "the row, and the details panel"
+        );
+        assert_eq!(harness.query_all_by_label("Kept").count(), 1);
+        let state = &harness.state().state;
+        assert_eq!(state.duplicate_items.len(), 3);
+        let kept = state
+            .duplicate_items
+            .iter()
+            .position(|item| item.category == CleanCategory::KeptCopy)
+            .unwrap();
+        assert!(state.duplicate_items[kept]
+            .path
+            .ends_with("Documents/report.pdf"));
+        assert!(!state.can_tick(kept));
+        assert!((0..3)
+            .filter(|&index| index != kept)
+            .all(|index| state.can_tick(index)));
+        assert!(state.duplicate_items.iter().all(|item| !item.selected));
+        harness.state_mut().state.toggle(kept);
+        assert!(
+            !harness.state().state.is_selected(kept),
+            "kept copy stays clear"
+        );
+
+        harness.get_by_label("Select all").click();
+        harness.run_steps(2);
+        let state = &harness.state().state;
+        assert!(!state.is_selected(kept));
+        assert_eq!(state.selected_total(Section::Duplicates), (2, 2_400_000));
+        shot(&mut harness, "duplicates");
+
+        harness.get_by_label("Move 2 items to Trash…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Move 2 items to Trash?");
+        let moves = harness
+            .state()
+            .state
+            .confirmation
+            .as_ref()
+            .unwrap()
+            .moves
+            .len();
+        assert_eq!(moves, 2);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.activity.is_empty());
+        for item in &harness.state().state.duplicate_items {
+            assert!(item.path.exists(), "{}", item.path.display());
+        }
+
+        harness.get_by_label("Select all").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().state.selected_total(Section::Duplicates).0,
+            0
+        );
+    }
+
+    #[test]
+    fn virtual_machines_keep_docker_unticked_and_take_keys() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-vm-home");
+        plant(
+            &home,
+            &[
+                (
+                    "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+                    4_000_000,
+                ),
+                (".orbstack/data/disk.img", 1_500_000),
+                ("VMs/Ubuntu.utm/Data/disk.qcow2", 2_500_000),
+                ("VMs/Windows 11.pvm/disk.hdd", 2_000_000),
+                (
+                    "Library/Developer/CoreSimulator/Devices/0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9/data/x",
+                    300_000,
+                ),
+            ],
+        );
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        nav(&mut harness, "Virtual machines");
+        harness.get_by_label("Not scanned yet");
+        harness.get_by_label("Scan").click();
+        settle(&mut harness);
+        let items = harness.state().state.vm_items.clone();
+        let index = |name: &str| items.iter().position(|item| item.name == name).unwrap();
+        let (docker, orbstack, ubuntu) =
+            (index("Docker.raw"), index(".orbstack"), index("Ubuntu.utm"));
+        index("Windows 11.pvm");
+        assert_eq!(items.len(), 5);
+        assert!(!harness.state().state.can_tick(docker));
+        assert!(harness.state().state.can_tick(ubuntu));
+        harness.get_by_label("Select Ubuntu.utm");
+        assert!(
+            harness
+                .query_all_by_label_contains("Moving this breaks Docker/OrbStack.")
+                .count()
+                >= 2
+        );
+
+        harness.state_mut().state.toggle(docker);
+        assert!(!harness.state().state.is_selected(docker));
+        let all: Vec<usize> = (0..items.len()).collect();
+        harness.state_mut().state.toggle_all(&all);
+        assert!(!harness.state().state.is_selected(docker));
+        assert!(!harness.state().state.is_selected(orbstack));
+        assert_eq!(
+            harness
+                .state()
+                .state
+                .selected_total(Section::VirtualMachines)
+                .0,
+            3
+        );
+        harness.state_mut().state.toggle_all(&all);
+        assert_eq!(
+            harness
+                .state()
+                .state
+                .selected_total(Section::VirtualMachines)
+                .0,
+            0
+        );
+
+        let order = harness.state().visible_order();
+        harness.state_mut().state.set_focus(order[0]);
+        harness.run_steps(2);
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.focus_index(), Some(order[1]));
+        harness.state_mut().state.set_focus(ubuntu);
+        harness.run_steps(2);
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(ubuntu));
+        harness.state_mut().state.set_focus(docker);
+        harness.run_steps(2);
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(!harness.state().state.is_selected(docker));
+        shot(&mut harness, "virtual-machines");
+    }
+
     #[test]
     fn disk_map_measures_on_request_and_protects_home_folders() {
         let home = fixture_home();
@@ -2921,9 +4799,108 @@ mod tests {
         harness.state_mut().state.set_focus(library);
         harness.run_steps(2);
         harness.get_by_label_contains("Protected.");
-        shot(&mut harness, "disk");
+        assert!(harness
+            .get_by_label("Move to Trash…")
+            .accesskit_node()
+            .is_disabled());
+        harness.state_mut().state.toggle(library);
         harness.state_mut().state.review();
         assert!(harness.state().state.confirmation.is_none());
+        shot(&mut harness, "disk");
+    }
+
+    #[test]
+    fn a_deep_breadcrumb_stays_on_one_line_with_an_ellipsis_for_the_middle() {
+        let names: Vec<String> = (1..=12)
+            .map(|level| format!("a-rather-long-folder-name-{level:02}"))
+            .collect();
+        let deep = names.iter().fold(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-deep-breadcrumb"),
+            |path, name| path.join(name),
+        );
+        std::fs::create_dir_all(&deep).unwrap();
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Disk map");
+        harness.state_mut().state.open_folder(deep.clone());
+        settle(&mut harness);
+        harness.run_steps(2);
+        let rows_of = |label: &str| -> Vec<f64> {
+            harness
+                .query_all_by_label(label)
+                .map(|node| {
+                    let rect = node.accesskit_node().bounding_box().unwrap();
+                    (rect.y0 + rect.y1) / 2.0
+                })
+                .collect()
+        };
+        let trash_row = rows_of("Move to Trash…")[0];
+        for crumb in ["Startup disk", "…", names[10].as_str(), names[11].as_str()] {
+            assert!(
+                rows_of(crumb)
+                    .iter()
+                    .any(|row| (row - trash_row).abs() < 2.0),
+                "{crumb} is not on the Trash button's line"
+            );
+        }
+        assert!(harness.query_by_label(&names[2]).is_none());
+        let full_path = deep.display().to_string();
+        assert!(harness.query_by_label(&full_path).is_none());
+        harness.get_by_label("…").hover();
+        harness.run_steps(12);
+        harness.get_by_label(&full_path);
+        shot(&mut harness, "disk-deep-breadcrumb");
+    }
+
+    #[test]
+    fn disk_map_moves_several_ticked_items_only_after_review() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-disk-home");
+        let cache = home.join("Library/Caches/com.example.player/media");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
+        std::fs::write(cache.join("film.bin"), vec![4_u8; 3_000_000]).unwrap();
+        std::fs::write(cache.join("clip.bin"), vec![4_u8; 1_200_000]).unwrap();
+        std::fs::write(home.join("Library/Logs/player.log"), vec![5_u8; 40_000]).unwrap();
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        nav(&mut harness, "Disk map");
+        harness.state_mut().state.open_folder(home.join("Library"));
+        settle(&mut harness);
+        let items = &harness.state().state.disk_items;
+        assert!(
+            items.iter().any(|item| !item.nested.is_empty()),
+            "folders carry their largest items for the map"
+        );
+        let index = |name: &str| items.iter().position(|item| item.name == name).unwrap();
+        let (caches, logs) = (index("Caches"), index("Logs"));
+        harness.state_mut().state.toggle(caches);
+        harness.state_mut().state.toggle(logs);
+        harness.run_steps(2);
+        shot(&mut harness, "disk-selected");
+        harness.get_by_label("Move 2 items to Trash…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Move 2 items to Trash?");
+        harness.get_by_label_contains("A folder moves with everything in it.");
+        let reviewed: Vec<String> = harness
+            .state()
+            .state
+            .confirmation
+            .as_ref()
+            .unwrap()
+            .moves
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(reviewed, ["~/Library/Caches", "~/Library/Logs"]);
+        shot(&mut harness, "disk-review");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.busy.is_none());
+        assert!(home.join("Library/Caches").exists() && home.join("Library/Logs").exists());
+        assert_eq!(harness.state().state.selected_total(Section::Disk).0, 2);
     }
 
     #[test]
@@ -2966,6 +4943,155 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Moved 2 items (4.00 KB) to Trash.");
         shot(&mut harness, "activity");
+    }
+
+    #[test]
+    fn homebrew_page_says_when_brew_is_missing() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Homebrew");
+        harness.run_steps(2);
+        harness.get_by_label("Homebrew is not installed on this Mac.");
+        assert!(harness.query_by_label("Scan").is_none());
+        assert!(harness.state().state.busy.is_none());
+    }
+
+    #[test]
+    fn homebrew_page_groups_rows_protects_some_and_uninstalls_only_after_review() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        let brew = Arc::new(state::fake_brew::FakeBrew::default());
+        harness
+            .state_mut()
+            .state
+            .inject_homebrew(brew.clone(), state::fake_brew::scan());
+        nav(&mut harness, "Homebrew");
+        harness.run_steps(2);
+        for group in ["Cleanup  1", "Unused taps  1", "Casks with no app  1"] {
+            harness.get_by_label(group);
+        }
+        harness.get_by_label("Large formulae nothing depends on  2");
+        harness.get_by_label("Protected  1");
+        assert!(
+            harness
+                .query_all_by_label_contains("Protected. On the protected list")
+                .count()
+                == 2
+        );
+
+        let index = |harness: &Harness<'static, MacCleanUp>, name: &str| {
+            harness
+                .state()
+                .state
+                .homebrew
+                .items
+                .iter()
+                .position(|item| item.name == name)
+                .unwrap()
+        };
+        harness.get_by_label("Select gnupg").click();
+        harness.get_by_label("Select pandoc").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.selected_total(Section::Homebrew).0, 0);
+
+        harness.get_by_label("Select ghidra").click();
+        harness.run_steps(1);
+        harness.get_by_label("Select exoscale/tap").click();
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(index(&harness, "ghidra")));
+        let ghidra = index(&harness, "ghidra");
+        harness.state_mut().state.set_focus(ghidra);
+        harness.run_steps(2);
+        harness.get_by_label("brew uninstall --formula -- ghidra");
+        shot(&mut harness, "homebrew");
+
+        harness.get_by_label("Uninstall 2 items…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Uninstall 2 Homebrew items?");
+        harness.get_by_label(state::HOMEBREW_WARNING);
+        harness.get_by_label_contains("These commands run");
+        assert!(
+            harness
+                .query_all_by_label("brew uninstall --formula -- ghidra")
+                .count()
+                >= 2,
+            "the dialog lists the command as well as the details panel"
+        );
+        harness.get_by_label("brew untap -- exoscale/tap");
+        shot(&mut harness, "homebrew-review");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.busy.is_none());
+        assert!(brew.calls().is_empty(), "Cancel runs nothing");
+
+        harness.get_by_label("Uninstall 2 items…").click();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Uninstall")
+            .click();
+        harness.run_steps(2);
+        settle(&mut harness);
+        settle(&mut harness);
+        let strings = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            brew.changes(),
+            [
+                strings(&["uninstall", "--formula", "--", "ghidra"]),
+                strings(&["untap", "--", "exoscale/tap"]),
+            ]
+        );
+        assert!(harness.state().state.activity[0]
+            .summary
+            .starts_with("Ran 2 brew commands"));
+    }
+
+    #[test]
+    fn homebrew_page_shows_a_failed_scan_instead_of_an_empty_list() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        let failing = Arc::new(state::fake_brew::FakeBrew {
+            fail: vec!["info --json=v2 --installed".to_string()],
+            ..Default::default()
+        });
+        harness.state_mut().state.inject_homebrew(
+            failing.clone(),
+            maccleanup::homebrew::HomebrewScan::default(),
+        );
+        nav(&mut harness, "Homebrew");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Scan again")
+            .click();
+        harness.run_steps(2);
+        settle(&mut harness);
+        harness.get_by_label("Homebrew could not be read");
+        harness
+            .get_by_label_contains("brew info --json=v2 --installed failed: Error: fake failure");
+        assert!(harness.query_by_label("Nothing to show").is_none());
+        shot(&mut harness, "homebrew-scan-failed");
+        assert!(failing.changes().is_empty());
+
+        let working = Arc::new(state::fake_brew::FakeBrew::default());
+        harness.state_mut().state.inject_homebrew(
+            working.clone(),
+            maccleanup::homebrew::HomebrewScan::default(),
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Scan again")
+            .click();
+        harness.run_steps(2);
+        settle(&mut harness);
+        assert!(harness
+            .query_by_label("Homebrew could not be read")
+            .is_none());
+        harness.get_by_label("Casks with no app  1");
+        assert!(working.calls().contains(&vec![
+            "info".to_string(),
+            "--json=v2".to_string(),
+            "--installed".to_string()
+        ]));
     }
 
     #[test]

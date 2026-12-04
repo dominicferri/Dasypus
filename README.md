@@ -18,11 +18,13 @@
 ## What it does
 
 - **Shows where the space goes.** A storage bar splits the startup disk into macOS, apps, your files, developer tools, device backups, Mail and Messages, caches, the Trash, swap, purgeable space, and System Data. Click any part to see what it holds.
-- **Finds what is safe to clear.** Caches and logs, leftover installers, large files you have not touched in six months, and Cargo and npm build folders.
+- **Finds what is safe to clear.** Caches and logs, leftover installers, large files you have not touched in six months, duplicate files, Cargo and npm build folders, caches of AI command-line tools, and virtual machines and simulator devices.
+- **Clears saved terminal chats.** One row per saved conversation of nine command-line AI assistants, to move one at a time, one tool at a time, or all at once.
+- **Removes unused Homebrew items.** Old versions, unused taps, cask records whose app is gone, and formulae nothing depends on. This is a real `brew uninstall`, and the review dialog says so.
 - **Uninstalls apps cleanly.** An app goes to the Trash with its exact caches and logs. Its settings and data go too, only if you tick the box.
 - **Maps any folder.** A treemap draws a folder's contents to scale, and you can open any folder in it.
 - **Spots runaway processes.** The System view names any app or system process that kept a processor core busy for the last half minute. It only looks; it never quits anything.
-- **Never deletes.** Everything goes to the Trash after a review dialog that lists every path, so you can restore anything until you empty the Trash.
+- **Never deletes files.** Files go to the Trash after a review dialog that lists every path, so you can restore anything until you empty the Trash. Homebrew items are the one exception: they are uninstalled by `brew`, after their own review dialog.
 
 | Overview | Review before anything moves |
 | --- | --- |
@@ -34,9 +36,10 @@
 
 | Metric | Value | How to check | Date |
 | --- | --- | --- | --- |
-| Tests that pass | 73 | `cargo test --locked` | 2026-11-26 |
-| Tests ignored by default | 2 | `cargo test --locked` | 2026-11-26 |
-| Lines of Rust | 8,783 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-11-26 |
+| Tests that pass | 158 | `cargo test --locked` | 2026-12-04 |
+| Tests ignored by default | 10 | `cargo test --locked` | 2026-12-04 |
+| Lines of Rust | 19,341 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-12-04 |
+| Time to measure 1.52 million entries, warm cache | 5.3 s (7.1 s in 0.5.0) | `MACCLEANUP_BENCH_ROOTS=<folders> cargo test --release live_measure -- --ignored --nocapture` | 2026-12-03 |
 
 ## Install
 
@@ -73,18 +76,23 @@ The app is built for Apple silicon only. macOS 27 warns that apps carrying Intel
 A sidebar lists the views. Lists have a details panel on the right that shows where the item lives, its size, when it last changed, what it is, and what happens when it moves to the Trash. The status bar shows the last result, a progress bar for any running scan, and a Stop button.
 
 - **Overview:** free space, and a storage bar. At launch the bar shows macOS (the System, Preboot, Recovery and Update volumes), Applications, Caches and logs, Swap and sleep image (the VM volume), and Purgeable space (Time Machine local snapshots and other space macOS frees by itself). **Measure your files and more** adds Your files (Desktop, Documents, Downloads, Movies, Music, Public, and Pictures without the Photos library), Developer tools (`~/Library/Developer`, `.cargo`, `.rustup`, `.npm`, and Homebrew, without the caches already listed), iPhone and iPad backups, Mail and Messages, and the Trash. The rest is System Data and other files. A part that macOS does not let MacCleanUp read is left out and named under the bar; Full Disk Access includes it. Below the bar, each cleanup area has its total and a button to review it.
-- **Storage:** the same parts as a list. Click a part in the list, on the bar, or in the Overview legend to see what it holds: the macOS volumes, the largest apps and caches, the largest folders in Your files and Developer tools (click one to open it in the disk map), each device backup, the items in the Trash, swap in use, and the Time Machine local snapshots by date. System Data has a button that opens your Library in the disk map.
+- **Storage:** the same bar and its parts. Click a part on the bar or in the legend, here or in Overview, and its contents open under the bar; click again or press `Esc` to close it. A part holds: the macOS volumes, the largest apps and caches, the largest folders in Your files and Developer tools (click one to open it in the disk map), each device backup, the items in the Trash, swap in use, and the Time Machine local snapshots by date. System Data has a button that opens your Library in the disk map.
 - **Caches and logs:** user caches, logs, temporary files, Xcode DerivedData, Xcode device support files (iOS, watchOS, tvOS, and visionOS), CoreSimulator caches, and the npm download cache. Every item starts unselected.
 - **Applications:** apps in `/Applications` and `~/Applications`, including one nested level, with version, bundle ID, size, and last change. The details panel lists exactly what uninstall moves: the app plus its exact bundle-ID cache and log folders. A checkbox, off for every app, also moves the app's settings and data named after its exact bundle ID in `~/Library`: `Application Support/<id>`, `Preferences/<id>.plist`, `Saved Application State/<id>.savedState`, `HTTPStorages/<id>`, and `WebKit/<id>`. The panel lists each of these paths before you tick the box. Documents, containers, group containers, and folders with any other name always stay. Most browsers keep their profiles under another name, so those stay too; Opera keeps its profile in `Application Support/com.operasoftware.Opera`, so for Opera the option moves it. Containers are left out because macOS asks for permission before another app's container can be read or moved.
-- **Installer files:** `.dmg`, `.pkg`, `.mpkg`, `.iso`, and `.xip` files, plus `.pkg` and `.mpkg` bundle folders, in `~/Downloads`, `~/Desktop`, `~/Documents`, `~/Public`, `~/Library/Downloads`, and iCloud Drive's Downloads folder, directly or one folder below. ZIP archives are not inspected.
+- **Installer files:** `.dmg`, `.pkg`, `.mpkg`, `.iso`, and `.xip` files, plus `.pkg` and `.mpkg` bundle folders, in `~/Downloads`, `~/Desktop`, `~/Documents`, `~/Public`, `~/Library/Downloads`, and iCloud Drive's Downloads folder, directly or one folder below. Also `.ipsw` restore files in the same places, and `Install macOS` apps directly inside `/Applications` and `~/Applications`. ZIP archives are not inspected.
 - **Large old files:** files that use 1 GB or more on disk and have not changed for 180 days, anywhere in the home folder except `~/Library` and the Trash.
+- **Duplicate files:** files of 1 MB or more with the same contents in Desktop, Documents and Downloads. The scan stays out of app bundles, Photos libraries, `.git` folders and build folders, and skips files kept only in iCloud. In each group the oldest copy is marked Kept and cannot be ticked.
 - **Build folders:** Cargo `target` folders that contain `CACHEDIR.TAG`, and npm `node_modules` folders next to a `package.json`, anywhere in the home folder except `~/Library` and the Trash.
 - **Leftovers:** two groups, both unselected. *Startup items, program gone* are launch agents and daemons in `~/Library/LaunchAgents`, `/Library/LaunchAgents`, and `/Library/LaunchDaemons` whose program path macOS reports as not found. A program on a disk that is not connected, or in a folder MacCleanUp cannot open, is not reported. *Possible leftovers* are entries named after a bundle ID that no installed app uses: in `Application Support`, `Preferences`, `HTTPStorages`, `WebKit`, and `Saved Application State` in `~/Library`, in `/Library/Application Support`, and privileged helpers in `/Library/PrivilegedHelperTools` with their launch daemons. Installed apps are found in `/Applications`, `~/Applications`, and `/Library/Application Support`, including vendor folders, helpers inside app bundles, and the helpers an app declares. A name counts as used when any installed app shares its vendor prefix. Apple names, app-group names of installed apps, and names that code libraries write under their own vendor are never listed. These are guesses from names, and a command-line tool may still use one. Items in `/Library` move through Finder, which asks for an administrator password. A moved startup item that is already running stops at the next restart or log-out.
-- **Disk map:** the items in a folder drawn to scale as a treemap, with a sortable list below it. Click a tile or row for details; double-click a folder to open it. Use Up, the breadcrumb path, or the path field (`~` is accepted) to move around. Sizes of large folders are kept until you quit, so going back to a folder you already measured is fast. **Measure again** discards them, and any Trash operation discards the sizes it changed.
+- **AI leftovers:** caches and temporary folders of AI command-line tools, and the data of AI apps that are not installed. Each row says what rebuilds it. Settings, sign-in files, memory folders, models and tool folders are never listed.
+- **Terminal chats:** one row per saved conversation of Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok, grouped by tool. A conversation moves with every path that belongs to it. Tick one, a whole tool, or Select all; filter by text or age. A conversation in use cannot be ticked. Tools that keep chats in a database with their settings are shown read-only. Shared prompt-history files and each tool's own index are not changed, so a tool may still list a moved conversation.
+- **Homebrew:** `brew cleanup`, taps with nothing installed, cask records whose app is gone, and formulae nothing depends on. Removal runs `brew uninstall`, `brew untap` or `brew cleanup` after a review dialog that shows the commands; it is not a move to the Trash and cannot be put back. Pinned items, a fixed protected list, and anything another formula needs cannot be ticked.
+- **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash, and Docker and OrbStack data, which is shown but never moved.
+- **Disk map:** the items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. A sortable list is under the map. Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them. A folder is measured once with every folder below it, so opening anything inside it needs no new scan. **Measure again** discards the sizes, and a Trash operation takes the moved items out of them. A scan of the startup disk does not enter other disks or disk images; open one under `/Volumes` to measure it.
 - **System:** processor, macOS version, memory, startup disk use, load average, and uptime, updated every 2 seconds, plus the size of the Trash and the number of Time Machine local snapshots. If macOS does not let MacCleanUp read the Trash, the size shows as unavailable, not as zero. A performance check lists any app or system process that averaged 80% or more of one processor core over the last 30 seconds (a result appears after 20 seconds on the page). It only reads CPU time; it never quits or pauses anything.
 - **Activity:** every Trash operation since the app opened, with each path that moved and any failures.
 
-Caches and Applications scan together when the app opens. Installer files, Large old files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask MacCleanUp for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes.
+Caches and Applications scan together when the app opens. Installer files, Large old files, Duplicate files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask MacCleanUp for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes.
 
 Lists can be filtered by name and sorted by name, size, or last change.
 
@@ -92,21 +100,24 @@ Lists can be filtered by name and sorted by name, size, or last change.
 
 | Key | Action |
 | --- | --- |
-| `Cmd-1` to `Cmd-9`, `Cmd-0` | Switch to one of the first ten views |
+| `Cmd-1` to `Cmd-9`, `Cmd-0` | Switch to one of the first ten views, Overview to AI leftovers |
 | `Cmd-R` | Scan the current view again |
 | `↑` / `↓` | Move through a list |
 | `Space` | Select the highlighted item |
-| `Esc` | Stop a running scan |
+| `Cmd`-click | Select a tile on the disk map |
+| `Esc` | Close the open storage part, or stop a running scan |
 
 The review dialog lists every path that will move and its size. `Return` and `Esc` both cancel it; only a click on **Move to Trash** proceeds. A Trash operation cannot be stopped, and the window stays open until it finishes.
 
 ## Safety model
 
-- No automatic deletion, permanent deletion, Trash emptying, or permanent-delete fallback.
+- No automatic deletion, permanent deletion of files, Trash emptying, or permanent-delete fallback.
+- Homebrew items are the only thing removed outside the Trash. `brew` runs with separate arguments, never through a shell, with automatic removal of other formulae turned off, and never with `--force` or `--ignore-dependencies`. What is installed is read again before each item, and a removal counts only when its folder is gone.
+- A terminal chat, an AI leftover, a virtual machine and a duplicate file each move only when the path matches an exact known shape, checked again at move time. A conversation in use and the kept copy of a duplicate group are refused.
 - Scanning and selection happen before an explicit confirmation.
 - Cleanup paths must remain inside fixed user-owned roots. Relative paths, `..`, control characters, root directories, and missing paths are rejected.
 - Each kind of item has its own guard, checked again just before it moves. Large files and build folders must be inside the home folder, outside `~/Library` and the Trash, and not protected. A build folder must still contain `CACHEDIR.TAG`, or sit next to a `package.json`. App settings and data must be exactly one of the listed names inside the real `~/Library` folder.
-- The disk map protects the home folder itself, its standard top-level folders, shell profiles, `.ssh`, `.gnupg`, `.vault`, `~/Library/Keychains`, and anything outside the home folder, including external volumes. The check ignores letter case.
+- The disk map protects the home folder itself, its standard top-level folders, shell profiles, `.ssh`, `.gnupg`, `.vault`, `~/Library/Keychains`. Outside the home folder it protects everything except items in these places: inside `/Applications` and `/Users/Shared`, two or more levels down in `/Library`, `/opt`, and `/usr/local`, and inside a disk under `/Volumes`. `/Applications/Utilities`, the `/Library` folders `Keychains`, `Security`, `Apple`, `Preferences`, `LaunchDaemons`, and `LaunchAgents`, and any folder that holds the running MacCleanUp stay protected. A protected item cannot be ticked. The check ignores letter case and resolves links first.
 - A bundle ID read from an app's `Info.plist` is used in a path only if it is one plain name: not empty, no `/`, no leading `.`, and no control characters.
 - File and parent device/inode identities are captured during scanning and rechecked immediately before each Trash operation, including the caches, logs, and data that uninstall moves with an app. Changed or unknown identities are skipped.
 - Directory sizing does not follow symlinks or cross mounted filesystems. Partial sizes, including app sizes, are shown in amber; unavailable bytes are never shown as an empty folder. One unreadable item in a disk map folder is skipped and listed, and the rest of the folder still shows.
@@ -114,13 +125,13 @@ The review dialog lists every path that will move and its size. `Return` and `Es
 - Trash failures are reported item by item.
 - When macOS answers that MacCleanUp has no permission to move an item, MacCleanUp asks Finder to move that one item to the Trash. This can happen in a Documents or Desktop folder that cloud sync manages. Finder may ask for an administrator password when the item belongs to another user. Put Back still works. The path goes to the script as an argument, not as script text. The first time, macOS asks whether MacCleanUp may control Finder. MacCleanUp never runs itself as root: a move made as root would go to root's Trash, where Put Back does not work.
 - MacCleanUp does not terminate running apps. Close an app before removing its caches or uninstalling it.
-- The only other programs MacCleanUp starts are `tmutil listlocalsnapshots /` and `diskutil apfs list -plist`, which read the snapshot list and the volume sizes, `ps -A -o pid=,time=,comm=`, which reads CPU time for the performance check, `open` and `open -R` for the Finder buttons, and `osascript` for the Finder fallback above. It runs no shell cleanup scripts and no privileged commands, and it never signals, pauses or quits another process.
+- The only other programs MacCleanUp starts are `tmutil listlocalsnapshots /` and `diskutil apfs list -plist`, which read the snapshot list and the volume sizes, `ps -A -o pid=,time=,comm=`, which reads CPU time for the performance check, `open` and `open -R` for the Finder buttons, `osascript` for the Finder fallback above, and `brew` for the Homebrew view. It runs no shell cleanup scripts and no privileged commands, and it never signals, pauses or quits another process.
 
 ## Sizes and speed
 
 Sizes are space used on disk (allocated blocks), and a file with several hard links counts once per measured item, as `du` reports. Sparse files count only the blocks they use. APFS clones that share blocks can still be counted more than once.
 
-Scans measure folders on all processor cores. A test checks the measured size against `du -sk` on a folder that holds a hard link and a sparse file. **Stop** ends a scan within a moment, and a stopped view stays unscanned until you scan it again.
+Scans measure folders on all processor cores and read each folder's entries in bulk with `getattrlistbulk`. A test checks the measured size against `du -sk` on a folder that holds a hard link and a sparse file. **Stop** ends a scan within a moment, and a stopped view stays unscanned until you scan it again.
 
 ## Build and test
 
@@ -134,21 +145,28 @@ The build creates `build/<version>/MacCleanUp.app` from a fresh staging folder, 
 
 The interface tests run headless through `egui_kittest` and never open a window. Set `MACCLEANUP_SHOTS=<folder>` to save a PNG of each tested screen; the screenshots on this page come from those tests.
 
-Two tests do not run by default. One needs a root-owned file that only `sudo` can make, and the other reads the real Library folders of the Mac it runs on. The comment above each test gives the command that runs it.
+Ten tests do not run by default. Four read this Mac's Homebrew, AI tool folders, saved conversations, or Desktop, Documents and Downloads, print counts and sizes, and move nothing. Of the other six, one needs a root-owned file that only `sudo` can make, and one reads the real Library folders of the Mac it runs on; the comment above each gives the command that runs it. Three read the folders named in `MACCLEANUP_BENCH_ROOTS` (separated by `:`) and move nothing: `live_measure` prints the scan time, `live_tree` prints the disk map sizes, and `live_bulk_listing` compares the bulk reads with `lstat`. Run one with `cargo test --release <name> -- --ignored --nocapture`. The last, `disk_items_move`, moves two scratch files from `target/test-scratch` to the real Trash.
 
 In an iCloud-synced Desktop or Documents folder, macOS can attach `FinderInfo`, `macl`, or provenance attributes after packaging or first launch. A later strict signature check can then report `resource fork, Finder information, or similar detritus not allowed`, while the non-strict check passes.
 
 ## Source layout
 
-- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, containment, and identity checks
+- `src/entries.rs`: bulk directory reads with an `lstat` fallback
+- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, containment, and identity checks
 - `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, the Finder fallback, and the shared uninstall preview
 - `src/leftovers.rs`: startup items whose program is gone, and settings, data, or privileged helpers named after apps that are not installed
+- `src/duplicates.rs`: files with the same contents, found by length, a hash of the first 64 KB, then a full hash
+- `src/homebrew.rs`: what Homebrew can remove, the protected list, and the reviewed `brew` runs
+- `src/ai_leftovers.rs`: caches of AI command-line tools and data of AI apps that are not installed
+- `src/terminal_chats.rs`: saved conversations of command-line AI assistants, the exact path shapes that may move, and the in-use checks
+- `src/virtual_machines.rs`: virtual machine bundles, simulator devices, and Docker and OrbStack data
 - `src/system.rs`: macOS system metrics, volume use, the storage breakdown, Trash size, and local snapshots
 - `src/model.rs`: the item types that the library and the window share, and size formatting
 - `src/lib.rs`: the library's module list
 - `src/gui/state.rs`: views, background jobs, selection, review dialogs, and the activity log, independent of drawing
 - `src/gui/mod.rs`: window layout, views, dialogs, and headless interface tests
-- `src/gui/theme.rs`: colors, fonts, and widget style
+- `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
+- `src/gui/vibrancy.rs`: the blurred backdrop behind the window
 - `src/gui/treemap.rs`: squarified treemap layout for the disk map
 - `src/main.rs`: command-line flags and window setup
 
@@ -160,7 +178,7 @@ MacCleanUp has two parts: a library that finds, sizes and guards files, and an e
 - src/scanner.rs and src/model.rs have the most incoming links, 6 each. src/scanner.rs holds the path guards and identity checks that src/trash.rs runs before every move.
 - Only src/trash.rs moves anything to the Trash. The window reaches it through accept_confirmation in src/gui/state.rs.
 - src/leftovers.rs came with version 0.5.0. It finds startup items and app data that no installed app uses, and it reuses the guards in src/scanner.rs.
-- src/gui/mod.rs is the largest file and the most changed, at 3,019 lines and 8 commits.
+- src/gui/mod.rs is the largest file and the most changed, at 3,382 lines and 8 commits.
 
 ### Architecture
 
@@ -258,7 +276,7 @@ src/gui/mod.rs, src/gui/state.rs and src/scanner.rs are complex, and together th
 
 Mole 1.74.0 (GPL-3.0) supplied the behavior and safety requirements reviewed for this independent implementation. No Mole scripts or binaries are bundled or invoked.
 
-Version 0.5.0 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, Touch ID, update, or administrator-only workflows.
+Version 0.7.0 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, Touch ID, update, or administrator-only workflows.
 
 ## License
 

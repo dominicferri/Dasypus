@@ -1,0 +1,6 @@
+anomalyco/tap/opencode-v2
+bat
+charmbracelet/tap/crush
+ghidra
+git
+pandoc

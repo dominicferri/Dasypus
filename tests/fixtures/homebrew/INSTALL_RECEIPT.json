@@ -1,0 +1,16 @@
+{
+  "source": {
+    "tap": "anomalyco/tap"
+  },
+  "runtime_dependencies": [
+    {
+      "full_name": "pcre2",
+      "version": "10.49"
+    },
+    {
+      "full_name": "ripgrep",
+      "version": "15.2.0"
+    }
+  ],
+  "installed_on_request": true
+}

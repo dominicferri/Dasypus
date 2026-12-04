@@ -142,7 +142,7 @@ fn trash_size(trash: &Path, control: &Control) -> Option<Size> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()
         .ok()?;
-    let sizes = measure_all(&children, control).sizes;
+    let sizes = measure_all(&children, control);
     Some(Size {
         bytes: sizes.iter().map(|size| size.bytes).sum(),
         complete: sizes.iter().all(|size| size.complete),
@@ -442,7 +442,7 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
     parts.retain(|(_, path)| exists(path));
 
     let paths: Vec<PathBuf> = parts.iter().map(|(_, path)| path.clone()).collect();
-    let sizes = measure_all(&paths, control).sizes;
+    let sizes = measure_all(&paths, control);
     let mut entries: Vec<StorageEntry> = parts
         .into_iter()
         .zip(sizes)
