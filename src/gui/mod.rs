@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use theme::{
     condensed, medium, Surface, BEDROCK, CHALK, DIVIDER, EDGE, FLARE, HEADLAMP, ORE, RIDGE, SEAM,
-    SHALE, STRATA, WELL, WINDOW_CORNER,
+    SHALE, STRATA, TITLE_STRIP, WELL, WINDOW_CORNER,
 };
 
 fn silt(ui: &Ui) -> Color32 {
@@ -69,15 +69,29 @@ impl MacCleanUp {
 
         let fills = self.surface.fills();
         let divider = Stroke::new(1.0, DIVIDER);
+        let mut title_strip = ctx.content_rect();
+        title_strip.set_height(TITLE_STRIP);
+        let strip = ui.interact(
+            title_strip,
+            Id::unique("title_strip"),
+            Sense::click_and_drag(),
+        );
+        if strip.double_clicked() {
+            let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if strip.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         let sidebar = egui::Panel::left("navigation")
             .exact_size(214.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(fills.sidebar)
-                    .inner_margin(Margin::symmetric(14, 18)),
-            )
+            .frame(egui::Frame::new().fill(fills.sidebar).inner_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 18 + TITLE_STRIP as i8,
+                bottom: 18,
+            }))
             .show(ui, |ui| self.navigation(ui))
             .response
             .rect;
@@ -232,18 +246,25 @@ impl MacCleanUp {
                 .small()
                 .color(silt(ui)),
         );
-        ui.add_space(22.0);
-        for section in Section::ALL {
-            if section == Section::Status {
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-            }
-            let hint = self.nav_hint(section);
-            if nav_row(ui, section.title(), &hint, self.state.section == section).clicked() {
-                self.state.select_section(section);
-            }
-        }
+        ui.add_space(14.0);
+        egui::ScrollArea::vertical()
+            .id_salt("navigation_rows")
+            .max_height(ui.available_height() - NAVIGATION_FOOTER)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for section in Section::ALL {
+                    if section == Section::Status {
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                    }
+                    let hint = self.nav_hint(section);
+                    if nav_row(ui, section.title(), &hint, self.state.section == section).clicked()
+                    {
+                        self.state.select_section(section);
+                    }
+                }
+            });
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
                 RichText::new(
@@ -1738,6 +1759,9 @@ impl MacCleanUp {
                         ui.selectable_value(&mut self.state.chat_age, age, age_label(age));
                     }
                 });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (count, bytes) = self.state.selected_total(section);
                 let action = egui::Button::new(
@@ -1854,11 +1878,11 @@ impl MacCleanUp {
                         .sense(Sense::click())
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
-                        .column(Column::remainder().at_least(160.0).clip(true))
-                        .column(Column::exact(220.0).clip(true))
-                        .column(Column::exact(96.0))
-                        .column(Column::exact(86.0))
-                        .column(Column::exact(110.0))
+                        .column(Column::remainder().at_least(120.0).clip(true))
+                        .column(Column::exact(130.0).clip(true))
+                        .column(Column::exact(92.0))
+                        .column(Column::exact(76.0))
+                        .column(Column::exact(112.0))
                         .body(|body| {
                             body.rows(30.0, indices.len(), |mut row| {
                                 let index = indices[row.index()];
@@ -3267,12 +3291,12 @@ fn page_heading(ui: &mut Ui, section: Section) {
 
 fn nav_row(ui: &mut Ui, title: &str, hint: &str, active: bool) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     let painter = ui.painter();
     if active {
         painter.rect_filled(rect, CornerRadius::same(5), BEDROCK);
         painter.rect_filled(
-            Rect::from_min_size(rect.min + Vec2::new(0.0, 7.0), Vec2::new(3.0, 18.0)),
+            Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::new(3.0, 18.0)),
             CornerRadius::same(2),
             HEADLAMP,
         );
@@ -3379,6 +3403,7 @@ fn draw_nested<'a>(
     hovered
 }
 
+const NAVIGATION_FOOTER: f32 = 56.0;
 const BAR_HEIGHT: f32 = 24.0;
 const BAR_GAP: f32 = 2.0;
 

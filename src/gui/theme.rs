@@ -20,6 +20,7 @@ pub const FLARE: Color32 = Color32::from_rgb(0xE8, 0x65, 0x6F);
 pub const DIVIDER: Color32 = Color32::from_rgb(0x5C, 0x6B, 0x78);
 pub const EDGE: Color32 = Color32::from_rgba_unmultiplied_const(0xE8, 0xED, 0xF0, 0x70);
 pub const WINDOW_CORNER: u8 = 12;
+pub const TITLE_STRIP: f32 = 28.0;
 
 /// How the window's panels are filled: translucent over the system blur, or
 /// solid when there is no blur or Reduce Transparency is on.
