@@ -20,9 +20,11 @@ pub const IN_USE_AGE: Duration = Duration::from_secs(10 * 60);
 /// changed this recently.
 pub const CODEX_LOCK_AGE: Duration = Duration::from_secs(24 * 3_600);
 
+/// Note shown on a row for a tool that keeps its conversations in a database.
 pub const DATABASE_REASON: &str =
     "Kept in a database together with settings. Clear these inside the tool.";
-pub const ANTIGRAVITY_NOTE: &str = "Antigravity's own list may still show this conversation.";
+pub(crate) const ANTIGRAVITY_NOTE: &str =
+    "Antigravity's own list may still show this conversation.";
 
 const HEAD_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -30,26 +32,43 @@ const CODEX_HEAD_BYTES: u64 = 1024 * 1024;
 const STATE_BYTES: u64 = 256 * 1024;
 const WALK_DEPTH: usize = 16;
 
+/// Assistant whose conversation store a row comes from, in list order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ChatTool {
+    /// Claude Code transcripts in `~/.claude/projects`.
     ClaudeCode,
+    /// Claude Code transcripts in `~/.config/glm-claude` and in agent-wrangler's Claude folders.
     ClaudeCopy,
+    /// Codex sessions in `~/.codex`.
     Codex,
+    /// Gemini CLI chats in `~/.gemini/tmp`.
     Gemini,
+    /// Antigravity conversations in `~/.gemini/antigravity-cli`.
     Antigravity,
+    /// Cursor agent transcripts in `~/.cursor/projects`.
     Cursor,
+    /// Kimi Code sessions in `~/.kimi-code/sessions`.
     KimiCode,
+    /// Kimi sessions in `~/.kimi/sessions`.
     Kimi,
+    /// Reasonix sessions in `~/.reasonix/projects`.
     Reasonix,
+    /// Grok sessions in `~/.grok/sessions`.
     Grok,
+    /// OpenCode database, shown but never moved.
     OpenCode,
+    /// Crush database, shown but never moved.
     Crush,
+    /// cagent database, shown but never moved.
     Cagent,
+    /// Claude Science databases, shown but never moved.
     ClaudeScience,
+    /// Cursor editor state database, shown but never moved.
     CursorEditor,
 }
 
 impl ChatTool {
+    /// Every tool, in list order.
     pub const ALL: [Self; 15] = [
         Self::ClaudeCode,
         Self::ClaudeCopy,
@@ -68,6 +87,7 @@ impl ChatTool {
         Self::CursorEditor,
     ];
 
+    /// Returns the tool's display name.
     pub fn name(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
@@ -96,34 +116,50 @@ impl ChatTool {
     }
 }
 
+/// Whether a conversation can move to Trash now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChatState {
+    /// Not in use, so it can move to Trash.
     Movable,
+    /// A recent change, a live session, a lock, or an unreadable path marks it in use, so it stays.
     InUse,
     /// Kept as rows in a database; shown, never moved.
     Database,
 }
 
+/// One saved conversation, or one database row, on the Terminal chats page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conversation {
+    /// Assistant the conversation belongs to.
     pub tool: ChatTool,
+    /// Session ID taken from the main path's name, or the database file name.
     pub id: String,
+    /// Working folder or project folder name of the conversation. Empty when unknown.
     pub project: String,
+    /// Title the tool stored for the conversation, when there is one.
     pub title: Option<String>,
+    /// Time the conversation started, or the main path's creation time.
     pub started: Option<SystemTime>,
+    /// Newest change time among the conversation's paths.
     pub changed: Option<SystemTime>,
+    /// Total space of all paths in `paths`, in bytes, or the database file size.
     pub bytes: u64,
+    /// False when part of a path could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
     /// The transcript, folder, or database file Show in Finder selects.
     pub main: PathBuf,
     /// Every path that moves with the conversation, the main path last.
     pub paths: Vec<CleanItem>,
+    /// Whether the conversation can move now.
     pub state: ChatState,
+    /// Extra text shown with the row, such as `DATABASE_REASON`.
     pub note: Option<String>,
+    /// True when the conversation is ticked to move to Trash.
     pub selected: bool,
 }
 
 impl Conversation {
+    /// True when the state is `ChatState::Movable`.
     pub fn can_move(&self) -> bool {
         self.state == ChatState::Movable
     }
@@ -1009,6 +1045,7 @@ fn expand(home: &Path, glob: &str, errors: &mut Vec<String>) -> Vec<PathBuf> {
     level
 }
 
+/// Runs `scan_terminal_chats_in` with the current time.
 pub fn scan_terminal_chats(home: &Path, control: &Control) -> ScanResult<Conversation> {
     scan_terminal_chats_in(home, SystemTime::now(), control)
 }
@@ -1092,7 +1129,7 @@ pub fn scan_terminal_chats_in(
     result
 }
 
-pub fn is_safe_chat_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_chat_path(path: &Path, home: &Path) -> bool {
     is_safe_chat_path_in(path, home, SystemTime::now())
 }
 

@@ -13,9 +13,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+/// What a scan found, and what it could not read.
 #[derive(Clone, Debug)]
 pub struct ScanResult<T> {
+    /// Entries the scan found.
     pub items: Vec<T>,
+    /// Messages about paths the scan could not read.
     pub errors: Vec<String>,
 }
 
@@ -33,7 +36,9 @@ impl<T> Default for ScanResult<T> {
 /// the walk was stopped.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Size {
+    /// Allocated space, in bytes.
     pub bytes: u64,
+    /// False when part of the item could not be read or the walk was stopped.
     pub complete: bool,
 }
 
@@ -43,6 +48,7 @@ const NESTED_DEPTH: usize = 2;
 
 /// Large-file search defaults: at least 1 GB on disk, unchanged for 180 days.
 pub const LARGE_FILE_BYTES: u64 = 1_000_000_000;
+/// Time a large file must stay unchanged before the search lists it: 180 days.
 pub const LARGE_FILE_AGE: Duration = Duration::from_secs(180 * 86_400);
 
 fn allocated(metadata: &fs::Metadata) -> u64 {
@@ -85,14 +91,17 @@ impl Progress {
 }
 
 impl Control {
+    /// Asks the scan to stop. Walks check the flag and return early.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
+    /// True after `stop` was called.
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
 
+    /// Returns the current progress counts.
     pub fn progress(&self) -> Progress {
         Progress {
             done: self.done.load(Ordering::Relaxed),
@@ -650,13 +659,14 @@ fn cleanup_groups(home: &Path) -> Vec<(PathBuf, CleanCategory)> {
     ]
 }
 
-pub fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
     cleanup_groups(home)
         .into_iter()
         .map(|(root, _)| root)
         .collect()
 }
 
+/// Lists and measures each entry inside the cache, log, download, and developer folders, largest first. Nothing is selected.
 pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
@@ -844,7 +854,7 @@ fn is_macos_installer_name(path: &Path) -> bool {
             .is_some_and(|name| name.starts_with(MACOS_INSTALLER_PREFIX))
 }
 
-pub fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
     is_safe_installer_path_in(path, home, Path::new("/Applications"))
 }
 
@@ -984,6 +994,8 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
 
 // Applications --------------------------------------------------------------
 
+/// Lists the apps in `/Applications` and `Applications` in `home`, one subfolder deep, sorted by name.
+/// Each app comes with its measured caches, logs, and data.
 pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
@@ -1150,7 +1162,7 @@ pub fn is_safe_bundle_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-pub fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
+pub(crate) fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
     [
         home.join("Library/Caches").join(bundle_id),
         home.join("Library/Logs").join(bundle_id),
@@ -1363,12 +1375,12 @@ pub(crate) fn is_in_searched_home(path: &Path, home: &Path) -> bool {
     }) && !is_protected_disk_path(path, home)
 }
 
-pub fn is_safe_large_file_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_large_file_path(path: &Path, home: &Path) -> bool {
     is_in_searched_home(path, home)
         && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
-pub fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
     is_in_searched_home(path, home)
         && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
         && is_build_folder(path)
@@ -1376,7 +1388,7 @@ pub fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
 
 // Identity and path guards --------------------------------------------------
 
-pub fn item_identity(path: &Path) -> Option<ItemIdentity> {
+pub(crate) fn item_identity(path: &Path) -> Option<ItemIdentity> {
     let metadata = fs::symlink_metadata(path).ok()?;
     let parent = fs::canonicalize(path.parent()?).ok()?;
     let parent_metadata = fs::metadata(parent).ok()?;
@@ -1388,7 +1400,7 @@ pub fn item_identity(path: &Path) -> Option<ItemIdentity> {
     })
 }
 
-pub fn identity_matches(path: &Path, expected: Option<ItemIdentity>) -> bool {
+pub(crate) fn identity_matches(path: &Path, expected: Option<ItemIdentity>) -> bool {
     expected.is_some_and(|expected| item_identity(path) == Some(expected))
 }
 
@@ -1402,7 +1414,7 @@ pub(crate) fn has_parent_component(path: &Path) -> bool {
         .any(|component| matches!(component, Component::ParentDir))
 }
 
-pub fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
     if !has_safe_path_text(path)
         || !path.is_absolute()
         || has_parent_component(path)
@@ -1426,7 +1438,7 @@ pub fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
     })
 }
 
-pub fn is_safe_app_path(path: &Path, home: &Path) -> bool {
+pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
     if !has_safe_path_text(path)
         || !path.is_absolute()
         || path.extension().is_none_or(|extension| extension != "app")

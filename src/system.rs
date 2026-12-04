@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// CPU time each running process had used at one moment.
 #[derive(Clone, Debug)]
 pub struct CpuSample {
+    /// Moment the sample was taken, just before `ps` ran.
     pub at: Instant,
     /// Process ID to name and total CPU time, user plus system.
     pub processes: HashMap<i32, (String, Duration)>,
@@ -85,7 +86,9 @@ fn parse_cpu_time(text: &str) -> Option<Duration> {
 /// A process that kept the CPU busy for the whole window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HighCpu {
+    /// Process ID of the busy process.
     pub pid: i32,
+    /// Last path component of the process's command.
     pub name: String,
     /// Average use over the window, in percent of one core.
     pub percent: f64,
@@ -129,6 +132,7 @@ pub struct StorageExtras {
     pub snapshots: Option<Vec<String>>,
 }
 
+/// Measures the Trash in `home` and lists the startup disk's local snapshots.
 pub fn storage_extras(home: &Path, control: &Control) -> StorageExtras {
     StorageExtras {
         trash: trash_size(&home.join(".Trash"), control),
@@ -350,27 +354,40 @@ pub struct Breakdown {
     /// The folders measured for `developer`, so the caches list inside them
     /// can be taken out and not counted twice.
     pub developer_roots: Vec<PathBuf>,
+    /// iPhone and iPad backups in MobileSync. None when the folder cannot be read.
     pub backups: Option<Size>,
+    /// Mail and Messages data. None when neither folder can be read.
     pub mail: Option<Size>,
+    /// Items in the Trash. None when the Trash cannot be read.
     pub trash: Option<Size>,
     /// Every folder or file measured, with its part, so the Storage view can
     /// show what each part holds. Backups list one folder per device.
     pub entries: Vec<StorageEntry>,
 }
 
+/// Part of the Data volume that a measured path counts toward.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoragePart {
+    /// Personal folders such as Desktop, Documents, and Pictures.
     Files,
+    /// Developer tool and toolchain folders.
     Developer,
+    /// iPhone and iPad backups.
     Backups,
+    /// Mail and Messages data.
     Mail,
+    /// Items in the Trash.
     Trash,
 }
 
+/// One folder or file measured for the storage breakdown.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StorageEntry {
+    /// Part of the breakdown this path counts toward.
     pub part: StoragePart,
+    /// Location of the measured folder or file.
     pub path: PathBuf,
+    /// Space the path takes on disk.
     pub size: Size,
 }
 
@@ -477,22 +494,33 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
     }
 }
 
+/// A snapshot of this Mac's version, processor, memory, startup disk, and load.
 #[derive(Clone, Debug)]
 pub struct SystemStatus {
+    /// macOS version as `macOS major.minor.patch`.
     pub os_version: String,
+    /// Processor brand string, else the model identifier, else `Unknown processor`.
     pub processor: String,
+    /// Number of threads that can run at once, or 0 when unknown.
     pub logical_cpus: usize,
+    /// Physical memory use. None when macOS does not report it.
     pub memory: Option<MemoryStatus>,
+    /// Startup volume capacity. None when `statfs` fails.
     pub disk: Option<DiskStatus>,
+    /// Seconds since the Mac started. None when the boot time cannot be read.
     pub uptime_seconds: Option<u64>,
+    /// Load averages over 1, 5, and 15 minutes. None when they cannot be read.
     pub load_average: Option<[f64; 3]>,
+    /// Swap use. None when `vm.swapusage` cannot be read.
     pub swap: Option<SwapStatus>,
 }
 
 /// Swap files on the VM volume, from `vm.swapusage`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SwapStatus {
+    /// Size of all swap files, in bytes.
     pub total: u64,
+    /// Swap space in use, in bytes.
     pub used: u64,
 }
 
@@ -504,18 +532,25 @@ fn swap_status() -> Option<SwapStatus> {
     })
 }
 
+/// Physical memory of this Mac.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryStatus {
+    /// Installed memory, in bytes.
     pub total: u64,
+    /// Active, wired, and compressed memory, in bytes, at most `total`.
     pub used: u64,
 }
 
+/// Capacity of the startup volume, from `statfs` on `/`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiskStatus {
+    /// Size of the volume, in bytes.
     pub total: u64,
+    /// Free space available to a normal user, in bytes.
     pub available: u64,
 }
 
+/// Reads the current system status. Values macOS does not report are None.
 pub fn collect() -> SystemStatus {
     let version = NSProcessInfo::processInfo().operatingSystemVersion();
     SystemStatus {

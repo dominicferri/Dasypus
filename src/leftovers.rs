@@ -16,7 +16,9 @@ use std::path::{Component, Path, PathBuf};
 /// fixture folders.
 #[derive(Clone, Debug)]
 pub struct LeftoverRoots {
+    /// Library folder in the home folder, searched for startup items and app data.
     pub user_library: PathBuf,
+    /// Library folder shared by all users, searched for startup items, helpers, and app data.
     pub system_library: PathBuf,
     /// Folders searched for installed apps and the helpers inside them.
     pub app_roots: Vec<PathBuf>,
@@ -26,6 +28,7 @@ pub struct LeftoverRoots {
 }
 
 impl LeftoverRoots {
+    /// Returns the production roots for `home`, with the running MacCleanUp bundle, when found, as an extra bundle.
     pub fn for_home(home: &Path) -> Self {
         Self {
             user_library: home.join("Library"),
@@ -333,6 +336,7 @@ fn on_disconnected_volume(target: &Path) -> bool {
 
 // Scan -------------------------------------------------------------------------
 
+/// Runs `scan_leftovers_in` with the production roots for `home`.
 pub fn scan_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     scan_leftovers_in(&LeftoverRoots::for_home(home), control)
 }
@@ -419,7 +423,7 @@ pub fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult
 
 // Guard ------------------------------------------------------------------------
 
-pub fn is_safe_leftover_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
+pub(crate) fn is_safe_leftover_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
     is_safe_leftover_path_in(path, category, &LeftoverRoots::for_home(home))
 }
 

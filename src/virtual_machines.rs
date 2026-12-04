@@ -96,6 +96,7 @@ fn device_name(device: &Path) -> Option<String> {
     })
 }
 
+/// Lists Docker Desktop and OrbStack data, virtual machine bundles, and Xcode simulator devices, largest first. Nothing is selected.
 pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();

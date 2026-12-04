@@ -1,11 +1,22 @@
+//! Scans a Mac for files that can be cleaned up, and moves the chosen ones to Trash or removes them with `brew`.
+//! Scans cover caches, logs, installers, large files, build folders, apps, leftovers,
+//! duplicates, terminal chats, virtual machines, and Homebrew items, with measured sizes.
+//! Each move checks the item again and refuses one that changed since the scan.
+
 pub mod ai_leftovers;
+/// Groups of identical files in Desktop, Documents, and Downloads, with the oldest copy kept.
 pub mod duplicates;
+/// Bulk directory listing with the facts a scan needs about each entry.
 pub mod entries;
 pub mod homebrew;
 pub mod leftovers;
+/// Data types shared by the scans, the Trash operations, and the window.
 pub mod model;
+/// Size measurement, the disk map, and the scans for caches, installers, apps, large files, and build folders.
 pub mod scanner;
+/// Read-only system figures: CPU use, memory, disk, volume usage, and the storage breakdown.
 pub mod system;
 pub mod terminal_chats;
+/// Moves scanned items, apps, and disk map items to Trash after checking each one again.
 pub mod trash;
 pub mod virtual_machines;

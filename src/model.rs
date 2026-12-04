@@ -1,51 +1,86 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+/// Device and inode numbers of an item and its parent folder, recorded at scan
+/// time so a move can refuse a path that changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ItemIdentity {
+    /// Device number of the item itself, not of a symlink target.
     pub device: u64,
+    /// Inode number of the item itself, not of a symlink target.
     pub inode: u64,
+    /// Device number of the item's canonical parent folder.
     pub parent_device: u64,
+    /// Inode number of the item's canonical parent folder.
     pub parent_inode: u64,
 }
 
+/// One entry in a cleanup list, with what the scan measured and recorded.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CleanItem {
+    /// Key for the entry: the path text, or the content hash shared by a duplicate group.
     pub id: String,
+    /// Kind of entry, which decides its label, explanation, and move guard.
     pub category: CleanCategory,
+    /// Text shown for the entry in the list.
     pub name: String,
+    /// Location of the file or folder on disk.
     pub path: PathBuf,
+    /// Space the item takes on disk, in bytes.
     pub bytes: u64,
+    /// True when the item is ticked to move to Trash.
     pub selected: bool,
+    /// False when part of the item could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
+    /// Identity recorded by the scan. A move is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
+    /// Last modification time, when the file system reported one.
     pub modified: Option<SystemTime>,
     /// Why this one item was listed, when the category alone does not say.
     pub note: Option<String>,
 }
 
+/// Kind of cleanup entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CleanCategory {
+    /// Copies an app keeps to open things faster.
     Cache,
+    /// Records an app or macOS keeps of what it did.
     Log,
+    /// Downloads that installed tools left behind.
     Temporary,
+    /// Files that programming tools make while building or from connected devices.
     Developer,
+    /// Disk image, package, macOS installer, or IPSW restore file.
     Installer,
+    /// File of at least 1 GB that has not changed in at least 6 months.
     LargeFile,
+    /// Cargo target folder or npm node_modules folder.
     BuildFolder,
+    /// Startup item whose program is no longer on this Mac.
     LaunchItem,
+    /// Settings, data, or helper named after an app that is not installed.
     Leftover,
+    /// Cache or temporary files of an AI tool.
     AiCache,
+    /// Settings and data of an AI app that is not installed.
     AiAppData,
+    /// Saved conversation of a command-line AI assistant.
     TerminalChat,
+    /// Docker Desktop or OrbStack data, shown but never moved.
     ContainerData,
+    /// UTM, Parallels Desktop, or VMware Fusion virtual machine bundle.
     VirtualMachine,
+    /// Xcode simulator device.
     Simulator,
+    /// Copy of a file with the same contents as the kept copy.
     Duplicate,
+    /// Oldest copy in a group of identical files, never moved.
     KeptCopy,
 }
 
 impl CleanCategory {
+    /// Returns the short name of the category shown in the list.
     pub fn label(self) -> &'static str {
         match self {
             Self::Cache => "App cache",
@@ -98,16 +133,26 @@ impl CleanCategory {
     }
 }
 
+/// An installed app found by the scan, with the caches and data that belong to it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AppItem {
+    /// App bundle file name without the `.app` extension.
     pub name: String,
+    /// `CFBundleIdentifier` from the app's Info.plist, when present.
     pub bundle_id: Option<String>,
+    /// `CFBundleShortVersionString` from the app's Info.plist, when present.
     pub version: Option<String>,
+    /// Location of the app bundle.
     pub path: PathBuf,
+    /// Space the app bundle takes on disk, in bytes.
     pub bytes: u64,
+    /// False when part of the bundle could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
+    /// True when the app is ticked to uninstall.
     pub selected: bool,
+    /// Identity recorded by the scan. Uninstall is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
+    /// Last modification time of the bundle, when the file system reported one.
     pub modified: Option<SystemTime>,
     /// The app's exact bundle-ID cache and log folders, measured during the
     /// scan. Uninstall moves these with the app.
@@ -115,6 +160,7 @@ pub struct AppItem {
     /// Settings and app data named after the exact bundle ID. Uninstall moves
     /// these only when `include_data` is ticked.
     pub data: Vec<RelatedPath>,
+    /// True when uninstall also moves the paths in `data`. Starts false.
     pub include_data: bool,
 }
 
@@ -122,20 +168,32 @@ pub struct AppItem {
 /// scan recorded. The operation moves it only if the identity still matches.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RelatedPath {
+    /// Location of the related file or folder.
     pub path: PathBuf,
+    /// Space it takes on disk, in bytes.
     pub bytes: u64,
+    /// Identity recorded by the scan, compared again before the move.
     pub identity: Option<ItemIdentity>,
 }
 
+/// One direct child of the folder shown on the disk map.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiskItem {
+    /// File or folder name of the item.
     pub name: String,
+    /// Location of the item on disk.
     pub path: PathBuf,
+    /// Space the item takes on disk, in bytes.
     pub bytes: u64,
+    /// True when the item is a folder.
     pub is_directory: bool,
+    /// False when part of the item could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
+    /// Identity recorded by the scan. A move is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
+    /// Last modification time, when the file system reported one.
     pub modified: Option<SystemTime>,
+    /// True when the item is ticked to move to Trash.
     pub selected: bool,
     /// MacCleanUp never moves this item to the Trash.
     pub protected: bool,
@@ -146,22 +204,34 @@ pub struct DiskItem {
 /// One item drawn inside a folder on the disk map.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiskNested {
+    /// File or folder name of the item.
     pub name: String,
+    /// Location of the item on disk.
     pub path: PathBuf,
+    /// Space the item takes on disk, in bytes.
     pub bytes: u64,
+    /// True when the item is a folder.
     pub is_directory: bool,
+    /// The largest items inside this folder, for the map to draw inside it.
     pub nested: Vec<DiskNested>,
 }
 
+/// Outcome of a move to Trash.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct OperationResult {
+    /// Number of paths moved to Trash.
     pub moved: usize,
+    /// Paths moved to Trash, in the order they moved.
     pub moved_paths: Vec<PathBuf>,
+    /// Total bytes the scan recorded for the moved paths.
     pub bytes: u64,
+    /// One message per path that was refused or failed to move.
     pub failures: Vec<String>,
+    /// Messages about paths kept on purpose, such as data another copy of an app uses.
     pub notes: Vec<String>,
 }
 
+/// Formats a byte count in decimal units (1 KB = 1000 B), with three significant digits from 1 KB up.
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes < 1000 {

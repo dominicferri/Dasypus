@@ -13,12 +13,19 @@ use std::time::{Duration, SystemTime};
 /// `modified` can be those of a system volume placeholder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EntryFacts {
+    /// True when the entry is a folder.
     pub is_dir: bool,
+    /// True when the entry is a regular file.
     pub is_file: bool,
+    /// Device number of the volume the entry is on.
     pub device: u64,
+    /// File ID of the entry on its volume.
     pub inode: u64,
+    /// Number of hard links to the entry.
     pub links: u64,
+    /// Space allocated to the entry, in bytes.
     pub allocated: u64,
+    /// Last modification time, when it could be read.
     pub modified: Option<SystemTime>,
 }
 
@@ -36,7 +43,7 @@ impl From<&fs::Metadata> for EntryFacts {
     }
 }
 
-pub const BUFFER_BYTES: usize = 64 * 1024;
+pub(crate) const BUFFER_BYTES: usize = 64 * 1024;
 
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const VREG: u32 = 1;

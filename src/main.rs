@@ -1,3 +1,5 @@
+//! MacCleanUp app: opens the cleanup window, or prints the version or usage for `--version` and `--help`.
+
 mod gui;
 
 use eframe::egui;

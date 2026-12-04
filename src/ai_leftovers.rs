@@ -15,12 +15,14 @@ use std::path::{Path, PathBuf};
 /// fixture folders.
 #[derive(Clone, Debug)]
 pub struct AiRoots {
+    /// Home folder that the known cache and app data paths are relative to.
     pub home: PathBuf,
     /// Where installed apps are looked for.
     pub apps: LeftoverRoots,
 }
 
 impl AiRoots {
+    /// Returns the production roots for `home`, with app folders from `LeftoverRoots::for_home`.
     pub fn for_home(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
@@ -244,6 +246,7 @@ fn shown_name(path: &Path, home: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
+/// Runs `scan_ai_leftovers_in` with the production roots for `home`.
 pub fn scan_ai_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     scan_ai_leftovers_in(&AiRoots::for_home(home), control)
 }
@@ -294,7 +297,7 @@ pub fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<Cl
     result
 }
 
-pub fn is_safe_ai_leftover_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
+pub(crate) fn is_safe_ai_leftover_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
     is_safe_ai_leftover_path_in(path, category, &AiRoots::for_home(home))
 }
 

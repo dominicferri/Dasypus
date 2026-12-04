@@ -56,6 +56,8 @@ pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
     result
 }
 
+/// Moves the selected apps to Trash, each with the paths `related_app_data` lists for it.
+/// An app that changed since the scan, or MacCleanUp itself, stays.
 pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
     let mut result = OperationResult::default();
     let current_executable = std::env::current_exe().ok();
@@ -131,6 +133,7 @@ fn related_step(entry: &RelatedPath, home: &Path, bundle_id: &str) -> RelatedSte
 /// What uninstalling an app would also move.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RelatedData {
+    /// Scanned caches and logs, then app data when `include_data` is ticked.
     pub paths: Vec<RelatedPath>,
     /// True when another installed copy that is not selected uses the same
     /// bundle ID, so its caches and data stay.
@@ -158,6 +161,7 @@ pub fn related_app_data(apps: &[AppItem], app: &AppItem) -> RelatedData {
     }
 }
 
+/// Moves each of `items` to Trash. An item must sit directly in `analyzed_root`, not be protected, and match its scanned identity.
 pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -> OperationResult {
     let mut result = OperationResult::default();
     for item in items {

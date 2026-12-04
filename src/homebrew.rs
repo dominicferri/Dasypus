@@ -78,13 +78,18 @@ const OUTPUT_LINE_CHARS: usize = 300;
 /// What a row removes, in the order removals run.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Kind {
+    /// An installed formula, removed with `brew uninstall --formula`.
     Formula,
+    /// An installed cask, removed with `brew uninstall --cask`.
     Cask,
+    /// A tap, removed with `brew untap`.
     Tap,
+    /// Old versions and downloads, removed with `brew cleanup`.
     Cleanup,
 }
 
 impl Kind {
+    /// Returns the kind's name as shown on the Homebrew page.
     pub fn label(self) -> &'static str {
         match self {
             Kind::Formula => "Formula",
@@ -98,14 +103,20 @@ impl Kind {
 /// The groups of the Homebrew page, in page order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Group {
+    /// What `brew cleanup` would remove.
     Cleanup,
+    /// Taps no installed formula or cask comes from, and that add no brew commands.
     UnusedTaps,
+    /// Casks whose recorded app is missing.
     CasksWithoutApp,
+    /// Formulae at least `HomebrewRoots::large_bytes` in size that nothing depends on.
     LargeFormulae,
+    /// Installed items on the protected list, shown but never ticked.
     Protected,
 }
 
 impl Group {
+    /// Every group, in page order.
     pub const ALL: [Group; 5] = [
         Group::Cleanup,
         Group::UnusedTaps,
@@ -114,6 +125,7 @@ impl Group {
         Group::Protected,
     ];
 
+    /// Returns the heading shown above the group on the Homebrew page.
     pub fn title(self) -> &'static str {
         match self {
             Group::Cleanup => "Cleanup",
@@ -130,14 +142,23 @@ impl Group {
 /// time; an uninstall is refused when it comes from another tap by then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrewItem {
+    /// What the row removes, which decides the `brew` command.
     pub kind: Kind,
+    /// Group of the Homebrew page the row is listed under.
     pub group: Group,
+    /// Formula, cask, or tap name passed to `brew`, or a description for cleanup.
     pub name: String,
+    /// Tap the formula or cask came from at scan time.
     pub tap: Option<String>,
+    /// Space the row frees, in bytes, as measured or as `brew cleanup` estimated.
     pub bytes: u64,
+    /// Paths the row covers, such as the keg, Caskroom entry, tap folder, or cleanup files.
     pub paths: Vec<PathBuf>,
+    /// Sentence that explains why the row is listed.
     pub detail: String,
+    /// Reason the row can never be ticked, or None when it can.
     pub protected: Option<String>,
+    /// True when the row is ticked for removal.
     pub selected: bool,
 }
 
@@ -159,9 +180,12 @@ pub fn command_line(args: &[String]) -> String {
     format!("brew {}", args.join(" "))
 }
 
+/// Result of a Homebrew scan.
 #[derive(Clone, Debug, Default)]
 pub struct HomebrewScan {
+    /// Rows of the Homebrew page, sorted by group, then by size.
     pub items: Vec<BrewItem>,
+    /// Messages about what the scan could not read or chose not to offer.
     pub errors: Vec<String>,
 }
 
@@ -169,14 +193,19 @@ pub struct HomebrewScan {
 /// was ended by a signal.
 #[derive(Clone, Debug, Default)]
 pub struct CommandOutput {
+    /// True when `brew` ran and exited with status 0.
     pub success: bool,
+    /// Exit status of `brew`.
     pub code: Option<i32>,
+    /// Standard output of `brew`, decoded lossily as UTF-8.
     pub stdout: String,
+    /// Standard error of `brew`, or the reason it was not run.
     pub stderr: String,
 }
 
 /// Runs `brew` with the given arguments. Tests pass a fake.
 pub trait BrewRunner: Send + Sync {
+    /// Runs `brew` with `args` and returns what it printed.
     fn run(&self, args: &[String]) -> CommandOutput;
 }
 
@@ -188,11 +217,13 @@ pub struct SystemBrew {
 }
 
 impl SystemBrew {
+    /// Returns the first `brew` in `BREW_PATHS` that is a file, or None.
     pub fn find() -> Option<Self> {
         let paths: Vec<PathBuf> = BREW_PATHS.iter().map(PathBuf::from).collect();
         find_brew_in(&paths).map(|path| Self { path })
     }
 
+    /// Returns the location of the `brew` executable.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -289,11 +320,14 @@ impl BrewRunner for SystemBrew {
 /// formula is listed.
 #[derive(Clone, Debug)]
 pub struct HomebrewRoots {
+    /// Folders searched for the app a cask installed.
     pub app_folders: Vec<PathBuf>,
+    /// Smallest keg size, in bytes, at which a leaf formula is listed.
     pub large_bytes: u64,
 }
 
 impl HomebrewRoots {
+    /// Returns the app folders `/Applications` and `Applications` in `home`, with `LARGE_FORMULA_BYTES`.
     pub fn for_home(home: &Path) -> Self {
         Self {
             app_folders: vec![PathBuf::from("/Applications"), home.join("Applications")],
@@ -1216,15 +1250,22 @@ pub fn uninstall_commands(
 /// One command that ran, for the activity log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandRecord {
+    /// Command as it reads in a terminal, such as `brew untap -- name`.
     pub command: String,
+    /// True when the command exited 0 and, except for cleanup, the removed item is gone.
     pub success: bool,
+    /// Exit status text, with a reason when the item is still there.
     pub status: String,
+    /// Last 12 non-empty output lines, each cut to 300 characters.
     pub output: Vec<String>,
 }
 
+/// Outcome of `run_uninstall`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UninstallReport {
+    /// One message per removal that was refused, skipped, or not run.
     pub refused: Vec<String>,
+    /// Commands that ran, in run order.
     pub ran: Vec<CommandRecord>,
     /// The scanned size of the items whose removal was confirmed: the keg,
     /// Caskroom entry or tap folder is gone, or `brew cleanup` exited 0.
