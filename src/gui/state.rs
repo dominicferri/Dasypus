@@ -463,6 +463,11 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub fn hold_status_refresh(&mut self) {
+        self.status_read_at = Some(Instant::now() + Duration::from_secs(3600));
+    }
+
     pub fn read_status(&mut self) {
         self.status = Some(system::collect());
         self.status_read_at = Some(Instant::now());

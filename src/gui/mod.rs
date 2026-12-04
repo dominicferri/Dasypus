@@ -4066,8 +4066,11 @@ mod tests {
     fn fill_storage_fixture(state: &mut State) {
         use maccleanup::scanner::Size;
         use maccleanup::system::{Breakdown, VolumeUsage};
-        let total = state.status.as_ref().unwrap().disk.unwrap().total;
+        state.hold_status_refresh();
+        let disk = state.status.as_mut().unwrap().disk.as_mut().unwrap();
+        let total = disk.total;
         let share = |percent: u64| total / 100 * percent;
+        disk.available = share(5);
         state.volumes = Some(VolumeUsage {
             macos: share(5),
             macos_volumes: vec![
@@ -4936,6 +4939,9 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Memory in use");
         harness.get_by_label("Load average");
+        harness.state_mut().state.hold_status_refresh();
+        harness.state_mut().state.cpu_samples.clear();
+        harness.run_steps(1);
         harness.get_by_label_contains("Watching CPU use");
         // Two samples 30 s apart: one process used 36 s of CPU (120%).
         let now = std::time::Instant::now();
