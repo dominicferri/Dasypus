@@ -183,7 +183,7 @@ pub fn scan_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
 
 /// Lists startup items whose program is gone first, then possible
 /// leftovers, each group largest first. Nothing is selected.
-pub fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<CleanItem> {
+fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
     let helpers = roots.helper_folder();
@@ -263,11 +263,7 @@ pub(crate) fn is_safe_leftover_path(path: &Path, category: CleanCategory, home: 
 /// True only for an entry directly inside one of the scanned folders. A
 /// startup item must still name a program that is gone; a possible leftover
 /// must still be named like a bundle ID that is not Apple's.
-pub fn is_safe_leftover_path_in(
-    path: &Path,
-    category: CleanCategory,
-    roots: &LeftoverRoots,
-) -> bool {
+fn is_safe_leftover_path_in(path: &Path, category: CleanCategory, roots: &LeftoverRoots) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };

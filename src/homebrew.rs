@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Where `brew` is looked for, in order.
-pub const BREW_PATHS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+const BREW_PATHS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 
 // ADR-0005: Homebrew uninstall
 const BREW_ENV: [(&str, &str); 4] = [
@@ -214,8 +214,8 @@ impl SystemBrew {
         find_brew_in(&paths).map(|path| Self { path })
     }
 
-    /// Returns the location of the `brew` executable.
-    pub fn path(&self) -> &Path {
+    #[cfg(test)]
+    fn path(&self) -> &Path {
         &self.path
     }
 }

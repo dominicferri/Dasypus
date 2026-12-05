@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// Where the scan looks. Production values come from `for_home`; tests pass
 /// fixture folders.
 #[derive(Clone, Debug)]
-pub struct AiRoots {
+struct AiRoots {
     /// Home folder that the known cache and app data paths are relative to.
     pub home: PathBuf,
     /// Where installed apps are looked for.
@@ -274,7 +274,7 @@ pub fn scan_ai_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem
 /// Lists the known AI caches and data of AI apps that are not installed,
 /// largest first. Nothing is selected. Saved conversations are listed in
 /// the Terminal chats section instead.
-pub fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanItem> {
+fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanItem> {
     let home = &roots.home;
     let result = ScanResult::default();
     let mut found = Vec::new();
@@ -325,7 +325,7 @@ pub(crate) fn is_safe_ai_leftover_path(path: &Path, category: CleanCategory, hom
 /// that is still not installed; it must not be, hold, or sit inside a
 /// protected path; and it must be a real entry inside the home folder, not
 /// a symlink.
-pub fn is_safe_ai_leftover_path_in(path: &Path, category: CleanCategory, roots: &AiRoots) -> bool {
+fn is_safe_ai_leftover_path_in(path: &Path, category: CleanCategory, roots: &AiRoots) -> bool {
     let Some(relative) = listable(path, &roots.home) else {
         return false;
     };
