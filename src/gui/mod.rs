@@ -2929,10 +2929,6 @@ impl Dasypus {
                                             _ => &[],
                                         };
                                         ui.horizontal(|ui| {
-                                            ui.add(
-                                                egui::Label::new(RichText::new(path).small())
-                                                    .truncate(),
-                                            );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
@@ -2940,6 +2936,17 @@ impl Dasypus {
                                                         RichText::new(format_bytes(*bytes))
                                                             .small()
                                                             .color(silt(ui)),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(path).small(),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
                                                     );
                                                 },
                                             );
