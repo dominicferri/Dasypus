@@ -60,30 +60,52 @@ fn parse_ps(listing: &str, own: i32) -> HashMap<i32, (String, Duration)> {
         .collect()
 }
 
-/// The command line of every running process except Dasypus itself, read
-/// with `ps -A -ww -o pid=,args=`. None when `ps` could not run or listed
-/// nothing, so a caller can treat an unreadable list as "everything in use".
-pub fn process_commands() -> Option<Vec<String>> {
+/// One running process, as `ps` lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessInfo {
+    pub pid: i32,
+    /// Process ID of the process that started it.
+    pub ppid: i32,
+    /// User ID that owns the process.
+    pub uid: u32,
+    /// The full command line, with its arguments.
+    pub command: String,
+}
+
+/// Every running process except Dasypus itself, read with
+/// `ps -A -ww -o pid=,ppid=,uid=,args=`. None when `ps` could not run or
+/// listed nothing, so a caller can treat an unreadable list as "everything
+/// in use".
+pub fn running_processes() -> Option<Vec<ProcessInfo>> {
     let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-ww", "-o", "pid=,args="])
+        .args(["-A", "-ww", "-o", "pid=,ppid=,uid=,args="])
         .output()
         .ok()
         .filter(|output| output.status.success())?;
-    let commands = parse_ps_commands(
+    let processes = parse_ps_processes(
         &String::from_utf8_lossy(&output.stdout),
         std::process::id() as i32,
     );
-    (!commands.is_empty()).then_some(commands)
+    (!processes.is_empty()).then_some(processes)
 }
 
-fn parse_ps_commands(listing: &str, own: i32) -> Vec<String> {
+fn parse_ps_processes(listing: &str, own: i32) -> Vec<ProcessInfo> {
     listing
         .lines()
         .filter_map(|line| {
-            let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (ppid, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let (uid, command) = rest.trim_start().split_once(char::is_whitespace)?;
             let pid: i32 = pid.parse().ok()?;
+            let ppid: i32 = ppid.parse().ok()?;
+            let uid: u32 = uid.parse().ok()?;
             let command = command.trim();
-            (pid != own && !command.is_empty()).then(|| command.to_string())
+            (pid != own && !command.is_empty()).then(|| ProcessInfo {
+                pid,
+                ppid,
+                uid,
+                command: command.to_string(),
+            })
         })
         .collect()
 }
@@ -766,29 +788,47 @@ mod tests {
     }
 
     #[test]
-    fn process_commands_keep_arguments_and_skip_this_process_and_junk() {
-        let listing = "  1 /sbin/launchd\n42 /Applications/Dasypus.app/Contents/MacOS/dasypus\n\
-            70842 /Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9\n\
-            x /bin/odd\n7\n\n 9    \n50892 claude\n";
+    fn running_processes_keep_ids_owner_and_arguments_and_skip_this_process_and_junk() {
+        let listing = "  1     0     0 /sbin/launchd\n42 1 501 /Applications/Dasypus.app/Contents/MacOS/dasypus\n\
+            70842 70800   501 /Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9\n\
+            x 1 0 /bin/odd\n8 x 0 /bin/odd\n9 1 x /bin/odd\n7\n7 1\n7 1 0\n\n 9    \n50892 1 501 claude\n";
+        let process = |pid, ppid, uid, command: &str| ProcessInfo {
+            pid,
+            ppid,
+            uid,
+            command: command.to_string(),
+        };
         assert_eq!(
-            parse_ps_commands(listing, 42),
+            parse_ps_processes(listing, 42),
             [
-                "/sbin/launchd",
-                "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9",
-                "claude",
+                process(1, 0, 0, "/sbin/launchd"),
+                process(
+                    70842,
+                    70800,
+                    501,
+                    "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9"
+                ),
+                process(50892, 1, 501, "claude"),
             ]
         );
-        assert!(parse_ps_commands("", 1).is_empty());
+        assert!(parse_ps_processes("", 1).is_empty());
     }
 
     #[test]
-    fn live_process_commands_list_launchd_but_not_this_process() {
-        let commands = process_commands().expect("ps runs");
-        assert!(commands.iter().any(|command| command == "/sbin/launchd"));
+    fn live_running_processes_list_launchd_and_the_parent_but_not_this_process() {
+        let processes = running_processes().expect("ps runs");
+        assert!(processes.iter().any(|process| process.pid == 1
+            && process.uid == 0
+            && process.command == "/sbin/launchd"));
         let own = std::env::current_exe().unwrap();
-        assert!(!commands
+        assert!(!processes
             .iter()
-            .any(|command| command.starts_with(&*own.to_string_lossy())));
+            .any(|process| process.command.starts_with(&*own.to_string_lossy())));
+        // SAFETY: getppid and getuid have no preconditions and cannot fail.
+        let (parent, uid) = unsafe { (libc::getppid(), libc::getuid()) };
+        assert!(processes
+            .iter()
+            .any(|process| process.pid == parent && process.uid == uid));
     }
 
     #[test]

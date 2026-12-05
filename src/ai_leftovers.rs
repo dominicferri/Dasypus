@@ -5,19 +5,19 @@ use crate::homebrew::{brew_trust_problem, CommandOutput, PASSED_ENV};
 use crate::installed_apps::{app_roots, installed_owners, running_bundle, Owners};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
-    Found, ScanResult,
+    finish_items, hides_or_reorders_text, home_relative_lowercase, is_plain_absolute_path,
+    sort_largest_first, Control, Found, ScanResult,
 };
-use crate::system::process_commands;
-use crate::terminal_chats::chat_store_roots;
+use crate::system::{running_processes, ProcessInfo};
+use crate::terminal_chats::{chat_store_roots, process_alive};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// Reads the command lines of the running processes; None when they could
-/// not be read.
-pub type ProcessList = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
+/// Reads the running processes; None when they could not be read.
+pub type ProcessList = Arc<dyn Fn() -> Option<Vec<ProcessInfo>> + Send + Sync>;
 
 /// Where the scan looks. Production values come from `for_home`; tests pass
 /// fixture folders.
@@ -29,8 +29,7 @@ struct AiRoots {
     pub app_roots: Vec<PathBuf>,
     /// Bundles that count as installed wherever they are.
     pub extra_bundles: Vec<PathBuf>,
-    /// Reads the command lines of the running processes; None when they
-    /// could not be read.
+    /// Reads the running processes; None when they could not be read.
     pub processes: ProcessList,
 }
 
@@ -41,7 +40,7 @@ impl AiRoots {
             home: home.to_path_buf(),
             app_roots: app_roots(home),
             extra_bundles: running_bundle().into_iter().collect(),
-            processes: Arc::new(process_commands),
+            processes: Arc::new(running_processes),
         }
     }
 }
@@ -170,15 +169,106 @@ fn names_path_inside(command: &str, folder: &str) -> bool {
     })
 }
 
-fn cache_in_use(cache: &AiCache, path: &Path, processes: Option<&[String]>) -> bool {
+fn uses_cache(cache: &AiCache, folder: &str, command: &str) -> bool {
+    program_names(command).any(|name| cache.owners.contains(&name))
+        || names_path_inside(command, folder)
+}
+
+fn cache_in_use(cache: &AiCache, path: &Path, processes: Option<&[ProcessInfo]>) -> bool {
     let Some(processes) = processes else {
         return true;
     };
     let folder = path.to_string_lossy().to_lowercase();
-    processes.iter().any(|command| {
-        program_names(command).any(|name| cache.owners.contains(&name))
-            || names_path_inside(command, &folder)
-    })
+    processes
+        .iter()
+        .any(|process| uses_cache(cache, &folder, &process.command))
+}
+
+/// A running process that uses one of the AI caches.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CacheHolder {
+    pub pid: i32,
+    /// User ID that owns the process.
+    pub uid: u32,
+    /// The program name and its first few arguments, with control and
+    /// invisible format characters removed and cut to 60 characters.
+    pub short: String,
+    /// The full command line, exactly as `ps` printed it.
+    pub command: String,
+}
+
+impl CacheHolder {
+    /// The full command line with control and invisible format characters
+    /// removed, for showing to people.
+    pub fn shown_command(&self) -> String {
+        visible_text(&self.command)
+    }
+}
+
+const SHORT_WORDS: usize = 4;
+const SHORT_CHARS: usize = 60;
+
+fn visible_text(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| !c.is_control() && !hides_or_reorders_text(*c))
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cut(text: String, chars: usize) -> String {
+    if text.chars().count() > chars {
+        format!("{}…", text.chars().take(chars - 1).collect::<String>())
+    } else {
+        text
+    }
+}
+
+fn short_command(command: &str) -> String {
+    let words: Vec<&str> = command
+        .split_whitespace()
+        .take(SHORT_WORDS)
+        .enumerate()
+        .map(|(at, word)| {
+            if at == 0 || word.starts_with('/') {
+                base_name(word)
+            } else {
+                word
+            }
+        })
+        .collect();
+    cut(visible_text(&words.join(" ")), SHORT_CHARS)
+}
+
+/// The processes that make each known cache under `home` count as in use,
+/// by the same rule the scan uses: an owner program name, or a command line
+/// that names a path inside the cache. Caches nothing uses are left out.
+pub fn ai_cache_holders(
+    home: &Path,
+    processes: &[ProcessInfo],
+) -> Vec<(PathBuf, Vec<CacheHolder>)> {
+    CACHES
+        .iter()
+        .filter_map(|cache| {
+            let path = home.join(cache.relative);
+            let folder = path.to_string_lossy().to_lowercase();
+            let holders: Vec<CacheHolder> = processes
+                .iter()
+                .filter(|process| uses_cache(cache, &folder, &process.command))
+                .map(|process| CacheHolder {
+                    pid: process.pid,
+                    uid: process.uid,
+                    short: short_command(&process.command),
+                    command: process.command.clone(),
+                })
+                .collect();
+            (!holders.is_empty()).then_some((path, holders))
+        })
+        .collect()
 }
 
 fn cache_for(relative: &Path) -> Option<&'static AiCache> {
@@ -641,10 +731,10 @@ const UV_LOCK_TIMEOUT_TEXT: &str = "when waiting for lock";
 /// The uv processes in `processes` that hold the uv cache lock while they
 /// run, in a few words, such as "uvx is running 2 tools". None when no uv
 /// process runs.
-pub fn uv_lock_holders(processes: &[String]) -> Option<String> {
+pub fn uv_lock_holders<C: AsRef<str>>(processes: &[C]) -> Option<String> {
     let (mut tools, mut programs, mut others) = (0, 0, 0);
     for command in processes {
-        let mut words = command.split_whitespace().map(base_name);
+        let mut words = command.as_ref().split_whitespace().map(base_name);
         match (words.next(), words.next(), words.next()) {
             (Some("uvx"), ..) | (Some("uv"), Some("tool"), Some("uvx" | "run")) => tools += 1,
             (Some("uv"), Some("run"), _) => programs += 1,
@@ -740,6 +830,251 @@ pub fn run_prune(reviewed: &PruneCommand, home: &Path, runner: &dyn PruneRunner)
             (true, Some(code)) => format!("exit {code}"),
             (true, None) => "did not finish".to_string(),
         },
+    }
+}
+
+/// The signal a quit sends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QuitSignal {
+    /// Asks the process to quit.
+    Term,
+    /// Ends the process at once.
+    Kill,
+}
+
+impl QuitSignal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Term => "SIGTERM",
+            Self::Kill => "SIGKILL",
+        }
+    }
+
+    fn number(self) -> i32 {
+        match self {
+            Self::Term => libc::SIGTERM,
+            Self::Kill => libc::SIGKILL,
+        }
+    }
+}
+
+/// The user, process and parent process of Dasypus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Identity {
+    pub uid: u32,
+    pub pid: i32,
+    pub ppid: i32,
+}
+
+impl Identity {
+    pub fn current() -> Self {
+        // SAFETY: getuid and getppid have no preconditions and cannot fail.
+        let (uid, ppid) = unsafe { (libc::getuid(), libc::getppid()) };
+        Self {
+            uid,
+            pid: std::process::id() as i32,
+            ppid,
+        }
+    }
+}
+
+/// Reads processes and sends them signals. Tests pass a fake.
+pub trait ProcessControl: Send + Sync {
+    /// The running processes, or None when they could not be read.
+    fn processes(&self) -> Option<Vec<ProcessInfo>>;
+    /// Who Dasypus is, so it never signals itself or what started it.
+    fn identity(&self) -> Identity;
+    /// Sends `signal` to `pid`.
+    fn signal(&self, pid: i32, signal: QuitSignal) -> std::io::Result<()>;
+    /// True while `pid` exists.
+    fn alive(&self, pid: i32) -> bool;
+}
+
+/// Reads processes with `ps` and signals them with `kill`.
+pub struct SystemProcesses;
+
+impl ProcessControl for SystemProcesses {
+    fn processes(&self) -> Option<Vec<ProcessInfo>> {
+        running_processes()
+    }
+
+    fn identity(&self) -> Identity {
+        Identity::current()
+    }
+
+    fn signal(&self, pid: i32, signal: QuitSignal) -> std::io::Result<()> {
+        if pid <= 1 {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: kill has no memory preconditions; pid > 1 names one process, never a group.
+        if unsafe { libc::kill(pid, signal.number()) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    fn alive(&self, pid: i32) -> bool {
+        process_alive(pid)
+    }
+}
+
+/// Why Dasypus sent no signal to a process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignalRefusal {
+    /// The latest scan did not list the process as using the cache.
+    NotListed,
+    /// The process list could not be read.
+    ListUnreadable,
+    /// The process ended, or its PID now belongs to another command.
+    GoneOrChanged,
+    /// Another user, or root, owns the process.
+    OtherUser,
+    /// The process is launchd, Dasypus itself, or a process that started Dasypus.
+    Protected,
+}
+
+impl SignalRefusal {
+    pub fn text(self, pid: i32) -> String {
+        match self {
+            Self::NotListed => format!(
+                "process {pid} was not listed as using this cache in the latest scan, nothing sent"
+            ),
+            Self::ListUnreadable => {
+                format!("the process list could not be read, so nothing was sent to process {pid}")
+            }
+            Self::GoneOrChanged => format!("process {pid} is gone or changed, nothing sent"),
+            Self::OtherUser => {
+                format!("process {pid} belongs to another user, nothing sent")
+            }
+            Self::Protected => format!(
+                "process {pid} is a system process, Dasypus itself, or a process that started Dasypus, nothing sent"
+            ),
+        }
+    }
+}
+
+// ADR-0010: AI cache in-use check and prune
+/// Decides, right before a signal, whether `target` may get it. `matched`
+/// is what the latest scan listed for the cache, `now` is the process list
+/// read just now, and `me` is Dasypus.
+pub fn check_signal(
+    target: &CacheHolder,
+    matched: &[CacheHolder],
+    now: Option<&[ProcessInfo]>,
+    me: Identity,
+) -> Result<(), SignalRefusal> {
+    if !matched
+        .iter()
+        .any(|listed| listed.pid == target.pid && listed.command == target.command)
+    {
+        return Err(SignalRefusal::NotListed);
+    }
+    let now = now.ok_or(SignalRefusal::ListUnreadable)?;
+    let current = now
+        .iter()
+        .find(|process| process.pid == target.pid && process.command == target.command)
+        .ok_or(SignalRefusal::GoneOrChanged)?;
+    if current.uid != me.uid {
+        return Err(SignalRefusal::OtherUser);
+    }
+    if target.pid <= 1 || target.pid == me.pid {
+        return Err(SignalRefusal::Protected);
+    }
+    let mut ancestor = me.ppid;
+    for _ in 0..=now.len() {
+        if ancestor == target.pid {
+            return Err(SignalRefusal::Protected);
+        }
+        match now.iter().find(|process| process.pid == ancestor) {
+            Some(process) if ancestor > 1 => ancestor = process.ppid,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+/// What quitting one process did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QuitResult {
+    /// The signal was sent and the process ended.
+    Quit,
+    /// The signal was sent, but the process still ran when the wait ended.
+    StillRunning,
+    /// Nothing was sent.
+    Refused(SignalRefusal),
+    /// `kill` failed with this error.
+    Failed(String),
+}
+
+/// One process of a quit, with what happened to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuitOutcome {
+    pub holder: CacheHolder,
+    pub signal: QuitSignal,
+    pub result: QuitResult,
+}
+
+/// Processes a person chose to quit, with what the latest scan listed for
+/// their cache.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuitRequest {
+    /// The cache the processes use.
+    pub cache: PathBuf,
+    /// The processes shown in the dialogs.
+    pub chosen: Vec<CacheHolder>,
+    /// Every process the latest scan listed for the cache.
+    pub matched: Vec<CacheHolder>,
+    pub signal: QuitSignal,
+}
+
+/// How long a quit waits for its processes to end.
+pub const QUIT_WAIT: Duration = Duration::from_secs(5);
+
+const QUIT_POLL: Duration = Duration::from_millis(50);
+
+/// Checks each chosen process with `check_signal` against a process list
+/// read right before its signal, sends the signal to those that pass, then
+/// waits up to `wait` for them to end.
+pub fn quit_processes(
+    request: &QuitRequest,
+    control: &dyn ProcessControl,
+    wait: Duration,
+) -> Vec<QuitOutcome> {
+    let me = control.identity();
+    let mut outcomes: Vec<QuitOutcome> = request
+        .chosen
+        .iter()
+        .map(|holder| {
+            let now = control.processes();
+            let result = match check_signal(holder, &request.matched, now.as_deref(), me) {
+                Err(refusal) => QuitResult::Refused(refusal),
+                Ok(()) => match control.signal(holder.pid, request.signal) {
+                    Ok(()) => QuitResult::StillRunning,
+                    Err(error) => QuitResult::Failed(error.to_string()),
+                },
+            };
+            QuitOutcome {
+                holder: holder.clone(),
+                signal: request.signal,
+                result,
+            }
+        })
+        .collect();
+    let deadline = Instant::now() + wait;
+    loop {
+        for outcome in &mut outcomes {
+            if outcome.result == QuitResult::StillRunning && !control.alive(outcome.holder.pid) {
+                outcome.result = QuitResult::Quit;
+            }
+        }
+        let waiting = outcomes
+            .iter()
+            .any(|outcome| outcome.result == QuitResult::StillRunning);
+        if !waiting || Instant::now() >= deadline {
+            return outcomes;
+        }
+        std::thread::sleep(QUIT_POLL);
     }
 }
 
@@ -1204,11 +1539,24 @@ mod tests {
         commands.iter().map(|command| command.to_string()).collect()
     }
 
+    fn processes(commands: &[&str]) -> Vec<ProcessInfo> {
+        commands
+            .iter()
+            .zip(100..)
+            .map(|(command, pid)| ProcessInfo {
+                pid,
+                ppid: 1,
+                uid: 501,
+                command: command.to_string(),
+            })
+            .collect()
+    }
+
     const HOME: &str = "/Users/me";
 
     fn in_use(relative: &str, commands: &[&str]) -> bool {
         let path = Path::new(HOME).join(relative);
-        cache_in_use(cache(relative), &path, Some(&running(commands)))
+        cache_in_use(cache(relative), &path, Some(&processes(commands)))
     }
 
     #[test]
@@ -1332,7 +1680,7 @@ mod tests {
         let (_fixture, mut roots) = build_home();
         let home = roots.home.to_string_lossy().into_owned();
         let npx = format!("node {home}/.npm/_npx/1234/node_modules/.bin/context7-mcp");
-        roots.processes = Arc::new(move || Some(vec![npx.clone(), "codex".to_string()]));
+        roots.processes = Arc::new(move || Some(processes(&[&npx, "codex"])));
         let result = scan_ai_leftovers_in(&roots, &Control::default());
         assert_eq!(
             listed(&result, CleanCategory::AiCacheInUse),
@@ -1355,7 +1703,7 @@ mod tests {
             &roots
         ));
         let mut started = roots.clone();
-        started.processes = Arc::new(|| Some(vec!["/opt/homebrew/bin/uv run x.py".to_string()]));
+        started.processes = Arc::new(|| Some(processes(&["/opt/homebrew/bin/uv run x.py"])));
         assert!(
             !is_safe_ai_leftover_path_in(&uv, CleanCategory::AiCache, &started),
             "uv started after the scan"
@@ -1690,5 +2038,364 @@ mod tests {
                 |item| !item.path.starts_with(&protected) && !protected.starts_with(&item.path)
             ));
         }
+    }
+
+    fn holder(pid: i32, uid: u32, command: &str) -> CacheHolder {
+        CacheHolder {
+            pid,
+            uid,
+            short: short_command(command),
+            command: command.to_string(),
+        }
+    }
+
+    fn process(pid: i32, ppid: i32, uid: u32, command: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            ppid,
+            uid,
+            command: command.to_string(),
+        }
+    }
+
+    const ME: Identity = Identity {
+        uid: 501,
+        pid: 900,
+        ppid: 800,
+    };
+
+    const MCP: &str = "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9";
+
+    fn now() -> Vec<ProcessInfo> {
+        vec![
+            process(1, 0, 501, "/sbin/launchd"),
+            process(
+                700,
+                1,
+                501,
+                "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+            ),
+            process(800, 700, 501, "-zsh"),
+            process(
+                900,
+                800,
+                501,
+                "/Applications/Dasypus.app/Contents/MacOS/Dasypus",
+            ),
+            process(4812, 1, 501, MCP),
+            process(4813, 1, 0, "uvx root-tool"),
+        ]
+    }
+
+    fn check(target: &CacheHolder, matched: &[CacheHolder]) -> Result<(), SignalRefusal> {
+        check_signal(target, matched, Some(&now()), ME)
+    }
+
+    #[test]
+    fn the_signal_guard_accepts_a_listed_unchanged_process_of_this_user() {
+        let target = holder(4812, 501, MCP);
+        assert_eq!(
+            check(&target, &[holder(77, 501, "uvx x"), target.clone()]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_a_process_the_latest_scan_did_not_list() {
+        let target = holder(4812, 501, MCP);
+        assert_eq!(check(&target, &[]), Err(SignalRefusal::NotListed));
+        assert_eq!(
+            check(&target, &[holder(4812, 501, "uvx other")]),
+            Err(SignalRefusal::NotListed)
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_a_pid_that_ended_or_now_runs_another_command() {
+        let reused = holder(4812, 501, "/Users/me/.local/bin/uv tool uvx serena");
+        assert_eq!(
+            check(&reused, std::slice::from_ref(&reused)),
+            Err(SignalRefusal::GoneOrChanged)
+        );
+        let gone = holder(5000, 501, MCP);
+        assert_eq!(
+            check(&gone, std::slice::from_ref(&gone)),
+            Err(SignalRefusal::GoneOrChanged)
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_another_users_process() {
+        let target = holder(4813, 0, "uvx root-tool");
+        assert_eq!(
+            check(&target, std::slice::from_ref(&target)),
+            Err(SignalRefusal::OtherUser)
+        );
+        let claims_mine = holder(4813, 501, "uvx root-tool");
+        assert_eq!(
+            check(&claims_mine, std::slice::from_ref(&claims_mine)),
+            Err(SignalRefusal::OtherUser),
+            "the uid read now decides"
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_launchd_and_lower_pids() {
+        for target in [
+            holder(1, 501, "/sbin/launchd"),
+            holder(0, 501, "kernel_task"),
+            holder(-4812, 501, MCP),
+        ] {
+            let mut listed = now();
+            listed.push(process(target.pid, 1, 501, &target.command));
+            assert_eq!(
+                check_signal(&target, std::slice::from_ref(&target), Some(&listed), ME),
+                Err(SignalRefusal::Protected),
+                "{}",
+                target.pid
+            );
+        }
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_dasypus_itself() {
+        let target = holder(900, 501, "/Applications/Dasypus.app/Contents/MacOS/Dasypus");
+        assert_eq!(
+            check(&target, std::slice::from_ref(&target)),
+            Err(SignalRefusal::Protected)
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_refuses_every_process_that_started_dasypus() {
+        let parent = holder(800, 501, "-zsh");
+        assert_eq!(
+            check(&parent, std::slice::from_ref(&parent)),
+            Err(SignalRefusal::Protected)
+        );
+        let grandparent = holder(
+            700,
+            501,
+            "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        );
+        assert_eq!(
+            check(&grandparent, std::slice::from_ref(&grandparent)),
+            Err(SignalRefusal::Protected)
+        );
+        let looped = vec![
+            process(800, 4812, 501, "-zsh"),
+            process(4812, 800, 501, MCP),
+        ];
+        let target = holder(4812, 501, MCP);
+        assert_eq!(
+            check_signal(&target, std::slice::from_ref(&target), Some(&looped), ME),
+            Err(SignalRefusal::Protected)
+        );
+    }
+
+    #[test]
+    fn the_signal_guard_sends_nothing_when_the_process_list_cannot_be_read() {
+        let target = holder(4812, 501, MCP);
+        assert_eq!(
+            check_signal(&target, std::slice::from_ref(&target), None, ME),
+            Err(SignalRefusal::ListUnreadable)
+        );
+    }
+
+    #[test]
+    fn cache_holders_name_each_process_with_a_short_clean_command() {
+        let home = Path::new(HOME);
+        let list = vec![
+            process(4812, 1, 501, MCP),
+            process(4900, 1, 501, "/bin/zsh"),
+            process(
+                4901,
+                1,
+                501,
+                "/usr/bin/python3 /Users/me/.cache/torch/hub/run.py --model \u{202E}large\u{7} extra args",
+            ),
+            process(4902, 1, 501, &format!("uvx {}", "x".repeat(200))),
+        ];
+        let holders = ai_cache_holders(home, &list);
+        let paths: Vec<&Path> = holders.iter().map(|(path, _)| path.as_path()).collect();
+        assert_eq!(paths, [home.join(".cache/uv"), home.join(".cache/torch")]);
+        let uv = &holders[0].1;
+        assert_eq!(uv.len(), 2);
+        assert_eq!(uv[0].pid, 4812);
+        assert_eq!(uv[0].short, "uv tool uvx mcp-for-blender==2.1.9");
+        assert_eq!(uv[0].command, MCP);
+        assert_eq!(uv[1].short.chars().count(), SHORT_CHARS);
+        assert!(uv[1].short.ends_with('…'));
+        let torch = &holders[1].1[0];
+        assert_eq!(torch.short, "python3 run.py --model large");
+        assert_eq!(
+            torch.shown_command(),
+            "/usr/bin/python3 /Users/me/.cache/torch/hub/run.py --model large extra args"
+        );
+        assert!(torch.command.contains('\u{202E}'), "kept as ps printed it");
+    }
+
+    struct TestChild {
+        pid: i32,
+        child: Arc<Mutex<std::process::Child>>,
+        status: Arc<Mutex<Option<std::process::ExitStatus>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl TestChild {
+        fn spawn(mut command: Command) -> Self {
+            let child = command.spawn().expect("spawn test child");
+            let pid = child.id() as i32;
+            let child = Arc::new(Mutex::new(child));
+            let status = Arc::new(Mutex::new(None));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (reaped, record, halt) =
+                (Arc::clone(&child), Arc::clone(&status), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !halt.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Ok(Some(exit)) = reaped.lock().unwrap().try_wait() {
+                        *record.lock().unwrap() = Some(exit);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            Self {
+                pid,
+                child,
+                status,
+                stop,
+            }
+        }
+
+        fn exit_signal(&self) -> Option<i32> {
+            use std::os::unix::process::ExitStatusExt;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Some(exit) = *self.status.lock().unwrap() {
+                    return exit.signal();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        }
+    }
+
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut child = self
+                .child
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn holders_of(home: &Path, children: &[&TestChild]) -> Vec<CacheHolder> {
+        let pids: Vec<i32> = children.iter().map(|child| child.pid).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let list = running_processes().expect("ps runs");
+            let holders: Vec<CacheHolder> = ai_cache_holders(home, &list)
+                .into_iter()
+                .filter(|(path, _)| *path == home.join(".cache/torch"))
+                .flat_map(|(_, holders)| holders)
+                .filter(|holder| pids.contains(&holder.pid))
+                .collect();
+            if holders.len() == pids.len() || Instant::now() >= deadline {
+                assert_eq!(holders.len(), pids.len(), "{holders:?}");
+                return holders;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn torch_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!(
+            "dasypus-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(home.join(".cache/torch")).unwrap();
+        home
+    }
+
+    fn quit(home: &Path, holders: Vec<CacheHolder>, signal: QuitSignal) -> Vec<QuitOutcome> {
+        let request = QuitRequest {
+            cache: home.join(".cache/torch"),
+            chosen: holders.clone(),
+            matched: holders,
+            signal,
+        };
+        quit_processes(&request, &SystemProcesses, QUIT_WAIT)
+    }
+
+    #[test]
+    fn quitting_real_child_processes_sends_sigterm_and_waits_for_them_to_end() {
+        use std::os::unix::process::CommandExt;
+        let home = torch_home("quit-real-term");
+        let marker = home.join(".cache/torch/holder");
+        let children: Vec<TestChild> = (0..2)
+            .map(|_| {
+                let mut command = Command::new("/bin/sleep");
+                command.arg0(&marker).arg("600");
+                TestChild::spawn(command)
+            })
+            .collect();
+        let holders = holders_of(&home, &children.iter().collect::<Vec<_>>());
+        assert!(
+            holders.iter().all(|holder| holder.short == "holder 600"),
+            "{holders:?}"
+        );
+        let outcomes = quit(&home, holders, QuitSignal::Term);
+        assert_eq!(outcomes.len(), 2);
+        for outcome in &outcomes {
+            assert_eq!(outcome.result, QuitResult::Quit, "{outcome:?}");
+            assert_eq!(outcome.signal, QuitSignal::Term);
+        }
+        for child in &children {
+            assert_eq!(
+                child.exit_signal(),
+                Some(libc::SIGTERM),
+                "pid {}",
+                child.pid
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_child_that_ignores_sigterm_is_reported_running_and_force_quit_ends_it() {
+        use std::io::{BufRead, BufReader};
+        let home = torch_home("quit-real-kill");
+        let marker = home.join(".cache/torch/holder");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "trap '' TERM; echo ready; read line"])
+            .arg(&marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let child = TestChild::spawn(command);
+        let stdout = child.child.lock().unwrap().stdout.take().unwrap();
+        let mut ready = String::new();
+        BufReader::new(stdout).read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim(), "ready");
+
+        let holders = holders_of(&home, &[&child]);
+        let started = Instant::now();
+        let outcomes = quit(&home, holders, QuitSignal::Term);
+        assert_eq!(outcomes[0].result, QuitResult::StillRunning);
+        assert!(started.elapsed() >= QUIT_WAIT, "it waited the full time");
+        assert!(child.status.lock().unwrap().is_none(), "still running");
+
+        let holders = holders_of(&home, &[&child]);
+        let outcomes = quit(&home, holders, QuitSignal::Kill);
+        assert_eq!(outcomes[0].result, QuitResult::Quit, "{outcomes:?}");
+        assert_eq!(outcomes[0].signal, QuitSignal::Kill);
+        assert_eq!(child.exit_signal(), Some(libc::SIGKILL));
     }
 }

@@ -1,8 +1,10 @@
 //! Application state and background jobs, independent of drawing.
 
 use dasypus::ai_leftovers::{
-    prune_command, run_prune, scan_ai_leftovers, scan_ai_leftovers_with, uv_lock_holders,
-    ProcessList, PruneCommand, PruneReport, PruneRunner, SystemPrune, UV_LOCK_WAIT_SECONDS,
+    ai_cache_holders, prune_command, quit_processes, run_prune, scan_ai_leftovers,
+    scan_ai_leftovers_with, uv_lock_holders, CacheHolder, ProcessControl, ProcessList,
+    PruneCommand, PruneReport, PruneRunner, QuitOutcome, QuitRequest, QuitResult, QuitSignal,
+    SystemProcesses, SystemPrune, QUIT_WAIT, UV_LOCK_WAIT_SECONDS,
 };
 use dasypus::duplicates::scan_duplicates;
 use dasypus::homebrew::{
@@ -45,6 +47,13 @@ pub const CHAT_NOTES: [&str; 3] = [
     "Prompt history files and each tool's own index are not changed, so a tool may still list a moved conversation or recall its prompts.",
     "Put Back in the Trash restores a conversation.",
 ];
+
+pub const QUIT_WARNING: &str = "This stops the tool now. Unsaved work in it is lost, and an agent or server that uses it will lose its connection.";
+
+pub const FORCE_QUIT_WARNING: &str = "Force quit ends the process at once with SIGKILL. It cannot save its work or close its connections first.";
+
+/// How many processes a list of cache holders shows before "and N more".
+pub const HOLDER_LINES: usize = 8;
 
 pub const HOMEBREW_WARNING: &str = "This runs brew uninstall. It is not a move to the Trash, and Put Back will not work. To get an item back, install it again with brew install.";
 
@@ -369,6 +378,18 @@ pub enum PendingAction {
     Homebrew(Vec<BrewItem>),
     Chats(Vec<Conversation>),
     Prune(PruneCommand),
+    Quit(QuitStep, QuitRequest),
+}
+
+/// Which dialog of a quit is open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QuitStep {
+    /// The first dialog, with the warning.
+    Warning,
+    /// The second dialog, which sends SIGTERM.
+    Confirm,
+    /// The single dialog of Force quit, which sends SIGKILL.
+    Force,
 }
 
 #[derive(Clone, Debug)]
@@ -411,7 +432,9 @@ enum WorkerMessage {
     Operation(Section, Vec<(String, u64)>, OperationResult),
     Homebrew(HomebrewScan),
     BrewRun(UninstallReport),
-    Pruned(PruneReport),
+    Pruned(PruneReport, Vec<CacheHolder>),
+    AiItems(ScanResult<CleanItem>, Vec<(PathBuf, Vec<CacheHolder>)>),
+    Quit(Vec<QuitOutcome>),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -494,6 +517,13 @@ pub struct State {
     pub prune: Arc<dyn PruneRunner>,
     /// Reads the running processes for the AI leftovers in-use check.
     pub ai_processes: ProcessList,
+    /// Reads and signals processes for Quit in AI leftovers.
+    pub process_control: Arc<dyn ProcessControl>,
+    /// The processes that used each AI cache in the latest scan.
+    pub ai_holders: HashMap<PathBuf, Vec<CacheHolder>>,
+    /// Processes that still ran after Quit, by PID and command line; they
+    /// offer Force quit.
+    pub still_running: Vec<(i32, String)>,
     /// Installed app names by lowercased bundle ID, for cache folder names.
     pub app_names: HashMap<String, String>,
     pub disk_items: Vec<DiskItem>,
@@ -564,7 +594,10 @@ impl State {
             homebrew: Vec::new(),
             brew,
             prune: Arc::new(SystemPrune::default()),
-            ai_processes: Arc::new(system::process_commands),
+            ai_processes: Arc::new(system::running_processes),
+            process_control: Arc::new(SystemProcesses),
+            ai_holders: HashMap::new(),
+            still_running: Vec::new(),
             app_names: HashMap::new(),
             disk_items: Vec::new(),
             focus: [None; Section::COUNT],
@@ -782,7 +815,13 @@ impl State {
             if section == Section::AiLeftovers {
                 let processes = Arc::clone(&self.ai_processes);
                 self.spawn(label, vec![section], move |cancel| {
-                    WorkerMessage::Items(section, scan_ai_leftovers_with(&home, processes, cancel))
+                    let list = processes();
+                    let holders = list
+                        .as_deref()
+                        .map(|list| ai_cache_holders(&home, list))
+                        .unwrap_or_default();
+                    let snapshot: ProcessList = Arc::new(move || list.clone());
+                    WorkerMessage::AiItems(scan_ai_leftovers_with(&home, snapshot, cancel), holders)
                 });
                 return;
             }
@@ -1107,8 +1146,24 @@ impl State {
                     self.finish_brew_run(report);
                     continue;
                 }
-                WorkerMessage::Pruned(report) => {
-                    self.finish_prune(report);
+                WorkerMessage::Pruned(report, holders) => {
+                    self.finish_prune(report, holders);
+                    continue;
+                }
+                WorkerMessage::AiItems(result, holders) => {
+                    let count = result.items.len();
+                    self.ai_items = result.items;
+                    self.ai_holders = holders.into_iter().collect();
+                    let listed: Vec<&CacheHolder> = self.ai_holders.values().flatten().collect();
+                    self.still_running.retain(|(pid, command)| {
+                        listed
+                            .iter()
+                            .any(|holder| holder.pid == *pid && holder.command == *command)
+                    });
+                    self.finish_scan(Section::AiLeftovers, count, result.errors)
+                }
+                WorkerMessage::Quit(outcomes) => {
+                    self.finish_quit(outcomes);
                     continue;
                 }
             };
@@ -1342,7 +1397,72 @@ impl State {
         self.scan(Section::Homebrew);
     }
 
-    fn finish_prune(&mut self, report: PruneReport) {
+    fn finish_quit(&mut self, outcomes: Vec<QuitOutcome>) {
+        let quit = outcomes
+            .iter()
+            .filter(|outcome| outcome.result == QuitResult::Quit)
+            .count();
+        let not = outcomes.len() - quit;
+        for outcome in outcomes.iter().rev() {
+            let holder = &outcome.holder;
+            let signal = outcome.signal.name();
+            let result = match &outcome.result {
+                QuitResult::Quit => format!("{signal} sent, it quit."),
+                QuitResult::StillRunning => format!(
+                    "{signal} sent, still running after {} seconds.",
+                    QUIT_WAIT.as_secs()
+                ),
+                QuitResult::Refused(refusal) => format!("{}.", refusal.text(holder.pid)),
+                QuitResult::Failed(error) => format!("{signal} failed: {error}."),
+            };
+            self.activity.insert(
+                0,
+                ActivityEntry {
+                    when: SystemTime::now(),
+                    summary: format!("PID {} {}: {result}", holder.pid, holder.short),
+                    details: vec![holder.shown_command()],
+                    failed: outcome.result != QuitResult::Quit,
+                },
+            );
+        }
+        self.still_running.retain(|(pid, command)| {
+            !outcomes.iter().any(|outcome| {
+                outcome.holder.pid == *pid
+                    && outcome.holder.command == *command
+                    && outcome.result == QuitResult::Quit
+            })
+        });
+        let running: Vec<&CacheHolder> = outcomes
+            .iter()
+            .filter(|outcome| outcome.result == QuitResult::StillRunning)
+            .map(|outcome| &outcome.holder)
+            .collect();
+        for holder in &running {
+            let key = (holder.pid, holder.command.clone());
+            if !self.still_running.contains(&key) {
+                self.still_running.push(key);
+            }
+        }
+        let mut text = if not == 0 {
+            format!("{} quit.", plural(quit, "process", "processes"))
+        } else {
+            format!(
+                "{quit} of {} quit; {not} did not. See Activity.",
+                plural(outcomes.len(), "process", "processes")
+            )
+        };
+        if !running.is_empty() {
+            text.push_str(&format!(
+                " Still running: {}. Force quit… is in the details panel.",
+                pid_list(&running)
+            ));
+        }
+        self.set_message(MessageKind::Result { failed: not > 0 }, text);
+        self.operation_summary = Some(self.message.clone());
+        self.scan(Section::AiLeftovers);
+    }
+
+    fn finish_prune(&mut self, report: PruneReport, holders: Vec<CacheHolder>) {
         let summary = if report.success {
             format!("Pruned the cache: {}", report.text)
         } else if report.lock_timeout {
@@ -1350,12 +1470,20 @@ impl State {
         } else {
             format!("Prune failed: {}", report.text)
         };
+        let mut details = vec![report.command, report.text];
+        details.extend(holders.iter().map(|holder| {
+            format!(
+                "Still using the cache: PID {}: {}",
+                holder.pid,
+                holder.shown_command()
+            )
+        }));
         self.activity.insert(
             0,
             ActivityEntry {
                 when: SystemTime::now(),
                 summary: summary.clone(),
-                details: vec![report.command, report.text],
+                details,
                 failed: !report.success,
             },
         );
@@ -1367,7 +1495,13 @@ impl State {
         } else {
             MessageKind::Error
         };
-        self.set_message(kind, summary);
+        let message = if holders.is_empty() {
+            summary
+        } else {
+            let holders: Vec<&CacheHolder> = holders.iter().collect();
+            format!("{summary} Still using it: {}.", pid_list(&holders))
+        };
+        self.set_message(kind, message);
         self.operation_summary = Some(self.message.clone());
         self.scan(Section::AiLeftovers);
     }
@@ -1700,8 +1834,18 @@ impl State {
             "Cache folder: {}",
             tilde_path(&command.cache, &self.home)
         )];
-        if let Some(holders) = self.uv_lock_holders() {
-            notes.push(format!("uv is busy: {holders}. Prune waits up to {UV_LOCK_WAIT_SECONDS} seconds for them to let go of the cache, and may stop without removing anything."));
+        let processes = (self.ai_processes)();
+        if let Some(busy) = processes.as_deref().and_then(uv_busy) {
+            notes.push(format!("uv is busy: {busy}. Prune waits up to {UV_LOCK_WAIT_SECONDS} seconds for them to let go of the cache, and may stop without removing anything."));
+            let holders: Vec<CacheHolder> = processes
+                .as_deref()
+                .map(|list| ai_cache_holders(&self.home, list))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(path, _)| *path == command.cache)
+                .flat_map(|(_, holders)| holders)
+                .collect();
+            notes.extend(holder_lines(&holders));
         }
         self.confirmation = Some(Confirmation {
             title: format!("Prune the {} cache?", command.tool),
@@ -1713,7 +1857,83 @@ impl State {
     }
 
     fn uv_lock_holders(&self) -> Option<String> {
-        uv_lock_holders(&(self.ai_processes)()?)
+        uv_busy(&(self.ai_processes)()?)
+    }
+
+    /// The processes that used the AI cache at `index` in the latest scan.
+    pub fn holders_for(&self, index: usize) -> &[CacheHolder] {
+        self.ai_items
+            .get(index)
+            .and_then(|item| self.ai_holders.get(&item.path))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// True when `holder` still ran after Quit, so it offers Force quit.
+    pub fn is_still_running(&self, holder: &CacheHolder) -> bool {
+        self.still_running
+            .iter()
+            .any(|(pid, command)| *pid == holder.pid && *command == holder.command)
+    }
+
+    /// Opens the first Quit dialog for `pids` of the AI cache in the
+    /// inspector, or Force quit for one process with `signal` Kill.
+    pub fn review_quit(&mut self, pids: &[i32], signal: QuitSignal) {
+        if !self.can_start() || self.section != Section::AiLeftovers {
+            return;
+        }
+        let Some(index) = self.focus_index() else {
+            return;
+        };
+        let Some(item) = self.ai_items.get(index) else {
+            return;
+        };
+        let matched = self.holders_for(index).to_vec();
+        let chosen: Vec<CacheHolder> = matched
+            .iter()
+            .filter(|holder| pids.contains(&holder.pid))
+            .cloned()
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let step = match signal {
+            QuitSignal::Term => QuitStep::Warning,
+            QuitSignal::Kill => QuitStep::Force,
+        };
+        let request = QuitRequest {
+            cache: item.path.clone(),
+            chosen,
+            matched,
+            signal,
+        };
+        self.confirmation = Some(self.quit_confirmation(step, request));
+    }
+
+    fn quit_confirmation(&self, step: QuitStep, request: QuitRequest) -> Confirmation {
+        let count = plural(request.chosen.len(), "process", "processes");
+        let (title, button) = match step {
+            QuitStep::Warning => ("Quit what uses this cache?".to_string(), "Continue"),
+            QuitStep::Confirm => (format!("Quit {count}?"), "Quit"),
+            QuitStep::Force => (format!("Force quit {count}?"), "Force Quit"),
+        };
+        let moves = request
+            .chosen
+            .iter()
+            .map(|holder| match step {
+                QuitStep::Confirm => (format!("PID {}  {}", holder.pid, holder.short), 0),
+                _ => (format!("PID {}  {}", holder.pid, holder.shown_command()), 0),
+            })
+            .collect();
+        Confirmation {
+            title,
+            button: button.to_string(),
+            notes: vec![format!(
+                "Cache folder: {}",
+                tilde_path(&request.cache, &self.home)
+            )],
+            moves,
+            action: PendingAction::Quit(step, request),
+        }
     }
 
     fn disk_confirmation(&mut self, items: Vec<DiskItem>) -> Option<Confirmation> {
@@ -1767,6 +1987,10 @@ impl State {
         let Some(confirmation) = self.confirmation.take() else {
             return;
         };
+        if let PendingAction::Quit(QuitStep::Warning, request) = confirmation.action {
+            self.confirmation = Some(self.quit_confirmation(QuitStep::Confirm, request));
+            return;
+        }
         let home = self.home.clone();
         let moves = confirmation.moves;
         let (label, section): (&str, Section) = match &confirmation.action {
@@ -1779,22 +2003,29 @@ impl State {
             PendingAction::Homebrew(_) => ("Uninstalling with Homebrew", Section::Homebrew),
             PendingAction::Chats(_) => ("Moving conversations to Trash", Section::TerminalChats),
             PendingAction::Prune(_) => ("Pruning the cache", Section::AiLeftovers),
+            PendingAction::Quit(..) => ("Quitting processes", Section::AiLeftovers),
         };
         let holders = match &confirmation.action {
             PendingAction::Prune(_) => self.uv_lock_holders(),
             _ => None,
         };
-        let label = match holders {
-            Some(holders) => {
+        let label = match (holders, &confirmation.action) {
+            (Some(holders), _) => {
                 format!("Pruning: waiting up to {UV_LOCK_WAIT_SECONDS} seconds while {holders}")
             }
-            None => label.to_string(),
+            (None, PendingAction::Quit(_, request)) => format!(
+                "Quitting {}",
+                plural(request.chosen.len(), "process", "processes")
+            ),
+            (None, _) => label.to_string(),
         };
         let items = self.items(section).cloned().unwrap_or_default();
         let apps = self.app_items.clone();
         let brew = self.brew.clone();
         let scan = self.homebrew.clone();
         let prune = Arc::clone(&self.prune);
+        let processes = Arc::clone(&self.ai_processes);
+        let control = Arc::clone(&self.process_control);
         let action = confirmation.action;
         self.start_job(label, true, vec![section], move |_| {
             let result = match action {
@@ -1803,7 +2034,23 @@ impl State {
                 PendingAction::Disk(items, root) => trash_disk_items(&items, &root, &home),
                 PendingAction::Chats(chosen) => trash_conversations(&chosen, &home),
                 PendingAction::Prune(command) => {
-                    return WorkerMessage::Pruned(run_prune(&command, &home, prune.as_ref()));
+                    let report = run_prune(&command, &home, prune.as_ref());
+                    let holders = match processes().filter(|_| report.lock_timeout) {
+                        Some(list) => ai_cache_holders(&home, &list)
+                            .into_iter()
+                            .filter(|(path, _)| *path == command.cache)
+                            .flat_map(|(_, holders)| holders)
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    return WorkerMessage::Pruned(report, holders);
+                }
+                PendingAction::Quit(_, request) => {
+                    return WorkerMessage::Quit(quit_processes(
+                        &request,
+                        control.as_ref(),
+                        QUIT_WAIT,
+                    ));
                 }
                 PendingAction::Homebrew(chosen) => {
                     let report = match brew {
@@ -1928,6 +2175,79 @@ pub mod fake_prune {
                 panic!("{}", super::test_panic::MARKER);
             }
             self.output.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod fake_processes {
+    use dasypus::ai_leftovers::{Identity, ProcessControl, QuitSignal};
+    use dasypus::system::ProcessInfo;
+    use std::sync::Mutex;
+
+    pub const UID: u32 = 501;
+
+    /// A process list that only changes when a fake signal ends a process.
+    pub struct FakeProcesses {
+        list: Mutex<Vec<ProcessInfo>>,
+        signals: Mutex<Vec<(i32, QuitSignal)>>,
+        ignores_term: Vec<i32>,
+    }
+
+    impl FakeProcesses {
+        pub fn new(commands: &[(i32, &str)], ignores_term: &[i32]) -> Self {
+            Self {
+                list: Mutex::new(
+                    commands
+                        .iter()
+                        .map(|(pid, command)| ProcessInfo {
+                            pid: *pid,
+                            ppid: 1,
+                            uid: UID,
+                            command: command.to_string(),
+                        })
+                        .collect(),
+                ),
+                signals: Mutex::new(Vec::new()),
+                ignores_term: ignores_term.to_vec(),
+            }
+        }
+
+        pub fn list(&self) -> Vec<ProcessInfo> {
+            self.list.lock().unwrap().clone()
+        }
+
+        pub fn signals(&self) -> Vec<(i32, QuitSignal)> {
+            self.signals.lock().unwrap().clone()
+        }
+    }
+
+    impl ProcessControl for FakeProcesses {
+        fn processes(&self) -> Option<Vec<ProcessInfo>> {
+            Some(self.list())
+        }
+
+        fn identity(&self) -> Identity {
+            Identity {
+                uid: UID,
+                pid: 99_999,
+                ppid: 99_998,
+            }
+        }
+
+        fn signal(&self, pid: i32, signal: QuitSignal) -> std::io::Result<()> {
+            self.signals.lock().unwrap().push((pid, signal));
+            if signal == QuitSignal::Kill || !self.ignores_term.contains(&pid) {
+                self.list
+                    .lock()
+                    .unwrap()
+                    .retain(|process| process.pid != pid);
+            }
+            Ok(())
+        }
+
+        fn alive(&self, pid: i32) -> bool {
+            self.list().iter().any(|process| process.pid == pid)
         }
     }
 }
@@ -2150,6 +2470,41 @@ pub fn app_names(apps: &[AppItem]) -> HashMap<String, String> {
     apps.iter()
         .filter_map(|app| Some((app.bundle_id.as_ref()?.to_lowercase(), app.name.clone())))
         .collect()
+}
+
+fn uv_busy(processes: &[system::ProcessInfo]) -> Option<String> {
+    let commands: Vec<&str> = processes
+        .iter()
+        .map(|process| process.command.as_str())
+        .collect();
+    uv_lock_holders(&commands)
+}
+
+/// One line per holder, PID then short command, at most `HOLDER_LINES`,
+/// then "and N more".
+pub fn holder_lines(holders: &[CacheHolder]) -> Vec<String> {
+    let mut lines: Vec<String> = holders
+        .iter()
+        .take(HOLDER_LINES)
+        .map(|holder| format!("{}  {}", holder.pid, holder.short))
+        .collect();
+    if holders.len() > HOLDER_LINES {
+        lines.push(format!("and {} more", holders.len() - HOLDER_LINES));
+    }
+    lines
+}
+
+fn pid_list(holders: &[&CacheHolder]) -> String {
+    const SHOWN: usize = 3;
+    let mut pids: Vec<String> = holders
+        .iter()
+        .take(SHOWN)
+        .map(|holder| holder.pid.to_string())
+        .collect();
+    if holders.len() > SHOWN {
+        pids.push(format!("and {} more", holders.len() - SHOWN));
+    }
+    format!("PID {}", pids.join(", "))
 }
 
 pub fn plural(count: usize, one: &str, many: &str) -> String {

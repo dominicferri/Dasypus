@@ -3,6 +3,7 @@ pub mod theme;
 mod treemap;
 pub mod vibrancy;
 
+use dasypus::ai_leftovers::{QuitSignal, QUIT_WAIT};
 use dasypus::homebrew::{BrewRunner, Group};
 use dasypus::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
 use dasypus::system::StoragePart;
@@ -2517,6 +2518,7 @@ impl Dasypus {
         let mut reveal: Option<PathBuf> = None;
         let mut toggle_data = false;
         let mut prune = false;
+        let mut quit: Option<(Vec<i32>, QuitSignal)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| match state.section {
             section if section.spec().clean_items => {
                 let item = &state.items(section).expect("list section")[index];
@@ -2537,6 +2539,57 @@ impl Dasypus {
                     ui.add_space(8.0);
                     ui.label(RichText::new("In use").font(medium(13.0)).color(ORE));
                     ui.label("A running program uses this cache, so it cannot be ticked. Quit the tool and scan again to move it to the Trash.");
+                    let holders = if section == Section::AiLeftovers {
+                        state.holders_for(index)
+                    } else {
+                        &[]
+                    };
+                    if !holders.is_empty() {
+                        ui.add_space(4.0);
+                    }
+                    for holder in holders.iter().take(state::HOLDER_LINES) {
+                        let (button, signal) = if state.is_still_running(holder) {
+                            ("Force quit…", QuitSignal::Kill)
+                        } else {
+                            ("Quit…", QuitSignal::Term)
+                        };
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(state.can_start(), egui::Button::new(RichText::new(button).small()))
+                                    .clicked()
+                                {
+                                    quit = Some((vec![holder.pid], signal));
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{}  {}", holder.pid, holder.short))
+                                                .small(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+                        });
+                    }
+                    if holders.len() > state::HOLDER_LINES {
+                        ui.label(
+                            RichText::new(format!("and {} more", holders.len() - state::HOLDER_LINES))
+                                .small()
+                                .color(silt(ui)),
+                        );
+                    }
+                    if holders.len() > 1
+                        && ui
+                            .add_enabled(state.can_start(), egui::Button::new("Quit all…"))
+                            .clicked()
+                    {
+                        quit = Some((
+                            holders.iter().map(|holder| holder.pid).collect(),
+                            QuitSignal::Term,
+                        ));
+                    }
                 }
                 if section == Section::AiLeftovers {
                     match state.prune_for(index) {
@@ -2779,6 +2832,10 @@ impl Dasypus {
             self.state.review_prune();
             self.focus_cancel = true;
         }
+        if let Some((pids, signal)) = quit {
+            self.state.review_quit(&pids, signal);
+            self.focus_cancel = true;
+        }
         if self.state.section == Section::Disk {
             if let Some(index) = self.state.focus_index() {
                 let item = &self.state.disk_items[index];
@@ -2873,9 +2930,23 @@ impl Dasypus {
             let warning = match &confirmation.action {
                 state::PendingAction::Homebrew(_) => Some(state::HOMEBREW_WARNING.to_string()),
                 state::PendingAction::Prune(command) => Some(command.warning()),
+                state::PendingAction::Quit(state::QuitStep::Warning, _) => {
+                    Some(state::QUIT_WARNING.to_string())
+                }
+                state::PendingAction::Quit(state::QuitStep::Confirm, _) => Some(format!(
+                    "Dasypus sends SIGTERM to each one and waits up to {} seconds for it to end.",
+                    QUIT_WAIT.as_secs()
+                )),
+                state::PendingAction::Quit(state::QuitStep::Force, _) => {
+                    Some(state::FORCE_QUIT_WARNING.to_string())
+                }
                 _ => None,
             };
-            let uninstall = warning.is_some();
+            let quit = match &confirmation.action {
+                state::PendingAction::Quit(step, _) => Some(*step),
+                _ => None,
+            };
+            let uninstall = warning.is_some() && quit != Some(state::QuitStep::Warning);
             let accent = if uninstall { FLARE } else { ORE };
             let modal = egui::Modal::new(Id::unique("confirm"))
                 .backdrop_color(Color32::from_black_alpha(150))
@@ -2893,7 +2964,14 @@ impl Dasypus {
                     if let Some(warning) = &warning {
                         ui.label(RichText::new(warning).font(medium(14.0)).color(CHALK));
                         ui.add_space(6.0);
-                        let lead = if matches!(confirmation.action, state::PendingAction::Prune(_)) {
+                        let lead = if let Some(step) = quit {
+                            match step {
+                                state::QuitStep::Warning => "Dasypus asks these processes to quit:",
+                                state::QuitStep::Confirm => "These processes get SIGTERM:",
+                                state::QuitStep::Force => "This process gets SIGKILL:",
+                            }
+                            .to_string()
+                        } else if matches!(confirmation.action, state::PendingAction::Prune(_)) {
                             format!(
                                 "The cache holds {} now. This command runs:",
                                 format_bytes(total)
@@ -2938,7 +3016,8 @@ impl Dasypus {
                                                         == *path
                                                 })
                                                 .map_or(&[], |item| item.uninstall_steps.as_slice()),
-                                            state::PendingAction::Prune(_) => {
+                                            state::PendingAction::Prune(_)
+                                            | state::PendingAction::Quit(..) => {
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(path).small().monospace(),
@@ -3013,6 +3092,9 @@ impl Dasypus {
                 self.state.cancel_confirmation();
             } else if accept {
                 self.state.accept_confirmation();
+                if self.state.confirmation.is_some() {
+                    self.focus_cancel = true;
+                }
             }
         }
 
@@ -3869,6 +3951,7 @@ mod tests {
     fn harness(home: PathBuf) -> Harness<'static, Dasypus> {
         let mut app = Dasypus::new(home, Surface::Frosted, None);
         app.state.ai_processes = Arc::new(|| Some(Vec::new()));
+        app.state.process_control = Arc::new(state::fake_processes::FakeProcesses::new(&[], &[]));
         Harness::builder()
             .with_size(Vec2::new(1240.0, 800.0))
             .with_accessibility_check(false)
@@ -4981,15 +5064,25 @@ mod tests {
         harness.get_by_label("Cancel").click();
         harness.run_steps(3);
 
-        harness.state_mut().state.ai_processes = Arc::new(|| {
-            Some(vec![
-                "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9".to_string(),
-                "/Users/me/.local/bin/uv tool uvx serena start-mcp-server".to_string(),
-            ])
-        });
+        let fake = Arc::new(state::fake_processes::FakeProcesses::new(
+            &[
+                (
+                    4812,
+                    "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9",
+                ),
+                (
+                    4813,
+                    "/Users/me/.local/bin/uv tool uvx serena start-mcp-server",
+                ),
+            ],
+            &[],
+        ));
+        harness.state_mut().state.ai_processes = Arc::new(move || Some(fake.list()));
         harness.get_by_label("Prune…").click();
         harness.run_steps(3);
         harness.get_by_label("uv is busy: uvx is running 2 tools. Prune waits up to 30 seconds for them to let go of the cache, and may stop without removing anything.");
+        harness.get_by_label("4812  uv tool uvx mcp-for-blender==2.1.9");
+        harness.get_by_label("4813  uv tool uvx serena");
         harness.get_by_role_and_label(egui::accesskit::Role::Button, "Prune");
         shot(&mut harness, "ai-prune-busy-review");
         harness.state_mut().state.accept_confirmation();
@@ -5005,6 +5098,255 @@ mod tests {
         settle(&mut harness);
         settle(&mut harness);
         assert_eq!(prune.runs().len(), 1, "Prune stays allowed");
+    }
+
+    const MCP: &str = "uvx mcp-for-blender";
+    const LONG: &str = "uvx --from /Users/me/.cache/uv/archive-v0/abc123/lib/python3.12/site-packages/serena very_long_module_name_for_testing --context ide-assistant";
+
+    fn ai_quit_harness(
+        folder: &str,
+        commands: &[(i32, &str)],
+        ignores_term: &[i32],
+    ) -> (
+        Arc<state::fake_processes::FakeProcesses>,
+        Harness<'static, Dasypus>,
+    ) {
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (_home, mut harness) = ai_cache_harness(folder, prune, &[]);
+        let fake = Arc::new(state::fake_processes::FakeProcesses::new(
+            commands,
+            ignores_term,
+        ));
+        let list = Arc::clone(&fake);
+        harness.state_mut().state.ai_processes = Arc::new(move || Some(list.list()));
+        harness.state_mut().state.process_control = fake.clone();
+        harness.get_by_label("Scan again").click();
+        harness.run_steps(1);
+        settle(&mut harness);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().state.ai_items[0].category,
+            CleanCategory::AiCacheInUse
+        );
+        (fake, harness)
+    }
+
+    fn open_quit(harness: &mut Harness<'static, Dasypus>, button: &str) {
+        harness.get_all_by_label(button).next().unwrap().click();
+        harness.run_steps(3);
+    }
+
+    fn click_button(harness: &mut Harness<'static, Dasypus>, label: &str) {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .click();
+        harness.run_steps(3);
+    }
+
+    fn assert_inspector_fits(harness: &Harness<'static, Dasypus>, label: &str) {
+        let rect = harness
+            .get_by_label(label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap();
+        assert!(
+            rect.x1 <= 1240.0 - 8.0,
+            "{label} drawn past the inspector at {rect:?}"
+        );
+    }
+
+    #[test]
+    fn ai_in_use_cache_lists_its_pids_and_quit_takes_two_steps_with_cancel_default() {
+        let (fake, mut harness) = ai_quit_harness("gui-ai-quit", &[(4812, MCP), (4813, LONG)], &[]);
+        harness.get_by_label("4812  uvx mcp-for-blender");
+        let long = harness
+            .get_all_by_label_contains("4813  uvx --from serena very_long")
+            .next()
+            .unwrap()
+            .accesskit_node()
+            .bounding_box()
+            .unwrap();
+        assert!(long.x1 <= 1240.0, "{long:?}");
+        assert_eq!(harness.get_all_by_label("Quit…").count(), 2);
+        assert_inspector_fits(&harness, "Quit all…");
+        for quit in harness.get_all_by_label("Quit…") {
+            let rect = quit.accesskit_node().bounding_box().unwrap();
+            assert!(rect.x1 <= 1240.0 - 8.0, "Quit… drawn off at {rect:?}");
+        }
+        shot(&mut harness, "ai-in-use-pids");
+
+        open_quit(&mut harness, "Quit…");
+        harness.get_by_label("Quit what uses this cache?");
+        harness.get_by_label(state::QUIT_WARNING);
+        harness.get_by_label(&format!("PID 4812  {MCP}"));
+        shot(&mut harness, "ai-quit-warning");
+        harness.key_press(Key::Enter);
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_none(),
+            "Return cancels step 1"
+        );
+
+        open_quit(&mut harness, "Quit…");
+        click_button(&mut harness, "Cancel");
+        assert!(harness.state().state.confirmation.is_none());
+
+        open_quit(&mut harness, "Quit…");
+        click_button(&mut harness, "Continue");
+        harness.get_by_label("Quit 1 process?");
+        harness.get_by_label("PID 4812  uvx mcp-for-blender");
+        shot(&mut harness, "ai-quit-confirm");
+        harness.key_press(Key::Enter);
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_none(),
+            "Return cancels step 2"
+        );
+        assert!(harness.state().state.busy.is_none(), "Return does not quit");
+
+        open_quit(&mut harness, "Quit…");
+        click_button(&mut harness, "Continue");
+        harness.key_press(Key::Escape);
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+
+        open_quit(&mut harness, "Quit…");
+        click_button(&mut harness, "Continue");
+        click_button(&mut harness, "Cancel");
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(fake.signals().is_empty(), "Cancel and Return send nothing");
+
+        open_quit(&mut harness, "Quit…");
+        click_button(&mut harness, "Continue");
+        click_button(&mut harness, "Quit");
+        settle(&mut harness);
+        settle(&mut harness);
+        assert_eq!(
+            fake.signals(),
+            [(4812, dasypus::ai_leftovers::QuitSignal::Term)]
+        );
+        let state = &harness.state().state;
+        assert_eq!(state.message.text(), "1 process quit. List refreshed.");
+        assert_eq!(
+            state.activity[0].summary,
+            "PID 4812 uvx mcp-for-blender: SIGTERM sent, it quit."
+        );
+        assert_eq!(state.activity[0].details, [MCP]);
+        assert!(!state.activity[0].failed);
+        assert_eq!(state.holders_for(0).len(), 1, "the list was scanned again");
+        assert!(harness
+            .query_by_label("4812  uvx mcp-for-blender")
+            .is_none());
+        assert!(
+            harness.query_by_label("Quit all…").is_none(),
+            "one process left"
+        );
+    }
+
+    #[test]
+    fn ai_quit_all_reports_a_process_that_keeps_running_and_force_quit_ends_it() {
+        let (fake, mut harness) =
+            ai_quit_harness("gui-ai-force", &[(4812, MCP), (4813, LONG)], &[4813]);
+        open_quit(&mut harness, "Quit all…");
+        harness.get_by_label(&format!("PID 4813  {LONG}"));
+        click_button(&mut harness, "Continue");
+        harness.get_by_label("Quit 2 processes?");
+        click_button(&mut harness, "Quit");
+        settle(&mut harness);
+        settle(&mut harness);
+        use dasypus::ai_leftovers::QuitSignal::{Kill, Term};
+        assert_eq!(fake.signals(), [(4812, Term), (4813, Term)]);
+        let state = &harness.state().state;
+        assert_eq!(
+            state.message.text(),
+            "1 of 2 processes quit; 1 did not. See Activity. Still running: PID 4813. Force quit… is in the details panel. List refreshed."
+        );
+        assert!(state.message.is_error());
+        assert_eq!(state.activity.len(), 2);
+        assert!(state.activity[1]
+            .summary
+            .ends_with(": SIGTERM sent, still running after 5 seconds."));
+        assert_inspector_fits(&harness, "Force quit…");
+        open_quit(&mut harness, "Force quit…");
+        harness.get_by_label("Force quit 1 process?");
+        harness.get_by_label(state::FORCE_QUIT_WARNING);
+        harness.get_by_label(&format!("PID 4813  {LONG}"));
+        shot(&mut harness, "ai-force-quit");
+        harness.key_press(Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert_eq!(fake.signals().len(), 2, "Return sends nothing");
+
+        open_quit(&mut harness, "Force quit…");
+        click_button(&mut harness, "Force Quit");
+        settle(&mut harness);
+        settle(&mut harness);
+        assert_eq!(fake.signals(), [(4812, Term), (4813, Term), (4813, Kill)]);
+        let state = &harness.state().state;
+        assert_eq!(state.message.text(), "1 process quit. List refreshed.");
+        assert!(state.still_running.is_empty());
+        assert_eq!(state.ai_items[0].category, CleanCategory::AiCache);
+    }
+
+    #[test]
+    fn ai_in_use_cache_shows_eight_pids_then_and_n_more() {
+        let commands: Vec<(i32, String)> = (0..9)
+            .map(|at| (5000 + at, format!("uvx tool-{at}")))
+            .collect();
+        let borrowed: Vec<(i32, &str)> = commands
+            .iter()
+            .map(|(pid, command)| (*pid, command.as_str()))
+            .collect();
+        let (fake, mut harness) = ai_quit_harness("gui-ai-nine", &borrowed, &[]);
+        for at in 0..8 {
+            harness.get_by_label(&format!("{}  uvx tool-{at}", 5000 + at));
+        }
+        assert!(harness.query_by_label("5008  uvx tool-8").is_none());
+        harness.get_by_label("and 1 more");
+        assert_eq!(harness.get_all_by_label("Quit…").count(), 8);
+        harness.get_by_label("Quit all…");
+        let pids: Vec<i32> = (5000..5009).collect();
+        harness
+            .state_mut()
+            .state
+            .review_quit(&pids, dasypus::ai_leftovers::QuitSignal::Term);
+        harness.run_steps(3);
+        harness.get_by_label("PID 5000  uvx tool-0");
+        let moves = &harness.state().state.confirmation.as_ref().unwrap().moves;
+        assert_eq!(moves.len(), 9, "the dialog list scrolls to all nine");
+        assert_eq!(moves[8].0, "PID 5008  uvx tool-8");
+        click_button(&mut harness, "Cancel");
+        assert!(fake.signals().is_empty());
+    }
+
+    #[test]
+    fn ai_prune_lock_timeout_names_the_pids_still_holding_the_cache() {
+        let prune = failed_prune();
+        let (_home, mut harness) = ai_cache_harness("gui-ai-prune-lock-pids", prune, &[]);
+        let fake = Arc::new(state::fake_processes::FakeProcesses::new(
+            &[(4812, MCP), (4813, LONG), (4814, "uvx a"), (4815, "uvx b")],
+            &[],
+        ));
+        harness.state_mut().state.ai_processes = Arc::new(move || Some(fake.list()));
+        run_reviewed_prune(&mut harness);
+        let state = &harness.state().state;
+        assert!(
+            state.message.text().starts_with(&format!(
+                "{LOCK_SENTENCE} Still using it: PID 4812, 4813, 4814, and 1 more."
+            )),
+            "{}",
+            state.message.text()
+        );
+        assert_eq!(state.activity[0].summary, LOCK_SENTENCE);
+        assert!(state.activity[0]
+            .details
+            .contains(&"Still using the cache: PID 4815: uvx b".to_string()));
+        assert!(state.activity[0]
+            .details
+            .contains(&format!("Still using the cache: PID 4813: {LONG}")));
     }
 
     #[test]

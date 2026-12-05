@@ -1454,7 +1454,7 @@ pub(crate) fn has_safe_path_text(path: &Path) -> bool {
     })
 }
 
-fn hides_or_reorders_text(character: char) -> bool {
+pub(crate) fn hides_or_reorders_text(character: char) -> bool {
     matches!(
         character,
         '\u{200B}'..='\u{200F}'
