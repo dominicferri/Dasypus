@@ -1794,11 +1794,7 @@ impl MacCleanUp {
             ui.add_space(10.0);
         }
         if !loaded {
-            empty_state(
-                ui,
-                "Not scanned yet",
-                "Scan reads the conversation folders of Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Kimi, Reasonix and Grok in your home folder. It reads names, dates, sizes and titles, never what was said.",
-            );
+            empty_state(ui, "Not scanned yet", &chat_scan_text());
             return;
         }
         let visible = self.state.visible_chats();
@@ -3565,6 +3561,19 @@ fn figure(ui: &mut Ui, label: &str, value: &str, detail: &str) {
     ui.label(RichText::new(label).color(silt(ui)));
     ui.label(RichText::new(value).font(condensed(38.0)));
     ui.label(RichText::new(detail).small().color(silt(ui)));
+}
+
+fn chat_scan_text() -> String {
+    let names: Vec<&str> = ChatTool::ALL
+        .into_iter()
+        .filter(|tool| tool.is_movable())
+        .map(ChatTool::name)
+        .collect();
+    let list = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    };
+    format!("Scan reads the conversation folders of {list} in your home folder. It reads names, dates, sizes and titles, never what was said.")
 }
 
 fn empty_state(ui: &mut Ui, title: &str, text: &str) {

@@ -7,6 +7,7 @@ use crate::scanner::{
     finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
     Found, ScanResult,
 };
+use crate::terminal_chats::chat_store_roots;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -205,7 +206,24 @@ fn is_protected(relative: &Path) -> bool {
                         .is_some_and(|first| first.starts_with(&*protected.to_string_lossy()))
                 }),
             }
-    })
+    }) || chat_store_roots_kept()
+        .any(|root| root.starts_with(relative) || relative.starts_with(&root))
+}
+
+fn chat_store_roots_kept() -> impl Iterator<Item = PathBuf> {
+    let listed: Vec<PathBuf> = CACHES
+        .iter()
+        .map(|(listed, _)| *listed)
+        .chain(AI_APPS.iter().flat_map(|app| app.data.iter().copied()))
+        .map(|listed| PathBuf::from(listed.to_lowercase()))
+        .collect();
+    chat_store_roots()
+        .map(|root| PathBuf::from(root.to_lowercase()))
+        .filter(move |root| {
+            !listed
+                .iter()
+                .any(|listed| listed.starts_with(root) || root.starts_with(listed))
+        })
 }
 
 fn listable(path: &Path, home: &Path) -> Option<PathBuf> {
@@ -669,6 +687,42 @@ mod tests {
                     "{month} as {category:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn chat_store_roots_add_protection_but_never_cover_a_listed_entry() {
+        for relative in [
+            ".pi",
+            ".pi/agent/sessions",
+            ".qwen/projects/x/chats/a.jsonl",
+            ".copilot/session-state",
+            ".config/manicode/projects",
+            ".local/share/kilo/kilo.db",
+            ".zcode/cli/db/db.sqlite",
+            ".kimi/sessions/a/b",
+        ] {
+            assert!(is_protected(Path::new(relative)), "{relative}");
+        }
+        for relative in [".pi-other", ".copilot/config.json", ".qwen/settings.json"] {
+            assert!(!is_protected(Path::new(relative)), "{relative}");
+        }
+        let kept: Vec<PathBuf> = chat_store_roots_kept().collect();
+        let dropped: Vec<String> = chat_store_roots()
+            .map(str::to_lowercase)
+            .filter(|root| !kept.contains(&PathBuf::from(root)))
+            .collect();
+        assert_eq!(
+            dropped,
+            ["library/application support/zed/threads/threads.db"]
+        );
+        let listed = CACHES
+            .iter()
+            .map(|(listed, _)| *listed)
+            .chain(AI_APPS.iter().flat_map(|app| app.data.iter().copied()));
+        for listed in listed {
+            let relative = PathBuf::from(listed.to_lowercase());
+            assert!(!is_protected(&relative), "{listed}");
         }
     }
 

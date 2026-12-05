@@ -52,6 +52,22 @@ pub enum ChatTool {
     Reasonix,
     /// Grok sessions in `~/.grok/sessions`.
     Grok,
+    /// Pi sessions in `~/.pi/agent/sessions`.
+    Pi,
+    /// Qwen Code chats in `~/.qwen/projects`.
+    QwenCode,
+    /// Continue CLI sessions in `~/.continue/sessions`.
+    ContinueCli,
+    /// GitHub Copilot CLI sessions in `~/.copilot/session-state`.
+    CopilotCli,
+    /// OpenHands CLI conversations in `~/.openhands/conversations`.
+    OpenHands,
+    /// Mistral Vibe sessions in `~/.vibe/logs/session`.
+    MistralVibe,
+    /// Qoder CLI sessions in `~/.qoder/projects`.
+    Qoder,
+    /// Codebuff chats in `~/.config/manicode/projects`.
+    Codebuff,
     /// OpenCode database, shown but never moved.
     OpenCode,
     /// Crush database, shown but never moved.
@@ -62,11 +78,21 @@ pub enum ChatTool {
     ClaudeScience,
     /// Cursor editor state database, shown but never moved.
     CursorEditor,
+    /// Kilo Code database, shown but never moved.
+    Kilo,
+    /// Goose sessions database, shown but never moved.
+    Goose,
+    /// llm logs database, shown but never moved.
+    Llm,
+    /// Zed agent threads database, shown but never moved.
+    Zed,
+    /// ZCode database, shown but never moved.
+    ZCode,
 }
 
 impl ChatTool {
     /// Every tool, in list order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 28] = [
         Self::ClaudeCode,
         Self::ClaudeCopy,
         Self::Codex,
@@ -77,16 +103,34 @@ impl ChatTool {
         Self::Kimi,
         Self::Reasonix,
         Self::Grok,
+        Self::Pi,
+        Self::QwenCode,
+        Self::ContinueCli,
+        Self::CopilotCli,
+        Self::OpenHands,
+        Self::MistralVibe,
+        Self::Qoder,
+        Self::Codebuff,
         Self::OpenCode,
         Self::Crush,
         Self::Cagent,
         Self::ClaudeScience,
         Self::CursorEditor,
+        Self::Kilo,
+        Self::Goose,
+        Self::Llm,
+        Self::Zed,
+        Self::ZCode,
     ];
 
     /// Returns the tool's display name.
     pub fn name(self) -> &'static str {
         self.spec().name
+    }
+
+    /// True when the tool keeps one file or folder per conversation, so its conversations can move.
+    pub fn is_movable(self) -> bool {
+        matches!(self.spec().store, Store::Conversations { .. })
     }
 
     fn spec(self) -> &'static Spec {
@@ -184,6 +228,78 @@ impl ChatTool {
                     sides: grok_sides,
                 },
             },
+            Self::Pi => &Spec {
+                name: "Pi",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".pi/agent/sessions/*/*"],
+                    main: pi_main,
+                    sides: pi_sides,
+                },
+            },
+            Self::QwenCode => &Spec {
+                name: "Qwen Code",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".qwen/projects/*/chats/*"],
+                    main: qwen_main,
+                    sides: qwen_sides,
+                },
+            },
+            Self::ContinueCli => &Spec {
+                name: "Continue CLI",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".continue/sessions/*"],
+                    main: continue_main,
+                    sides: continue_sides,
+                },
+            },
+            Self::CopilotCli => &Spec {
+                name: "GitHub Copilot CLI",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".copilot/session-state/*"],
+                    main: copilot_main,
+                    sides: copilot_sides,
+                },
+            },
+            Self::OpenHands => &Spec {
+                name: "OpenHands CLI",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".openhands/conversations/*"],
+                    main: openhands_main,
+                    sides: openhands_sides,
+                },
+            },
+            Self::MistralVibe => &Spec {
+                name: "Mistral Vibe",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".vibe/logs/session/*"],
+                    main: vibe_main,
+                    sides: vibe_sides,
+                },
+            },
+            Self::Qoder => &Spec {
+                name: "Qoder CLI",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".qoder/projects/*/*"],
+                    main: qoder_main,
+                    sides: qoder_sides,
+                },
+            },
+            Self::Codebuff => &Spec {
+                name: "Codebuff",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".config/manicode/projects/*/chats/*"],
+                    main: codebuff_main,
+                    sides: codebuff_sides,
+                },
+            },
             Self::OpenCode => &Spec {
                 name: "OpenCode",
                 store: Store::Database {
@@ -214,8 +330,49 @@ impl ChatTool {
                     glob: "Library/Application Support/Cursor/User/globalStorage/state.vscdb",
                 },
             },
+            Self::Kilo => &Spec {
+                name: "Kilo Code",
+                store: Store::Database {
+                    glob: ".local/share/kilo/kilo.db",
+                },
+            },
+            Self::Goose => &Spec {
+                name: "Goose",
+                store: Store::Database {
+                    glob: ".local/share/goose/sessions/sessions.db",
+                },
+            },
+            Self::Llm => &Spec {
+                name: "llm",
+                store: Store::Database {
+                    glob: "Library/Application Support/io.datasette.llm/logs.db",
+                },
+            },
+            Self::Zed => &Spec {
+                name: "Zed",
+                store: Store::Database {
+                    glob: "Library/Application Support/Zed/threads/threads.db",
+                },
+            },
+            Self::ZCode => &Spec {
+                name: "ZCode",
+                store: Store::Database {
+                    glob: ".zcode/cli/db/db.sqlite",
+                },
+            },
         }
     }
+}
+
+/// The fixed start of every store's path pattern, relative to the home folder, up to its first wildcard.
+pub(crate) fn chat_store_roots() -> impl Iterator<Item = &'static str> {
+    ChatTool::ALL
+        .into_iter()
+        .flat_map(|tool| match &tool.spec().store {
+            Store::Conversations { globs, .. } => *globs,
+            Store::Database { glob } => std::slice::from_ref(glob),
+        })
+        .map(|glob| glob.split('*').next().unwrap_or(glob).trim_end_matches('/'))
 }
 
 const _: () = {
@@ -686,6 +843,142 @@ fn reasonix_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
 fn grok_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
     match parts {
         [".grok", "sessions", folder, id] if is_name(folder) && is_uuid(id) => {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn is_file_time(text: &str, fraction: u8) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 24
+        && bytes.iter().enumerate().all(|(index, &byte)| match index {
+            4 | 7 | 13 | 16 => byte == b'-',
+            10 => byte == b'T',
+            19 => byte == fraction,
+            23 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+fn pi_id(name: &str) -> Option<&str> {
+    let (stamp, id) = name.strip_suffix(".jsonl")?.split_once('_')?;
+    (is_file_time(stamp, b'-') && is_uuid(id)).then_some(id)
+}
+
+fn is_vibe_session(name: &str) -> bool {
+    let word = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    let mut parts = name.rsplitn(4, '_');
+    let (Some(short), Some(time), Some(date), Some(prefix)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    word(prefix) && is_digits(date, 8) && is_digits(time, 6) && word(short)
+}
+
+fn has_real(path: &Path, name: &str, folder: bool) -> bool {
+    fs::symlink_metadata(path.join(name)).is_ok_and(|metadata| {
+        if folder {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        }
+    })
+}
+
+fn pi_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".pi", "agent", "sessions", folder, name]
+            if folder.len() >= 4
+                && folder.starts_with("--")
+                && folder.ends_with("--")
+                && is_name(folder)
+                && pi_id(name).is_some() =>
+        {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn qwen_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
+    match parts {
+        [".qwen", "projects", project, "chats", name] if is_name(project) => {
+            let id = name
+                .strip_suffix(".runtime.json")
+                .or_else(|| name.strip_suffix(".jsonl"))
+                .filter(|id| is_uuid(id))?;
+            Some(join(home, &parts[..4]).join(format!("{id}.jsonl")))
+        }
+        _ => None,
+    }
+}
+
+fn continue_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".continue", "sessions", name] if name.strip_suffix(".json").is_some_and(is_uuid) => {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn copilot_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".copilot", "session-state", id] if is_uuid(id) => Some(path.to_path_buf()),
+        _ => None,
+    }
+}
+
+fn openhands_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".openhands", "conversations", id]
+            if (is_uuid(id)
+                || (id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+                && has_real(path, "events", true) =>
+        {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn vibe_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".vibe", "logs", "session", name]
+            if is_vibe_session(name) && has_real(path, "messages.jsonl", false) =>
+        {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn qoder_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".qoder", "projects", project, name]
+            if is_name(project) && name.strip_suffix(".jsonl").is_some_and(is_uuid) =>
+        {
+            Some(path.to_path_buf())
+        }
+        _ => None,
+    }
+}
+
+fn codebuff_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".config", "manicode", "projects", project, "chats", id]
+            if is_name(project) && is_file_time(id, b'.') =>
+        {
             Some(path.to_path_buf())
         }
         _ => None,
@@ -1241,6 +1534,68 @@ fn grok_sides(stored: Stored) -> Option<Sides> {
         in_use: false,
         details: found,
     })
+}
+
+fn bare_sides(id: String, project: Option<String>) -> Option<Sides> {
+    Some(Sides {
+        id,
+        paths: Vec::new(),
+        in_use: false,
+        details: Details {
+            project,
+            ..Details::default()
+        },
+    })
+}
+
+fn pi_sides(stored: Stored) -> Option<Sides> {
+    let id = pi_id(&file_name(stored.main))?.to_string();
+    bare_sides(id, Some(file_name(stored.folder)))
+}
+
+fn qwen_sides(stored: Stored) -> Option<Sides> {
+    let Stored { main, folder, .. } = stored;
+    let id = file_stem(main);
+    let runtime = folder.join(format!("{id}.runtime.json"));
+    let in_use = fs::symlink_metadata(&runtime).is_ok();
+    Some(Sides {
+        id,
+        paths: vec![runtime],
+        in_use,
+        details: Details {
+            project: folder.parent().map(file_name),
+            ..Details::default()
+        },
+    })
+}
+
+fn continue_sides(stored: Stored) -> Option<Sides> {
+    bare_sides(file_stem(stored.main), None)
+}
+
+fn copilot_sides(stored: Stored) -> Option<Sides> {
+    bare_sides(file_name(stored.main), None)
+}
+
+fn openhands_sides(stored: Stored) -> Option<Sides> {
+    bare_sides(file_name(stored.main), None)
+}
+
+fn vibe_sides(stored: Stored) -> Option<Sides> {
+    let name = file_name(stored.main);
+    let short = name.rsplit('_').next().unwrap_or_default().to_string();
+    bare_sides(short, None)
+}
+
+fn qoder_sides(stored: Stored) -> Option<Sides> {
+    bare_sides(file_stem(stored.main), Some(file_name(stored.folder)))
+}
+
+fn codebuff_sides(stored: Stored) -> Option<Sides> {
+    bare_sides(
+        file_name(stored.main),
+        stored.folder.parent().map(file_name),
+    )
 }
 
 fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Option<Conversation> {
@@ -2143,6 +2498,394 @@ mod tests {
             assert!(fs::symlink_metadata(&item.path).is_ok());
         }
         assert!(home.join(".claude/settings.json").exists());
+    }
+
+    struct Case<'c> {
+        tool: ChatTool,
+        main: String,
+        files: Vec<String>,
+        sides: Vec<String>,
+        id: &'c str,
+        project: &'c str,
+        near: Vec<String>,
+        link: String,
+    }
+
+    fn check_tool(case: Case) -> PathBuf {
+        let home = scratch(&format!("chats-{:?}", case.tool));
+        for file in &case.files {
+            put(&home, file, "{}");
+        }
+        for near in &case.near {
+            match near.strip_suffix('/') {
+                Some(folder) => fs::create_dir_all(home.join(folder)).unwrap(),
+                None if !home.join(near).exists() => {
+                    put(&home, near, "{}");
+                }
+                None => {}
+            }
+        }
+        let main = home.join(&case.main);
+        let link = home.join(&case.link);
+        std::os::unix::fs::symlink(&main, &link).unwrap();
+
+        let conversations = scan(&home);
+        assert_eq!(conversations.len(), 1, "{conversations:?}");
+        let row = &conversations[0];
+        assert_eq!(row.tool, case.tool);
+        assert_eq!(row.state, ChatState::Movable);
+        assert_eq!(row.main, main);
+        let mut expected = case.sides.clone();
+        expected.push(case.main.clone());
+        assert_eq!(relative(row, &home), expected);
+        assert_eq!(row.id, case.id);
+        assert_eq!(row.project, case.project);
+        assert_eq!(row.title, None);
+        assert_eq!(
+            row.started,
+            fs::symlink_metadata(&main).unwrap().created().ok()
+        );
+        for item in &row.paths {
+            assert!(
+                is_safe_chat_path(&item.path, &home),
+                "{}",
+                item.path.display()
+            );
+        }
+
+        let listed: Vec<&PathBuf> = row.paths.iter().map(|item| &item.path).collect();
+        let refused = case
+            .near
+            .iter()
+            .map(|near| home.join(near.trim_end_matches('/')))
+            .chain([link]);
+        for path in refused {
+            assert!(fs::symlink_metadata(&path).is_ok(), "{}", path.display());
+            assert!(!listed.contains(&&path), "{}", path.display());
+            assert!(!is_safe_chat_path(&path, &home), "{}", path.display());
+        }
+
+        age(&home.join(&case.files[0]), Duration::ZERO);
+        assert_eq!(find(&scan(&home), case.tool).state, ChatState::InUse);
+        assert!(!is_safe_chat_path(&main, &home));
+        assert!(is_safe_chat_path_in(
+            &main,
+            &home,
+            SystemTime::now() + IN_USE_AGE
+        ));
+        home
+    }
+
+    #[test]
+    fn pi_sessions_are_listed_and_guarded() {
+        let dir = ".pi/agent/sessions/--Users-me-pi--";
+        let main = format!("{dir}/2025-12-17T08-25-07-381Z_{U1}.jsonl");
+        check_tool(Case {
+            tool: ChatTool::Pi,
+            files: vec![main.clone()],
+            main,
+            sides: Vec::new(),
+            id: U1,
+            project: "--Users-me-pi--",
+            near: vec![
+                format!("{dir}/2025-12-17T08-25-07-381Z_{U2}.json"),
+                format!("{dir}/2025-12-17T08-25-07-381Z_not-a-uuid.jsonl"),
+                format!("{dir}/2025-12-17_{U3}.jsonl"),
+                format!("{dir}/{U3}.jsonl"),
+                format!(".pi/agent/sessions/plain/2025-12-17T08-25-07-381Z_{U4}.jsonl"),
+                ".pi/agent/settings.json".to_string(),
+                ".pi/agent/auth.json".to_string(),
+                ".pi/agent/sessions/".to_string(),
+                format!("{dir}/"),
+                format!(".pi/agent/sessions/2025-12-17T08-25-07-381Z_{U5}.jsonl"),
+                format!("{dir}/sub/2025-12-17T08-25-07-381Z_{U6}.jsonl"),
+            ],
+            link: format!("{dir}/2025-12-17T08-25-07-381Z_{U7}.jsonl"),
+        });
+    }
+
+    #[test]
+    fn qwen_code_chats_are_listed_and_guarded() {
+        let chats = ".qwen/projects/-Users-me-qwen/chats";
+        let main = format!("{chats}/{U1}.jsonl");
+        let home = check_tool(Case {
+            tool: ChatTool::QwenCode,
+            files: vec![main.clone()],
+            main: main.clone(),
+            sides: Vec::new(),
+            id: U1,
+            project: "-Users-me-qwen",
+            near: vec![
+                format!("{chats}/{U2}.json"),
+                format!("{chats}/not-a-uuid.jsonl"),
+                format!("{chats}/{U5}.runtime.json"),
+                ".qwen/settings.json".to_string(),
+                ".qwen/oauth_creds.json".to_string(),
+                ".qwen/tmp/abc/logs.json".to_string(),
+                ".qwen/projects/".to_string(),
+                format!("{chats}/"),
+                format!(".qwen/projects/-Users-me-qwen/{U3}.jsonl"),
+                format!("{chats}/archive/{U4}.jsonl"),
+            ],
+            link: format!("{chats}/{U7}.jsonl"),
+        });
+        let later = SystemTime::now() + IN_USE_AGE;
+        let runtime = put(&home, &format!("{chats}/{U1}.runtime.json"), "{}");
+        let rows = scan_terminal_chats_in(&home, later, &Control::default()).items;
+        let row = find(&rows, ChatTool::QwenCode);
+        assert_eq!(row.state, ChatState::InUse);
+        assert_eq!(
+            relative(row, &home),
+            [format!("{chats}/{U1}.runtime.json"), main.clone()]
+        );
+        assert!(!is_safe_chat_path_in(&home.join(&main), &home, later));
+        assert!(!is_safe_chat_path_in(&runtime, &home, later));
+    }
+
+    #[test]
+    fn continue_cli_sessions_are_listed_and_guarded() {
+        let main = format!(".continue/sessions/{U1}.json");
+        check_tool(Case {
+            tool: ChatTool::ContinueCli,
+            files: vec![main.clone()],
+            main,
+            sides: Vec::new(),
+            id: U1,
+            project: "",
+            near: vec![
+                ".continue/sessions/sessions.json".to_string(),
+                format!(".continue/sessions/{U2}.jsonl"),
+                ".continue/sessions/not-a-uuid.json".to_string(),
+                ".continue/config.json".to_string(),
+                ".continue/sessions/".to_string(),
+                format!(".continue/{U3}.json"),
+                format!(".continue/sessions/x/{U4}.json"),
+            ],
+            link: format!(".continue/sessions/{U7}.json"),
+        });
+    }
+
+    #[test]
+    fn copilot_cli_session_folders_are_listed_and_guarded() {
+        let main = format!(".copilot/session-state/{U1}");
+        check_tool(Case {
+            tool: ChatTool::CopilotCli,
+            files: vec![
+                format!("{main}/events.jsonl"),
+                format!("{main}/workspace.yaml"),
+            ],
+            main: main.clone(),
+            sides: Vec::new(),
+            id: U1,
+            project: "",
+            near: vec![
+                ".copilot/session-store.db".to_string(),
+                ".copilot/config.json".to_string(),
+                format!(".copilot/session-state/{U2}.json"),
+                format!(".copilot/session-state/{U3}"),
+                ".copilot/session-state/not-a-uuid/".to_string(),
+                ".copilot/session-state/".to_string(),
+                format!(".copilot/{U4}/"),
+                format!("{main}/events.jsonl"),
+                format!(".copilot/session-state/x/{U5}/"),
+            ],
+            link: format!(".copilot/session-state/{U7}"),
+        });
+    }
+
+    #[test]
+    fn openhands_conversations_are_listed_and_guarded() {
+        let main = format!(".openhands/conversations/{U1}");
+        let home = check_tool(Case {
+            tool: ChatTool::OpenHands,
+            files: vec![
+                format!("{main}/events/event-00000.json"),
+                format!("{main}/base_state.json"),
+            ],
+            main: main.clone(),
+            sides: Vec::new(),
+            id: U1,
+            project: "",
+            near: vec![
+                ".openhands/agent_settings.json".to_string(),
+                ".openhands/mcp.json".to_string(),
+                ".openhands/projects/abc/prompt_history.json".to_string(),
+                format!(".openhands/conversations/{U2}/base_state.json"),
+                format!(".openhands/conversations/{U2}/"),
+                ".openhands/conversations/not-an-id/events/".to_string(),
+                ".openhands/conversations/0123456789ABCDEF0123456789ABCDEF/events/".to_string(),
+                format!(".openhands/conversations/{U3}"),
+                ".openhands/conversations/".to_string(),
+                format!(".openhands/{U4}/events/"),
+                format!("{main}/events"),
+                format!(".openhands/conversations/x/{U5}/events/"),
+            ],
+            link: format!(".openhands/conversations/{U7}"),
+        });
+        let later = SystemTime::now() + IN_USE_AGE;
+        let hex = put(
+            &home,
+            ".openhands/conversations/fedcba9876543210fedcba9876543210/events/event-1.json",
+            "{}",
+        );
+        assert!(is_safe_chat_path_in(
+            hex.parent().unwrap().parent().unwrap(),
+            &home,
+            later
+        ));
+        let linked = home.join(format!(".openhands/conversations/{U6}"));
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(home.join(format!("{main}/events")), linked.join("events"))
+            .unwrap();
+        assert!(!is_safe_chat_path_in(&linked, &home, later));
+    }
+
+    #[test]
+    fn mistral_vibe_sessions_are_listed_and_guarded() {
+        let logs = ".vibe/logs/session";
+        let main = format!("{logs}/session_20261101_101500_abcd1234");
+        check_tool(Case {
+            tool: ChatTool::MistralVibe,
+            files: vec![
+                format!("{main}/messages.jsonl"),
+                format!("{main}/meta.json"),
+            ],
+            main: main.clone(),
+            sides: Vec::new(),
+            id: "abcd1234",
+            project: "",
+            near: vec![
+                ".vibe/config.toml".to_string(),
+                ".vibe/.env".to_string(),
+                format!("{logs}/session_20261101_101501_abcd1235/meta.json"),
+                format!("{logs}/session_20261101_101501_abcd1235/"),
+                format!("{logs}/session_20261101_101503_abcd1239/messages.json"),
+                format!("{logs}/session_20261101_101503_abcd1239/"),
+                format!("{logs}/session_2026110_101500_abcd/messages.jsonl"),
+                format!("{logs}/session_2026110_101500_abcd/"),
+                format!("{logs}/20261101_101500_abcd/messages.jsonl"),
+                format!("{logs}/20261101_101500_abcd/"),
+                format!("{logs}/session_20261101_101502_abcd1236"),
+                format!("{logs}/"),
+                ".vibe/logs/".to_string(),
+                ".vibe/logs/session_20261101_101500_abcd1237/messages.jsonl".to_string(),
+                ".vibe/logs/session_20261101_101500_abcd1237/".to_string(),
+                format!("{main}/messages.jsonl"),
+                format!("{logs}/x/session_20261101_101500_abcd1238/messages.jsonl"),
+                format!("{logs}/x/session_20261101_101500_abcd1238/"),
+            ],
+            link: format!("{logs}/session_20261101_101504_abcd1240"),
+        });
+    }
+
+    #[test]
+    fn qoder_sessions_are_listed_and_guarded() {
+        let dir = ".qoder/projects/-Users-me-qoder";
+        let main = format!("{dir}/{U1}.jsonl");
+        check_tool(Case {
+            tool: ChatTool::Qoder,
+            files: vec![main.clone()],
+            main,
+            sides: Vec::new(),
+            id: U1,
+            project: "-Users-me-qoder",
+            near: vec![
+                format!("{dir}/state.json"),
+                format!("{dir}/{U2}.json"),
+                format!("{dir}/not-a-uuid.jsonl"),
+                ".qoder/settings.json".to_string(),
+                ".qoder/projects/".to_string(),
+                format!("{dir}/"),
+                format!(".qoder/projects/{U3}.jsonl"),
+                format!("{dir}/sub/{U4}.jsonl"),
+            ],
+            link: format!("{dir}/{U7}.jsonl"),
+        });
+    }
+
+    #[test]
+    fn codebuff_chats_are_listed_and_guarded() {
+        let chats = ".config/manicode/projects/myproj/chats";
+        let main = format!("{chats}/2025-12-14T10-00-00.000Z");
+        check_tool(Case {
+            tool: ChatTool::Codebuff,
+            files: vec![
+                format!("{main}/chat-messages.json"),
+                format!("{main}/run-state.json"),
+            ],
+            main: main.clone(),
+            sides: Vec::new(),
+            id: "2025-12-14T10-00-00.000Z",
+            project: "myproj",
+            near: vec![
+                ".config/manicode/credentials.json".to_string(),
+                format!("{chats}/2025-12-14T10-00-00-000Z/"),
+                format!("{chats}/2025-12-14/"),
+                format!("{chats}/2025-12-14T10-00-01.000Z"),
+                format!("{chats}/"),
+                ".config/manicode/projects/".to_string(),
+                ".config/manicode/projects/myproj/2025-12-14T10-00-02.000Z/".to_string(),
+                format!("{main}/chat-messages.json"),
+                format!("{chats}/x/2025-12-14T10-00-03.000Z/"),
+            ],
+            link: format!("{chats}/2025-12-14T10-00-04.000Z"),
+        });
+    }
+
+    #[test]
+    fn new_database_stores_are_read_only_rows() {
+        let home = scratch("chats-new-databases");
+        for path in [
+            ".local/share/kilo/kilo.db",
+            ".local/share/goose/sessions/sessions.db",
+            "Library/Application Support/io.datasette.llm/logs.db",
+            "Library/Application Support/Zed/threads/threads.db",
+            ".zcode/cli/db/db.sqlite",
+        ] {
+            put(&home, path, "sqlite");
+        }
+        let conversations = scan(&home);
+        assert_eq!(
+            conversations.iter().map(|c| c.tool).collect::<Vec<_>>(),
+            [
+                ChatTool::Kilo,
+                ChatTool::Goose,
+                ChatTool::Llm,
+                ChatTool::Zed,
+                ChatTool::ZCode
+            ]
+        );
+        for database in &conversations {
+            assert_eq!(database.state, ChatState::Database);
+            assert!(database.paths.is_empty() && !database.can_move());
+            assert!(!database.tool.is_movable());
+            assert!(!is_safe_chat_path(&database.main, &home));
+        }
+    }
+
+    #[test]
+    fn chat_store_roots_are_the_fixed_start_of_each_pattern() {
+        let roots: Vec<&str> = chat_store_roots().collect();
+        for root in [
+            ".claude/projects",
+            ".codex/archived_sessions",
+            ".pi/agent/sessions",
+            ".qwen/projects",
+            ".continue/sessions",
+            ".copilot/session-state",
+            ".openhands/conversations",
+            ".vibe/logs/session",
+            ".qoder/projects",
+            ".config/manicode/projects",
+            ".claude-science/orgs",
+            ".local/share/kilo/kilo.db",
+            ".zcode/cli/db/db.sqlite",
+        ] {
+            assert!(roots.contains(&root), "{root}");
+        }
+        assert!(roots
+            .iter()
+            .all(|root| !root.is_empty() && !root.contains('*') && !root.ends_with('/')));
     }
 
     #[test]
