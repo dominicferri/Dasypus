@@ -19,4 +19,4 @@ Each record in `adr/` gives one decision, the reason for it, and what follows fr
 
 ## Pictures
 
-`images/` holds the project banner and the pictures on the main README. The headless interface tests draw those pictures.
+`images/` holds the project banner and the pictures on the main README. The headless interface tests draw those pictures. The two UML diagrams, `use-cases.png` and `class-model.png`, are drawings of the design, not screens from the tests.

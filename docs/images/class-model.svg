@@ -1,0 +1,329 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1640 1056" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="class-model-title class-model-desc" id="class-model-root">
+        <title id="class-model-title">Dasypus domain model</title>
+        <desc id="class-model-desc">The window state starts scans that return a ScanResult of CleanItems, each with a CleanCategory and an optional ItemIdentity; the user reviews them in a Confirmation, and the trash functions check each item again and return an OperationResult, while terminal chats and Homebrew items have their own types and the window depends on the library, never the other way.</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #class-model-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #class-model-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #class-model-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#class-model-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="class-model-cm-triangle" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse"><polygon points="1 1, 15 6, 1 11" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-linejoin="round"/></marker>
+          <marker id="class-model-cm-diamond-filled" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 5, 9 0.5, 18 5, 9 9.5" fill="#2d3142"/></marker>
+          <marker id="class-model-cm-diamond-hollow" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0.6 5, 9 0.8, 17.4 5, 9 9.2" fill="#ffffff" stroke="#2d3142" stroke-width="1.2"/></marker>
+          <marker id="class-model-cm-open" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#4f5d75" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></marker>
+        </defs>
+
+        <rect x="0.5" y="0.5" width="1639" height="1055" rx="12" fill="#f5f5f5" stroke="#bfc0c0"/>
+
+        <rect x="24" y="24" width="280" height="952" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-opacity="0.40"/>
+        <text x="44" y="52" font-family="'Geist', system-ui, sans-serif" font-size="14" font-weight="600" fill="#2d3142">gui</text>
+        <text x="44" y="68" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#5a6580">app binary · src/gui</text>
+
+        <rect x="376" y="24" width="1240" height="952" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-opacity="0.40"/>
+        <text x="396" y="52" font-family="'Geist', system-ui, sans-serif" font-size="14" font-weight="600" fill="#2d3142">dasypus library</text>
+        <text x="396" y="68" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#5a6580">src/lib.rs</text>
+
+        <g fill="#fafafa" stroke="#2d3142" stroke-width="1" stroke-opacity="0.18">
+          <rect x="384" y="84" width="592" height="212" rx="6"/>
+          <rect x="1000" y="84" width="284" height="212" rx="6"/>
+          <rect x="1308" y="84" width="284" height="212" rx="6"/>
+          <rect x="384" y="344" width="1208" height="320" rx="6"/>
+          <rect x="384" y="704" width="592" height="248" rx="6"/>
+          <rect x="1000" y="704" width="592" height="248" rx="6"/>
+        </g>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="8" font-weight="500" letter-spacing="0.18em" fill="#4f5d75">
+          <text x="396" y="102">SCANNER</text>
+          <text x="1012" y="102">FEATURE SCANS</text>
+          <text x="1320" y="102">TRASH</text>
+          <text x="396" y="362">MODEL</text>
+          <text x="396" y="722">TERMINAL_CHATS</text>
+          <text x="1012" y="722">HOMEBREW</text>
+        </g>
+
+        <g fill="none" stroke="#2d3142" stroke-width="1.2">
+          <path d="M164 220 V260" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M164 476 V516" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M164 624 V664" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M284 296 H332 Q340 296 340 288 V198 Q340 190 348 190 H396" marker-start="url(#class-model-cm-diamond-hollow)"/>
+          <path d="M784 236 V376" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M964 420 H1012" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M764 524 V580 Q764 588 756 588 H656" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M526 500 V540" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M884 736 V524" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <path d="M704 800 H656" marker-start="url(#class-model-cm-diamond-filled)"/>
+        </g>
+        <path d="M1450 840 V800.5" fill="none" stroke="#2d3142" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#class-model-cm-triangle)"/>
+        <g fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3">
+          <path d="M1012 176 H965" marker-end="url(#class-model-cm-open)"/>
+          <path d="M1390 264 V308 Q1390 316 1382 316 H902 Q894 316 894 324 V375" marker-end="url(#class-model-cm-open)"/>
+          <path d="M1510 264 V375" marker-end="url(#class-model-cm-open)"/>
+          <path d="M304 920 H375" marker-end="url(#class-model-cm-open)"/>
+        </g>
+
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="8" letter-spacing="0.06em" fill="#4f5d75">
+          <rect x="170" y="246" width="12" height="11" fill="#ffffff"/>
+          <text x="174" y="254">1</text>
+          <rect x="170" y="502" width="26" height="11" fill="#ffffff"/>
+          <text x="174" y="510">0..1</text>
+          <rect x="170" y="650" width="12" height="11" fill="#ffffff"/>
+          <text x="174" y="658">1</text>
+          <rect x="356" y="172" width="12" height="11" fill="#f5f5f5"/>
+          <text x="362" y="180" text-anchor="middle">1</text>
+          <rect x="790" y="312" width="78" height="11" fill="#ffffff"/>
+          <text x="794" y="320">T = CLEANITEM</text>
+          <rect x="790" y="356" width="12" height="11" fill="#fafafa"/>
+          <text x="794" y="364">*</text>
+          <rect x="1110" y="325" width="76" height="11" fill="#ffffff"/>
+          <text x="1148" y="333" text-anchor="middle">TAKES ITEMS</text>
+          <rect x="1516" y="316" width="50" height="11" fill="#ffffff"/>
+          <text x="1520" y="324">RETURNS</text>
+          <rect x="994" y="402" width="12" height="11" fill="#fafafa"/>
+          <text x="1000" y="410" text-anchor="middle">1</text>
+          <rect x="666" y="570" width="28" height="11" fill="#fafafa"/>
+          <text x="680" y="578" text-anchor="middle">0..1</text>
+          <rect x="532" y="524" width="28" height="11" fill="#fafafa"/>
+          <text x="536" y="532">0..1</text>
+          <rect x="890" y="536" width="12" height="11" fill="#fafafa"/>
+          <text x="894" y="544">*</text>
+          <rect x="890" y="684" width="36" height="11" fill="#ffffff"/>
+          <text x="894" y="692">PATHS</text>
+          <rect x="662" y="782" width="12" height="11" fill="#fafafa"/>
+          <text x="668" y="790" text-anchor="middle">1</text>
+          <rect x="324" y="902" width="32" height="11" fill="#f5f5f5"/>
+          <text x="340" y="910" text-anchor="middle">USES</text>
+        </g>
+
+        <g fill="#ffffff" stroke="#2d3142" stroke-width="1.2">
+          <rect x="44" y="84" width="240" height="136" rx="6"/>
+          <rect x="44" y="260" width="240" height="216" rx="6"/>
+          <rect x="44" y="516" width="240" height="108" rx="6"/>
+          <rect x="44" y="664" width="240" height="120" rx="6"/>
+          <rect x="396" y="116" width="260" height="148" rx="6"/>
+          <rect x="704" y="116" width="260" height="120" rx="6"/>
+          <rect x="1012" y="116" width="260" height="148" rx="6"/>
+          <rect x="1320" y="116" width="260" height="148" rx="6"/>
+          <rect x="396" y="376" width="260" height="124" rx="6"/>
+          <rect x="396" y="540" width="260" height="96" rx="6"/>
+          <rect x="1012" y="376" width="260" height="176" rx="6"/>
+          <rect x="1320" y="376" width="260" height="108" rx="6"/>
+          <rect x="396" y="736" width="260" height="148" rx="6"/>
+          <rect x="704" y="736" width="260" height="164" rx="6"/>
+          <rect x="1012" y="736" width="260" height="148" rx="6"/>
+          <rect x="1320" y="736" width="260" height="64" rx="6"/>
+          <rect x="1320" y="840" width="260" height="92" rx="6"/>
+        </g>
+        <rect x="704" y="376" width="260" height="148" rx="6" fill="#fbf1ed" stroke="#bf4520" stroke-width="1.2"/>
+
+        <g stroke="#2d3142" stroke-width="1" stroke-opacity="0.25">
+          <path d="M44 112 H284 M44 180 H284"/>
+          <path d="M44 288 H284 M44 396 H284"/>
+          <path d="M44 544 H284"/>
+          <path d="M44 704 H284"/>
+          <path d="M396 144 H656 M396 212 H656"/>
+          <path d="M704 144 H964 M704 184 H964"/>
+          <path d="M1012 156 H1272 M1012 224 H1272"/>
+          <path d="M1320 156 H1580 M1320 224 H1580"/>
+          <path d="M396 404 H656"/>
+          <path d="M396 568 H656"/>
+          <path d="M1012 416 H1272 M1012 512 H1272"/>
+          <path d="M1320 404 H1580"/>
+          <path d="M396 776 H656 M396 844 H656"/>
+          <path d="M704 764 H964 M704 860 H964"/>
+          <path d="M1012 764 H1272 M1012 860 H1272"/>
+          <path d="M1320 776 H1580"/>
+          <path d="M1320 868 H1580 M1320 892 H1580"/>
+        </g>
+        <path d="M704 404 H964 M704 500 H964" stroke="#bf4520" stroke-width="1" stroke-opacity="0.35"/>
+
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="8" font-weight="500" letter-spacing="0.06em" fill="#4f5d75" text-anchor="middle">
+          <text x="164" y="679">«enum»</text>
+          <text x="1142" y="131">«functions»</text>
+          <text x="1450" y="131">«module»</text>
+          <text x="1142" y="391">«enum»</text>
+          <text x="526" y="751">«enum»</text>
+          <text x="1450" y="751">«trait»</text>
+        </g>
+        <g font-family="'Geist', system-ui, sans-serif" font-size="12" font-weight="600" fill="#2d3142" text-anchor="middle">
+          <text x="164" y="102">Dasypus</text>
+          <text x="164" y="278">State</text>
+          <text x="164" y="534">Confirmation</text>
+          <text x="164" y="694">PendingAction</text>
+          <text x="526" y="134">Control</text>
+          <text x="834" y="134">ScanResult&lt;T&gt;</text>
+          <text x="1142" y="146">Feature scans</text>
+          <text x="1450" y="146">trash</text>
+          <text x="526" y="394">AppItem</text>
+          <text x="526" y="558">ItemIdentity</text>
+          <text x="834" y="394" fill="#111111">CleanItem</text>
+          <text x="1142" y="406">CleanCategory</text>
+          <text x="1450" y="394">OperationResult</text>
+          <text x="526" y="766">ChatTool</text>
+          <text x="834" y="754">Conversation</text>
+          <text x="1142" y="754">BrewItem</text>
+          <text x="1450" y="766">BrewRunner</text>
+          <text x="1450" y="858">SystemBrew</text>
+        </g>
+
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#2d3142">
+          <text x="56" y="128">- state: State</text>
+          <text x="56" y="142">- surface: Surface</text>
+          <text x="56" y="156">- order: Vec&lt;usize&gt;</text>
+          <text x="56" y="196">+ new(home, surface): Self</text>
+          <text x="56" y="210">+ ui(ui, frame)  «eframe::App»</text>
+
+          <text x="56" y="304">+ section: Section</text>
+          <text x="56" y="318">+ clean_items: Vec&lt;CleanItem&gt;</text>
+          <text x="56" y="332">+ chats: Vec&lt;Conversation&gt;</text>
+          <text x="56" y="346">+ homebrew: HomebrewScan</text>
+          <text x="56" y="360">+ confirmation: Option&lt;Confirmation&gt;</text>
+          <text x="56" y="374">- control: Arc&lt;Control&gt;</text>
+          <text x="56" y="412">+ scan(section)</text>
+          <text x="56" y="426">+ cancel_scan()</text>
+          <text x="56" y="440">+ poll_worker()</text>
+          <text x="56" y="454">+ review()</text>
+          <text x="56" y="468">+ accept_confirmation()</text>
+
+          <text x="56" y="560">+ title: String</text>
+          <text x="56" y="574">+ button: String</text>
+          <text x="56" y="588">+ notes: Vec&lt;String&gt;</text>
+          <text x="56" y="602">+ moves: Vec&lt;(String, u64)&gt;</text>
+          <text x="56" y="616">+ action: PendingAction</text>
+
+          <text x="56" y="720">Items(Section)</text>
+          <text x="56" y="734">Applications</text>
+          <text x="56" y="748">Disk(Vec&lt;DiskItem&gt;, PathBuf)</text>
+          <text x="56" y="762">Homebrew(Vec&lt;BrewItem&gt;)</text>
+          <text x="56" y="776">Chats(Vec&lt;Conversation&gt;)</text>
+
+          <text x="408" y="160">- stopped: AtomicBool</text>
+          <text x="408" y="174">- checked: AtomicU64</text>
+          <text x="408" y="188">- done: AtomicUsize</text>
+          <text x="408" y="202">- total: AtomicUsize</text>
+          <text x="408" y="228">+ stop()</text>
+          <text x="408" y="242">+ is_stopped(): bool</text>
+          <text x="408" y="256">+ progress(): Progress</text>
+
+          <text x="716" y="160">+ items: Vec&lt;T&gt;</text>
+          <text x="716" y="174">+ errors: Vec&lt;String&gt;</text>
+
+          <text x="1024" y="172">+ leftovers::scan_leftovers</text>
+          <text x="1024" y="186">+ ai_leftovers::scan_ai_leftovers</text>
+          <text x="1024" y="200">+ virtual_machines::scan_virtual_machines</text>
+          <text x="1024" y="214">+ duplicates::scan_duplicates</text>
+
+          <text x="1332" y="172">+ trash_items(&amp;[CleanItem], home)</text>
+          <text x="1332" y="186">+ trash_conversations(&amp;[Conversation], home)</text>
+          <text x="1332" y="200">+ trash_apps(&amp;[AppItem], home)</text>
+          <text x="1332" y="214">+ trash_disk_items(&amp;[DiskItem], root, home)</text>
+
+          <text x="408" y="420">+ name: String</text>
+          <text x="408" y="434">+ bundle_id: Option&lt;String&gt;</text>
+          <text x="408" y="448">+ path: PathBuf</text>
+          <text x="408" y="462">+ identity: Option&lt;ItemIdentity&gt;</text>
+          <text x="408" y="476">+ related: Vec&lt;RelatedPath&gt;</text>
+
+          <text x="408" y="584">+ device: u64</text>
+          <text x="408" y="598">+ inode: u64</text>
+          <text x="408" y="612">+ parent_device: u64</text>
+          <text x="408" y="626">+ parent_inode: u64</text>
+
+          <text x="716" y="420">+ category: CleanCategory</text>
+          <text x="716" y="434">+ path: PathBuf</text>
+          <text x="716" y="448">+ bytes: u64</text>
+          <text x="716" y="462">+ selected: bool</text>
+          <text x="716" y="476">+ identity: Option&lt;ItemIdentity&gt;</text>
+          <text x="716" y="516">+ unselected(path, category, name): Self</text>
+
+          <text x="1024" y="432">Cache</text>
+          <text x="1024" y="446">Installer</text>
+          <text x="1024" y="460">BuildFolder</text>
+          <text x="1024" y="474">ContainerData</text>
+          <text x="1024" y="488">KeptCopy</text>
+          <text x="1024" y="528">+ can_move(): bool</text>
+          <text x="1024" y="542">+ label(): &amp;str</text>
+
+          <text x="1332" y="420">+ moved: usize</text>
+          <text x="1332" y="434">+ moved_paths: Vec&lt;PathBuf&gt;</text>
+          <text x="1332" y="448">+ bytes: u64</text>
+          <text x="1332" y="462">+ failures: Vec&lt;String&gt;</text>
+          <text x="1332" y="476">+ notes: Vec&lt;String&gt;</text>
+
+          <text x="408" y="792">Codex</text>
+          <text x="408" y="806">Gemini</text>
+          <text x="408" y="820">Cursor</text>
+          <text x="408" y="860">+ name(): &amp;str</text>
+          <text x="408" y="874">+ is_movable(): bool</text>
+
+          <text x="716" y="780">+ tool: ChatTool</text>
+          <text x="716" y="794">+ project: String</text>
+          <text x="716" y="808">+ main: PathBuf</text>
+          <text x="716" y="822">+ paths: Vec&lt;CleanItem&gt;</text>
+          <text x="716" y="836">+ state: ChatState</text>
+          <text x="716" y="876">+ can_move(): bool</text>
+          <text x="716" y="890">+ name(): String</text>
+
+          <text x="1024" y="780">+ kind: Kind</text>
+          <text x="1024" y="794">+ group: Group</text>
+          <text x="1024" y="808">+ name: String</text>
+          <text x="1024" y="822">+ paths: Vec&lt;PathBuf&gt;</text>
+          <text x="1024" y="836">+ protected: Option&lt;String&gt;</text>
+          <text x="1024" y="876">+ command(): Vec&lt;String&gt;</text>
+
+          <text x="1332" y="792">+ run(args: &amp;[String]): CommandOutput</text>
+
+          <text x="1332" y="884">- path: PathBuf</text>
+          <text x="1332" y="908">+ find(): Option&lt;Self&gt;</text>
+          <text x="1332" y="922">+ path(): &amp;Path</text>
+        </g>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#5a6580">
+          <text x="56" y="170">… +3 more</text>
+          <text x="56" y="388">… +38 more</text>
+          <text x="716" y="200">T: CleanItem, AppItem,</text>
+          <text x="716" y="214">Conversation, DiskItem, BrewItem</text>
+          <text x="716" y="228">HomebrewScan = ScanResult&lt;BrewItem&gt;</text>
+          <text x="1024" y="240">(home: &amp;Path, control: &amp;Control)</text>
+          <text x="1024" y="254">-&gt; ScanResult&lt;CleanItem&gt;</text>
+          <text x="1332" y="240">-&gt; OperationResult</text>
+          <text x="1332" y="254">checks each item again first</text>
+          <text x="408" y="490">… +7 more</text>
+          <text x="716" y="490" fill="#a33b1b">… +5 more</text>
+          <text x="1024" y="502">… +12 more</text>
+          <text x="408" y="834">… +25 more</text>
+          <text x="716" y="850">… +8 more</text>
+          <text x="1024" y="850">… +4 more</text>
+        </g>
+
+        <g font-family="'Instrument Serif', 'Noto Serif', serif" font-size="15" font-style="italic" fill="#4f5d75">
+          <text x="44" y="836">The library never imports</text>
+          <text x="44" y="854">the window code.</text>
+        </g>
+
+        <line x1="24" y1="1000" x2="1616" y2="1000" stroke="#2d3142" stroke-opacity="0.12"/>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#4f5d75">
+          <path d="M40 1028 H72" fill="none" stroke="#2d3142" stroke-width="1.2" marker-start="url(#class-model-cm-diamond-filled)"/>
+          <text x="80" y="1031">composition · owns</text>
+          <path d="M212 1028 H244" fill="none" stroke="#2d3142" stroke-width="1.2" marker-start="url(#class-model-cm-diamond-hollow)"/>
+          <text x="252" y="1031">aggregation · shared</text>
+          <path d="M396 1028 H427" fill="none" stroke="#2d3142" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#class-model-cm-triangle)"/>
+          <text x="436" y="1031">realization · implements</text>
+          <path d="M602 1028 H633" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#class-model-cm-open)"/>
+          <text x="642" y="1031">dependency · uses</text>
+          <path d="M770 1028 H801" fill="none" stroke="#2d3142" stroke-width="1.2" marker-end="url(#class-model-cm-triangle)"/>
+          <text x="810" y="1031">inheritance · unused</text>
+          <path d="M954 1028 H985" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#class-model-cm-open)"/>
+          <text x="994" y="1031">association · unused</text>
+          <rect x="1138" y="1021" width="28" height="14" rx="3" fill="#fbf1ed" stroke="#bf4520" stroke-width="1.2"/>
+          <text x="1174" y="1031">focal type</text>
+          <text x="1264" y="1031">unmarked box = struct</text>
+          <text x="1412" y="1031">* many · 0..1 optional</text>
+        </g>
+      </svg>

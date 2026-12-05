@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 744" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="use-cases-title use-cases-desc" id="use-cases-root">
+        <title id="use-cases-title">Dasypus use cases</title>
+        <desc id="use-cases-desc">A Mac user sees where storage goes, explores the disk map, watches system status, finds items to clear in nine cleanup views, reads the activity log, and clears selected items by moving them to the Trash, uninstalling an app, or removing Homebrew items, each after a review and a check of every item again; Finder with the Trash and Homebrew are the outside systems.</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #use-cases-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #use-cases-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #use-cases-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#use-cases-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="use-cases-uc-open" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#4f5d75" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></marker>
+          <marker id="use-cases-uc-open-accent" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#bf4520" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></marker>
+          <marker id="use-cases-uc-gen" markerWidth="14" markerHeight="14" refX="13" refY="7" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L13 7 L1 13 Z" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-linejoin="round"/></marker>
+        </defs>
+
+        <rect x="0.5" y="0.5" width="959" height="743" rx="12" fill="#f5f5f5" stroke="#bfc0c0"/>
+
+        <rect x="152" y="40" width="704" height="608" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-opacity="0.40"/>
+        <text x="172" y="66" font-family="'Geist', system-ui, sans-serif" font-size="14" font-weight="600" fill="#2d3142">Dasypus</text>
+
+        <g fill="none" stroke="#4f5d75" stroke-width="1.2">
+          <path d="M100 246 H104 Q112 246 112 238 V116 Q112 108 120 108 H200"/>
+          <path d="M100 258 H116 Q124 258 124 250 V188 Q124 180 132 180 H200"/>
+          <path d="M100 270 H128 Q136 270 136 262 V260 Q136 252 144 252 H200"/>
+          <path d="M100 282 H128 Q136 282 136 290 V316 Q136 324 144 324 H200"/>
+          <path d="M100 294 H116 Q124 294 124 302 V388 Q124 396 132 396 H200"/>
+          <path d="M100 306 H104 Q112 306 112 314 V460 Q112 468 120 468 H200"/>
+          <path d="M176 600 H98"/>
+          <path d="M832 600 H870"/>
+          <path d="M796 336 H884 Q892 336 892 344 V570"/>
+        </g>
+
+        <path d="M588 112 H484 Q476 112 476 120 V304 Q476 312 468 312 H416.5" fill="none" stroke="#5a6580" stroke-width="1" stroke-dasharray="2,3"/>
+
+        <g fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4">
+          <path d="M588 252 H528 Q520 252 520 260 V316 Q520 324 512 324 H433" marker-end="url(#use-cases-uc-open)"/>
+          <path d="M588 336 H417.5" marker-end="url(#use-cases-uc-open)"/>
+        </g>
+        <g fill="none" stroke="#bf4520" stroke-width="1.2" stroke-dasharray="5,4">
+          <path d="M416.5 456 H492 Q500 456 500 448 V416 Q500 408 508 408 H587" marker-end="url(#use-cases-uc-open-accent)"/>
+          <path d="M416.5 480 H587" marker-end="url(#use-cases-uc-open-accent)"/>
+        </g>
+
+        <g fill="none" stroke="#2d3142" stroke-width="1.2">
+          <path d="M272 576 V490.5" marker-end="url(#use-cases-uc-gen)"/>
+          <path d="M736 576 V548 Q736 540 728 540 H404 Q396 540 396 532 V485.6" marker-end="url(#use-cases-uc-gen)"/>
+          <path d="M600 600 H640" marker-end="url(#use-cases-uc-gen)"/>
+        </g>
+
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="8" letter-spacing="0.06em" text-anchor="middle">
+          <rect x="528" y="282" width="48" height="12" fill="#ffffff"/>
+          <text x="552" y="291" fill="#4f5d75">«extend»</text>
+          <rect x="476" y="344" width="48" height="12" fill="#ffffff"/>
+          <text x="500" y="353" fill="#4f5d75">«extend»</text>
+          <rect x="508" y="426" width="52" height="12" fill="#ffffff"/>
+          <text x="534" y="435" fill="#bf4520">«include»</text>
+          <rect x="494" y="488" width="52" height="12" fill="#ffffff"/>
+          <text x="520" y="497" fill="#bf4520">«include»</text>
+        </g>
+
+        <g fill="#ffffff" stroke="#2d3142" stroke-width="1.2">
+          <ellipse cx="316" cy="108" rx="116" ry="24"/>
+          <ellipse cx="316" cy="180" rx="116" ry="24"/>
+          <ellipse cx="316" cy="252" rx="116" ry="24"/>
+          <ellipse cx="316" cy="324" rx="116" ry="24"/>
+          <ellipse cx="316" cy="396" rx="116" ry="24"/>
+          <ellipse cx="316" cy="468" rx="116" ry="24"/>
+          <ellipse cx="272" cy="600" rx="96" ry="24"/>
+          <ellipse cx="504" cy="600" rx="96" ry="24"/>
+          <ellipse cx="736" cy="600" rx="96" ry="24"/>
+        </g>
+        <g fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-dasharray="4,3" stroke-opacity="0.45">
+          <ellipse cx="692" cy="252" rx="104" ry="24"/>
+          <ellipse cx="692" cy="336" rx="104" ry="24"/>
+        </g>
+        <g fill="#fbf1ed" stroke="#bf4520" stroke-width="1.2">
+          <ellipse cx="692" cy="408" rx="104" ry="24"/>
+          <ellipse cx="692" cy="480" rx="104" ry="24"/>
+        </g>
+
+        <g font-family="'Geist', system-ui, sans-serif" font-size="12" font-weight="600" fill="#2d3142" text-anchor="middle">
+          <text x="316" y="107">See where storage goes</text>
+          <text x="316" y="179">Explore the disk map</text>
+          <text x="316" y="251">Watch system status</text>
+          <text x="316" y="323">Find items to clear</text>
+          <text x="316" y="395">Read the activity log</text>
+          <text x="316" y="467" font-style="italic">Clear selected items</text>
+          <text x="272" y="599">Remove Homebrew items</text>
+          <text x="504" y="599">Uninstall an app</text>
+          <text x="736" y="599">Move items to Trash</text>
+          <text x="692" y="251">Stop a running scan</text>
+          <text x="692" y="335">Show in Finder</text>
+          <text x="692" y="407" fill="#111111">Review and confirm</text>
+          <text x="692" y="479" fill="#111111">Check each item again</text>
+        </g>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#5a6580" text-anchor="middle">
+          <text x="316" y="121">Overview · Storage</text>
+          <text x="316" y="193">Disk map</text>
+          <text x="316" y="265">System</text>
+          <text x="316" y="337">9 cleanup views</text>
+          <text x="316" y="409">Activity</text>
+          <text x="316" y="481">abstract</text>
+          <text x="272" y="613">brew uninstall</text>
+          <text x="504" y="613">Applications</text>
+          <text x="736" y="613">lists · Disk map</text>
+          <text x="692" y="265">Stop button · Esc</text>
+          <text x="692" y="349">open -R</text>
+          <text x="692" y="421" fill="#a33b1b">review dialog</text>
+          <text x="692" y="493" fill="#a33b1b">just before it moves</text>
+        </g>
+
+        <path d="M588 60 H796 L812 76 V168 H588 Z" fill="#fafafa" stroke="#2d3142" stroke-width="1" stroke-opacity="0.35"/>
+        <path d="M796 60 V76 H812" fill="none" stroke="#2d3142" stroke-width="1" stroke-opacity="0.35"/>
+        <text x="604" y="82" font-family="'Geist Mono', ui-monospace, monospace" font-size="8" font-weight="500" letter-spacing="0.18em" fill="#4f5d75">CLEANUP VIEWS</text>
+        <g font-family="'Geist', system-ui, sans-serif" font-size="10.5" fill="#2d3142">
+          <text x="604" y="102">Caches and logs</text>
+          <text x="604" y="116">Installer files</text>
+          <text x="604" y="130">Large old files</text>
+          <text x="604" y="144">Duplicate files</text>
+          <text x="604" y="158">Build folders</text>
+          <text x="708" y="102">Leftovers</text>
+          <text x="708" y="116">AI leftovers</text>
+          <text x="708" y="130">Terminal chats</text>
+          <text x="708" y="144">Virtual machines</text>
+        </g>
+
+        <g fill="none" stroke="#2d3142" stroke-width="1.5" stroke-linecap="round">
+          <circle cx="76" cy="264" r="8" fill="#ffffff"/>
+          <path d="M76 272 V296 M62 280 H90 M76 296 L64 316 M76 296 L88 316"/>
+          <circle cx="76" cy="584" r="8" fill="#ffffff"/>
+          <path d="M76 592 V616 M62 600 H90 M76 616 L64 636 M76 616 L88 636"/>
+          <circle cx="892" cy="584" r="8" fill="#ffffff"/>
+          <path d="M892 592 V616 M878 600 H906 M892 616 L880 636 M892 616 L904 636"/>
+        </g>
+        <g font-family="'Geist', system-ui, sans-serif" font-size="12" font-weight="600" fill="#2d3142" text-anchor="middle">
+          <text x="76" y="338">Mac user</text>
+          <text x="76" y="656">Homebrew</text>
+          <text x="892" y="656">Finder</text>
+        </g>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#5a6580" text-anchor="middle">
+          <text x="76" y="669">brew</text>
+          <text x="892" y="669">Trash</text>
+        </g>
+
+        <line x1="40" y1="688" x2="920" y2="688" stroke="#2d3142" stroke-opacity="0.12"/>
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#4f5d75">
+          <line x1="40" y1="716" x2="72" y2="716" stroke="#4f5d75" stroke-width="1.2"/>
+          <text x="80" y="719">association</text>
+          <path d="M184 716 H216" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#use-cases-uc-open)"/>
+          <text x="226" y="719">«include» / «extend»</text>
+          <path d="M378 716 H410" fill="none" stroke="#2d3142" stroke-width="1.2" marker-end="url(#use-cases-uc-gen)"/>
+          <text x="420" y="719">is a kind of</text>
+          <path d="M530 716 H562" fill="none" stroke="#5a6580" stroke-width="1" stroke-dasharray="2,3"/>
+          <text x="570" y="719">note</text>
+          <ellipse cx="630" cy="716" rx="16" ry="7" fill="#ffffff" stroke="#2d3142" stroke-width="1.2" stroke-dasharray="4,3" stroke-opacity="0.45"/>
+          <text x="654" y="719">optional step</text>
+          <ellipse cx="768" cy="716" rx="16" ry="7" fill="#fbf1ed" stroke="#bf4520" stroke-width="1.2"/>
+          <text x="792" y="719">safety step</text>
+        </g>
+      </svg>

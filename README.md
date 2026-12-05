@@ -21,7 +21,7 @@ Dasypus was named MacCleanUp before version 0.8.0.
 
 - **Shows where the space goes.** A storage bar splits the startup disk into macOS, apps, your files, developer tools, device backups, Mail and Messages, caches, the Trash, swap, purgeable space, and System Data. Click any part to see what it holds.
 - **Finds what is safe to clear.** Caches and logs, leftover installers, large files you have not touched in six months, and Cargo and npm build folders. It also finds duplicate files, caches of AI command-line tools, virtual machines and simulator devices.
-- **Clears saved terminal chats.** Each saved conversation of nine command-line AI assistants is one row. Move one conversation, one tool's conversations, or all of them.
+- **Clears saved terminal chats.** Each saved conversation of 17 command-line AI assistants is one row. Move one conversation, one tool's conversations, or all of them. Ten more tools keep their chats in a database, and Dasypus shows those as read-only rows.
 - **Removes unused Homebrew items.** Old versions, unused taps, cask records whose app is gone, and formulae nothing depends on. This is a real `brew uninstall`, and the review dialog says so.
 - **Uninstalls apps cleanly.** An app goes to the Trash with its exact caches and logs. Its settings and data go too, only if you tick the box.
 - **Maps any folder.** A treemap draws a folder's contents to scale, and you can open any folder in it.
@@ -40,9 +40,9 @@ Dasypus was named MacCleanUp before version 0.8.0.
 
 | Metric | Value | How to check | Date |
 | --- | --- | --- | --- |
-| Tests that pass | 159 | `cargo test --locked` | 2026-12-04 |
+| Tests that pass | 170 | `cargo test --locked` | 2026-12-04 |
 | Tests ignored by default | 10 | `cargo test --locked` | 2026-12-04 |
-| Lines of Rust | 19,626 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-12-04 |
+| Lines of Rust | 20,675 | `git ls-files -z '*.rs' \| xargs -0 awk '1' \| wc -l` | 2026-12-04 |
 | Time to measure 1.52 million entries, warm cache | 5.3 s (7.1 s in 0.5.0) | `docs/adr/0001-bulk-directory-reads.md` | 2026-12-03 |
 
 ## Install
@@ -89,7 +89,7 @@ A sidebar lists the views. Lists have a details panel on the right that shows wh
 - **Build folders:** Cargo `target` folders that contain `CACHEDIR.TAG`, and npm `node_modules` folders next to a `package.json`, anywhere in the home folder except `~/Library` and the Trash.
 - **Leftovers:** two groups, both unselected. *Startup items, program gone* are launch agents and daemons in `~/Library/LaunchAgents`, `/Library/LaunchAgents`, and `/Library/LaunchDaemons` whose program path macOS reports as not found. A program on a disk that is not connected, or in a folder Dasypus cannot open, is not reported. *Possible leftovers* are entries named after a bundle ID that no installed app uses: in `Application Support`, `Preferences`, `HTTPStorages`, `WebKit`, and `Saved Application State` in `~/Library`, in `/Library/Application Support`, and privileged helpers in `/Library/PrivilegedHelperTools` with their launch daemons. Installed apps are found in `/Applications`, `~/Applications`, and `/Library/Application Support`, including vendor folders, helpers inside app bundles, and the helpers an app declares. A name counts as used when any installed app shares its vendor prefix. Apple names, app-group names of installed apps, and names that code libraries write under their own vendor are never listed. These are guesses from names, and a command-line tool may still use one. Items in `/Library` move through Finder, which asks for an administrator password. A moved startup item that is already running stops at the next restart or log-out.
 - **AI leftovers:** caches and temporary folders of AI command-line tools, and the data of AI apps that are not installed. Each row says what rebuilds it. Dasypus never lists settings, sign-in files, memory folders, models or tool folders.
-- **Terminal chats:** one row per saved conversation, grouped by tool. The tools are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. A conversation moves with every path that belongs to it. Tick one conversation, a whole tool, or Select all. Filter the list by text or age. You cannot tick a conversation that is in use. Some tools keep chats in a database with their settings, and Dasypus shows those read-only. Dasypus does not change shared prompt-history files or a tool's own index, so a tool may still list a moved conversation.
+- **Terminal chats:** one row per saved conversation, grouped by tool. The tools whose conversations can move are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. Conversations of Pi, Qwen Code, Continue CLI, GitHub Copilot CLI, OpenHands CLI, Mistral Vibe, Qoder CLI and Codebuff can move too. A conversation moves with every path that belongs to it. Tick one conversation, a whole tool, or Select all. Filter the list by text or age. You cannot tick a conversation that is in use. OpenCode, Crush, cagent, Claude Science, Cursor editor, Kilo Code, Goose, llm, Zed and ZCode keep chats in a database with their settings. Dasypus shows those as read-only rows. Dasypus does not change shared prompt-history files or a tool's own index, so a tool may still list a moved conversation.
 - **Homebrew:** `brew cleanup`, taps with nothing installed, cask records whose app is gone, and formulae nothing depends on. Removal runs `brew uninstall`, `brew untap` or `brew cleanup` after a review dialog that shows the commands. It is not a move to the Trash, and you cannot put the item back. You cannot tick pinned items, items on a fixed protected list, or anything another formula needs.
 - **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash. Dasypus also shows Docker and OrbStack data, and never moves it.
 - **Disk map:** the items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. A sortable list is under the map. Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them. A folder is measured once with every folder below it, so opening anything inside it needs no new scan. **Measure again** discards the sizes, and a Trash operation takes the moved items out of them. A scan of the startup disk does not enter other disks or disk images; open one under `/Volumes` to measure it.
@@ -156,17 +156,20 @@ In an iCloud-synced Desktop or Documents folder, macOS can attach `FinderInfo`, 
 ## Source layout
 
 - `src/entries.rs`: bulk directory reads with an `lstat` fallback
-- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, containment, and identity checks
-- `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, the Finder fallback, and the shared uninstall preview
+- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, the item builder that most list scans share, containment, the path check that the move guards share, and identity checks
+- `src/layout.rs`: the fixed locations that several scans share, such as `/Applications` and `~/Applications`
+- `src/installed_apps.rs`: the installed apps and the bundle IDs they own, for Leftovers and AI leftovers
+- `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, including the moves of terminal chats, the Finder fallback, and the shared uninstall preview
 - `src/leftovers.rs`: startup items whose program is gone, and settings, data, or privileged helpers named after apps that are not installed
 - `src/duplicates.rs`: files with the same contents, found by length, a hash of the first 64 KB, then a full hash
 - `src/homebrew.rs`: what Homebrew can remove, the protected list, and the reviewed `brew` runs
 - `src/ai_leftovers.rs`: caches of AI command-line tools and data of AI apps that are not installed
-- `src/terminal_chats.rs`: saved conversations of command-line AI assistants, the exact path shapes that may move, and the in-use checks
+- `src/terminal_chats.rs`: saved conversations of command-line AI assistants, one description for each tool with the exact path shapes that may move, and the in-use checks
 - `src/virtual_machines.rs`: virtual machine bundles, simulator devices, and Docker and OrbStack data
 - `src/system.rs`: macOS system metrics, volume use, the storage breakdown, Trash size, and local snapshots
 - `src/model.rs`: the item types that the library and the window share, and size formatting
 - `src/lib.rs`: the library's module list
+- `src/test_support.rs`: the fixture home folder, scratch folders, and the `du` size check that the tests share, in a file that only test builds include
 - `src/gui/state.rs`: views, background jobs, selection, review dialogs, and the activity log, independent of drawing
 - `src/gui/mod.rs`: window layout, views, dialogs, and headless interface tests
 - `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
@@ -175,73 +178,86 @@ In an iCloud-synced Desktop or Documents folder, macOS can attach `FinderInfo`, 
 - `src/main.rs`: command-line flags and window setup
 - `docs/adr/`: one record for each design decision. [docs/README.md](docs/README.md) lists them.
 
+## Design
+
+The use case diagram shows what a Mac user can do in Dasypus, and where Finder and Homebrew come in.
+
+![UML use case diagram: a Mac user sees storage, explores the disk map, watches system status, finds items to clear in nine cleanup views, reads the activity log, and clears selected items (move to Trash, uninstall an app, or remove Homebrew items), each after a review and a check of every item again, with Finder and Homebrew as outside systems.](docs/images/use-cases.png)
+
+The class diagram shows the main types and how a scan result turns into a reviewed move.
+
+![UML class diagram of Dasypus: the window's State starts scans that return a ScanResult of CleanItems, each with a CleanCategory and an optional ItemIdentity, the user confirms a PendingAction, and the trash functions check each item again and return an OperationResult, while terminal chats and Homebrew items have their own types and the window depends on the library, never the reverse.](docs/images/class-model.png)
+
 <!-- diagrams:start -->
 ## Project map
 
 Dasypus has two parts: a library that finds, sizes and guards files, and an egui window that drives it. The window is part of the binary, so the library does not depend on the interface.
 
-- src/scanner.rs has the most incoming links, 11, and src/model.rs has 10. src/scanner.rs holds the path guards and identity checks that src/trash.rs runs before every move.
+- src/scanner.rs has the most incoming links, 13, and src/model.rs has 10. src/scanner.rs holds the shared path check, the identity checks and the guards for the older views, and src/trash.rs runs them before every move.
 - Only src/trash.rs moves anything to the Trash. The window reaches it through accept_confirmation in src/gui/state.rs.
 - Version 0.7.0 added one file for each new view. src/trash.rs calls the guard in four of them before a move. The fifth, src/homebrew.rs, moves nothing to the Trash: it runs brew, and it checks each item again before the run.
-- src/gui/mod.rs is the largest file and the most changed, at 5,170 lines and 10 commits.
+- src/gui/mod.rs is the largest file and the most changed, at 5,180 lines and 13 commits.
 
 ### Architecture
 
-src/main.rs is the only entry point. It hands everything to the Core layer, which holds both the library and the window. Tooling is the two build scripts. The two Vendored files are not borrowed code. They are one-line stubs in the test fixture's node_modules folders, so the build-folder search has something to find.
+src/main.rs is the only entry point. It hands everything to the Core layer, which holds both the library and the window. Tests is src/test_support.rs, the shared helpers of the test modules inside the Core files, and only test builds include it. Tooling is the two build scripts. The two Vendored files are not borrowed code. They are one-line stubs in the test fixture's node_modules folders, so the build-folder search has something to find.
 
 ```mermaid
 flowchart TD
-  L0["Entry points<br/>1 file"]
-  L1["Tooling<br/>2 files"]
-  L2["Vendored<br/>2 files"]
-  L3["Core<br/>17 files"]
-  L0 -->|1| L3
+  L0["Core<br/>19 files"]
+  L1["Entry points<br/>1 file"]
+  L2["Tooling<br/>2 files"]
+  L3["Vendored<br/>2 files"]
+  L4["Tests<br/>1 file"]
+  L0 -->|10| L4
+  L1 -->|1| L0
+  L4 -->|1| L0
 ```
 
 ### Dependencies
 
 src/scanner.rs is the file that most others depend on. src/trash.rs calls the guard and identity functions in src/scanner.rs before each move.
 
-11 of 18 files: the most connected ones, test files left out, joined by the 10 strongest of the 49 links between them.
+11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 49 links between them.
 
 ```mermaid
 flowchart LR
-  subgraph G1["Core"]
+  subgraph G0["Core"]
     direction TB
-    N0["trash.rs"]
-    N1["scanner.rs"]
-    N2["mod.rs"]
-    N3["state.rs"]
-    N4["lib.rs"]
-    N6["ai_leftovers.rs"]
-    N7["leftovers.rs"]
+    N0["scanner.rs"]
+    N1["trash.rs"]
+    N2["lib.rs"]
+    N3["mod.rs"]
+    N4["state.rs"]
+    N7["ai_leftovers.rs"]
     N8["terminal_chats.rs"]
-    N9["duplicates.rs"]
-    N10["virtual_machines.rs"]
-    N11["homebrew.rs"]
+    N9["leftovers.rs"]
+    N10["duplicates.rs"]
+    N11["virtual_machines.rs"]
+    N12["homebrew.rs"]
   end
-  N0 --> N1
-  N2 --> N1
-  N3 --> N1
-  N4 --> N1
-  N6 --> N1
-  N7 --> N1
-  N8 --> N1
-  N9 --> N1
-  N10 --> N1
-  N11 --> N1
+  N1 --> N0
+  N2 --> N0
+  N3 --> N0
+  N4 --> N0
+  N7 --> N0
+  N8 --> N0
+  N9 --> N0
+  N10 --> N0
+  N11 --> N0
+  N12 --> N0
 ```
 
 ### Composition
 
-75 files, 26325 lines.
+78 files, 27403 lines.
 
 | Language | Files | Lines |
 |---|---:|---:|
-| Rust | 18 | 19626 |
+| Rust | 21 | 20675 |
 | Lockfile | 1 | 4697 |
 | JSON | 3 | 982 |
-| Docs | 15 | 686 |
+| Docs | 15 | 715 |
 | Shell | 2 | 155 |
 | Other | 29 | 104 |
 | TOML | 1 | 40 |
@@ -249,31 +265,31 @@ flowchart LR
 
 ### History
 
-The history is short. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
+The history is short, and its dates are in UTC, so the last commit shows as 2026-12-05. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
 
-22 commits, 2026-11-23 to 2026-12-04.
+29 commits, 2026-11-23 to 2026-12-05.
 
 | Hotspot | Commits | Lines |
 |---|---:|---:|
-| `src/gui/mod.rs` | 10 | 5176 |
-| `src/gui/state.rs` | 8 | 2443 |
-| `src/scanner.rs` | 6 | 2152 |
-| `src/system.rs` | 8 | 869 |
-| `src/homebrew.rs` | 2 | 2649 |
-| `src/terminal_chats.rs` | 2 | 1923 |
-| `src/trash.rs` | 7 | 524 |
-| `src/leftovers.rs` | 3 | 839 |
+| `src/gui/mod.rs` | 13 | 5180 |
+| `src/gui/state.rs` | 11 | 2445 |
+| `src/scanner.rs` | 10 | 2119 |
+| `src/terminal_chats.rs` | 7 | 2920 |
+| `src/homebrew.rs` | 6 | 2628 |
+| `src/system.rs` | 11 | 869 |
+| `src/trash.rs` | 11 | 533 |
+| `src/ai_leftovers.rs` | 7 | 804 |
 
 | Changed together | Commits | Linked in code |
 |---|---:|---|
-| `src/gui/mod.rs` + `src/gui/state.rs` | 8 | yes |
-| `src/gui/mod.rs` + `src/system.rs` | 7 | yes |
-| `src/gui/state.rs` + `src/system.rs` | 7 | yes |
-| `scripts/build-app.sh` + `src/gui/mod.rs` | 6 | no |
-| `scripts/build-app.sh` + `src/gui/state.rs` | 6 | no |
-| `scripts/build-app.sh` + `src/system.rs` | 6 | no |
-| `src/scanner.rs` + `src/trash.rs` | 6 | yes |
-| `src/gui/mod.rs` + `src/scanner.rs` | 5 | yes |
+| `src/gui/mod.rs` + `src/gui/state.rs` | 10 | yes |
+| `src/scanner.rs` + `src/trash.rs` | 10 | yes |
+| `src/gui/mod.rs` + `src/system.rs` | 8 | yes |
+| `src/gui/state.rs` + `src/system.rs` | 8 | yes |
+| `src/scanner.rs` + `src/system.rs` | 8 | yes |
+| `src/system.rs` + `src/trash.rs` | 8 | no |
+| `scripts/build-app.sh` + `src/gui/mod.rs` | 7 | no |
+| `scripts/build-app.sh` + `src/gui/state.rs` | 7 | no |
 
 <!-- diagrams:end -->
 
