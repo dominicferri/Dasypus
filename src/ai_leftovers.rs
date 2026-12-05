@@ -1,19 +1,27 @@
 //! AI leftovers: caches and temporary files of AI tools, and data of AI
 //! apps that are not installed.
 
+use crate::homebrew::{brew_trust_problem, CommandOutput, PASSED_ENV};
 use crate::installed_apps::{app_roots, installed_owners, running_bundle, Owners};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
     Found, ScanResult,
 };
+use crate::system::process_commands;
 use crate::terminal_chats::chat_store_roots;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+/// Reads the command lines of the running processes; None when they could
+/// not be read.
+pub type ProcessList = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 
 /// Where the scan looks. Production values come from `for_home`; tests pass
 /// fixture folders.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct AiRoots {
     /// Home folder that the known cache and app data paths are relative to.
     pub home: PathBuf,
@@ -21,6 +29,9 @@ struct AiRoots {
     pub app_roots: Vec<PathBuf>,
     /// Bundles that count as installed wherever they are.
     pub extra_bundles: Vec<PathBuf>,
+    /// Reads the command lines of the running processes; None when they
+    /// could not be read.
+    pub processes: ProcessList,
 }
 
 impl AiRoots {
@@ -30,52 +41,149 @@ impl AiRoots {
             home: home.to_path_buf(),
             app_roots: app_roots(home),
             extra_bundles: running_bundle().into_iter().collect(),
+            processes: Arc::new(process_commands),
         }
     }
 }
 
-const CACHES: [(&str, &str); 10] = [
-    (
-        ".cache/uv",
-        "Package cache for uv. Packages download again when needed.",
-    ),
-    (
-        ".npm/_npx",
-        "npx cache. Tools started with npx, including MCP servers, start slowly the first time.",
-    ),
-    (
-        ".codex/.tmp",
-        "Temporary files Codex left behind. Codex makes new ones when it needs them.",
-    ),
-    (
-        ".codex/tmp",
-        "Temporary files Codex left behind. Codex makes new ones when it needs them.",
-    ),
-    (
-        ".codex/cache",
-        "Codex cache. Codex fills it again as it runs.",
-    ),
-    (
-        ".cache/whisper",
-        "Downloaded Whisper speech models. Whisper downloads them again the next time it runs.",
-    ),
-    (
-        ".cache/torch",
-        "PyTorch download cache. PyTorch downloads the files again when it needs them.",
-    ),
-    (
-        "Library/Caches/claude-cli-nodejs",
-        "Cache and logs of the Claude command-line tool. It makes them again as it runs.",
-    ),
-    (
-        "Library/Application Support/Claude/Cache",
-        "Cache of the Claude desktop app. The app makes it again when it needs it.",
-    ),
-    (
-        ".firecrawl",
-        "Saved copies of web pages from Firecrawl. Scraping the pages again makes new copies.",
-    ),
+struct Prune {
+    tool: &'static str,
+    candidates: &'static [&'static str],
+    args: &'static [&'static str],
+    trailing: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+}
+
+const UV_PRUNE: Prune = Prune {
+    tool: "uv",
+    candidates: &[
+        "/opt/homebrew/bin/uv",
+        "/usr/local/bin/uv",
+        "~/.local/bin/uv",
+        "~/.cargo/bin/uv",
+    ],
+    args: &["cache", "prune", "--cache-dir"],
+    trailing: &["--no-config"],
+    env: &[("UV_LOCK_TIMEOUT", "30")],
+};
+
+const PRUNE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+struct AiCache {
+    relative: &'static str,
+    reason: &'static str,
+    owners: &'static [&'static str],
+    prune: Option<&'static Prune>,
+}
+
+const CODEX: &[&str] = &["codex", "Codex"];
+
+// ADR-0010: AI cache in-use check and prune
+const CACHES: [AiCache; 10] = [
+    AiCache {
+        relative: ".cache/uv",
+        reason: "Package cache for uv. Packages download again when needed.",
+        owners: &["uv", "uvx"],
+        prune: Some(&UV_PRUNE),
+    },
+    AiCache {
+        relative: ".npm/_npx",
+        reason:
+            "npx cache. Tools started with npx, including MCP servers, start slowly the first time.",
+        owners: &["npx", "npm"],
+        prune: None,
+    },
+    AiCache {
+        relative: ".codex/.tmp",
+        reason: "Temporary files Codex left behind. Codex makes new ones when it needs them.",
+        owners: CODEX,
+        prune: None,
+    },
+    AiCache {
+        relative: ".codex/tmp",
+        reason: "Temporary files Codex left behind. Codex makes new ones when it needs them.",
+        owners: CODEX,
+        prune: None,
+    },
+    AiCache {
+        relative: ".codex/cache",
+        reason: "Codex cache. Codex fills it again as it runs.",
+        owners: CODEX,
+        prune: None,
+    },
+    AiCache {
+        relative: ".cache/whisper",
+        reason:
+            "Downloaded Whisper speech models. Whisper downloads them again the next time it runs.",
+        owners: &["whisper"],
+        prune: None,
+    },
+    AiCache {
+        relative: ".cache/torch",
+        reason: "PyTorch download cache. PyTorch downloads the files again when it needs them.",
+        owners: &[],
+        prune: None,
+    },
+    AiCache {
+        relative: "Library/Caches/claude-cli-nodejs",
+        reason: "Cache and logs of the Claude command-line tool. It makes them again as it runs.",
+        owners: &["claude"],
+        prune: None,
+    },
+    AiCache {
+        relative: "Library/Application Support/Claude/Cache",
+        reason: "Cache of the Claude desktop app. The app makes it again when it needs it.",
+        owners: &["Claude"],
+        prune: None,
+    },
+    AiCache {
+        relative: ".firecrawl",
+        reason:
+            "Saved copies of web pages from Firecrawl. Scraping the pages again makes new copies.",
+        owners: &["firecrawl"],
+        prune: None,
+    },
 ];
+
+const INTERPRETERS: [&str; 4] = ["node", "bun", "deno", "python"];
+
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn program_names(command: &str) -> impl Iterator<Item = &str> {
+    let mut words = command.split_whitespace().map(base_name);
+    let first = words.next();
+    let interpreted =
+        first.is_some_and(|first| INTERPRETERS.iter().any(|name| first.starts_with(name)));
+    let second = words.next().filter(|_| interpreted);
+    first.into_iter().chain(second)
+}
+
+fn names_path_inside(command: &str, folder: &str) -> bool {
+    let command = command.to_lowercase();
+    command.match_indices(folder).any(|(at, _)| {
+        command[at + folder.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| next == '/' || next.is_whitespace())
+    })
+}
+
+fn cache_in_use(cache: &AiCache, path: &Path, processes: Option<&[String]>) -> bool {
+    let Some(processes) = processes else {
+        return true;
+    };
+    let folder = path.to_string_lossy().to_lowercase();
+    processes.iter().any(|command| {
+        program_names(command).any(|name| cache.owners.contains(&name))
+            || names_path_inside(command, &folder)
+    })
+}
+
+fn cache_for(relative: &Path) -> Option<&'static AiCache> {
+    CACHES.iter().find(|cache| same(cache.relative, relative))
+}
 
 struct AiApp {
     name: &'static str,
@@ -213,7 +321,7 @@ fn is_protected(relative: &Path) -> bool {
 fn chat_store_roots_kept() -> impl Iterator<Item = PathBuf> {
     let listed: Vec<PathBuf> = CACHES
         .iter()
-        .map(|(listed, _)| *listed)
+        .map(|cache| cache.relative)
         .chain(AI_APPS.iter().flat_map(|app| app.data.iter().copied()))
         .map(|listed| PathBuf::from(listed.to_lowercase()))
         .collect();
@@ -271,6 +379,20 @@ pub fn scan_ai_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem
     scan_ai_leftovers_in(&AiRoots::for_home(home), control)
 }
 
+/// Runs `scan_ai_leftovers_in` with the production roots for `home`, reading
+/// the running processes with `processes`.
+pub fn scan_ai_leftovers_with(
+    home: &Path,
+    processes: ProcessList,
+    control: &Control,
+) -> ScanResult<CleanItem> {
+    let roots = AiRoots {
+        processes,
+        ..AiRoots::for_home(home)
+    };
+    scan_ai_leftovers_in(&roots, control)
+}
+
 /// Lists the known AI caches and data of AI apps that are not installed,
 /// largest first. Nothing is selected. Saved conversations are listed in
 /// the Terminal chats section instead.
@@ -287,10 +409,16 @@ fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanI
         );
     };
 
-    for (relative, reason) in CACHES {
-        let path = home.join(relative);
+    let processes = (roots.processes)();
+    for cache in &CACHES {
+        let path = home.join(cache.relative);
         if listable(&path, home).is_some() {
-            add(path, CleanCategory::AiCache, reason.to_string());
+            let category = if cache_in_use(cache, &path, processes.as_deref()) {
+                CleanCategory::AiCacheInUse
+            } else {
+                CleanCategory::AiCache
+            };
+            add(path, category, cache.reason.to_string());
         }
     }
 
@@ -330,11 +458,229 @@ fn is_safe_ai_leftover_path_in(path: &Path, category: CleanCategory, roots: &AiR
         return false;
     };
     match category {
-        CleanCategory::AiCache => CACHES.iter().any(|(listed, _)| same(listed, &relative)),
+        CleanCategory::AiCache => cache_for(&relative)
+            .is_some_and(|cache| !cache_in_use(cache, path, (roots.processes)().as_deref())),
         CleanCategory::AiAppData => {
             missing_app_for(&relative, roots, &Control::default()).is_some()
         }
         _ => false,
+    }
+}
+
+/// A prune command ready to run: the trusted tool, its arguments, and the
+/// cache folder it works on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PruneCommand {
+    /// Name of the tool, as shown to people.
+    pub tool: &'static str,
+    /// The tool's executable, found in its fixed list and trusted.
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The cache folder the tool prunes.
+    pub cache: PathBuf,
+    env: &'static [(&'static str, &'static str)],
+}
+
+impl PruneCommand {
+    /// The command as it reads in a terminal.
+    pub fn command_line(&self) -> String {
+        std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The warning the review shows before the command runs.
+    pub fn warning(&self) -> String {
+        format!(
+            "This runs {tool}'s own prune command. {tool} removes the cache entries it no longer needs itself. They do not go to the Trash, and Put Back will not work.",
+            tool = self.tool
+        )
+    }
+}
+
+/// Finds and runs prune tools. Tests pass a fake.
+pub trait PruneRunner: Send + Sync {
+    /// The first of `candidates` that is a file and passes the ownership
+    /// check, or why there is none.
+    fn find(&self, tool: &str, candidates: &[PathBuf]) -> Result<PathBuf, String>;
+    /// Runs the command and returns what it printed.
+    fn run(&self, command: &PruneCommand) -> CommandOutput;
+}
+
+/// Finds tools owned by this user or root and runs them directly, never
+/// through a shell.
+pub struct SystemPrune {
+    uid: u32,
+}
+
+impl Default for SystemPrune {
+    fn default() -> Self {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        Self { uid }
+    }
+}
+
+impl PruneRunner for SystemPrune {
+    fn find(&self, tool: &str, candidates: &[PathBuf]) -> Result<PathBuf, String> {
+        let mut problems = Vec::new();
+        for path in candidates.iter().filter(|path| path.is_file()) {
+            match brew_trust_problem(path, self.uid) {
+                None => return Ok(path.clone()),
+                Some(problem) => problems.push(format!(
+                    "Dasypus did not use the {tool} at {}: {problem}",
+                    path.display()
+                )),
+            }
+        }
+        if problems.is_empty() {
+            let places: Vec<String> = candidates
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            Err(format!(
+                "{tool} was not found. Dasypus looks for it at {}.",
+                places.join(", ")
+            ))
+        } else {
+            Err(problems.join(" "))
+        }
+    }
+
+    fn run(&self, command: &PruneCommand) -> CommandOutput {
+        match prune_process(command).output() {
+            Ok(output) => CommandOutput {
+                success: output.status.success(),
+                code: output.status.code(),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Err(error) => CommandOutput {
+                stderr: format!("{} did not start: {error}", command.tool),
+                ..CommandOutput::default()
+            },
+        }
+    }
+}
+
+fn prune_process(command: &PruneCommand) -> Command {
+    let mut process = Command::new(&command.program);
+    process.args(&command.args).env_clear().stdin(Stdio::null());
+    for name in PASSED_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            process.env(name, value);
+        }
+    }
+    process
+        .env("PATH", PRUNE_PATH)
+        .envs(command.env.iter().copied());
+    process
+}
+
+/// The prune command for the cache at `path`: None when the path is not a
+/// listed cache or its tool has no prune command, and the reason when the
+/// tool is not found or not trusted.
+pub fn prune_command(
+    path: &Path,
+    home: &Path,
+    runner: &dyn PruneRunner,
+) -> Option<Result<PruneCommand, String>> {
+    let relative = listable(path, home)?;
+    let prune = cache_for(&relative)?.prune?;
+    let candidates: Vec<PathBuf> = prune
+        .candidates
+        .iter()
+        .map(|candidate| match candidate.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(candidate),
+        })
+        .collect();
+    Some(runner.find(prune.tool, &candidates).map(|program| {
+        PruneCommand {
+            tool: prune.tool,
+            program,
+            args: prune
+                .args
+                .iter()
+                .map(|arg| arg.to_string())
+                .chain(std::iter::once(path.to_string_lossy().into_owned()))
+                .chain(prune.trailing.iter().map(|arg| arg.to_string()))
+                .collect(),
+            cache: path.to_path_buf(),
+            env: prune.env,
+        }
+    }))
+}
+
+const TOOL_TEXT_CHARS: usize = 160;
+
+/// What one prune run did, for the status bar and Activity.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PruneReport {
+    /// The command line that ran, or that was refused.
+    pub command: String,
+    pub success: bool,
+    /// The tool's last line of output or error, or why it did not run, with
+    /// control characters removed and cut to 160 characters.
+    pub text: String,
+}
+
+fn tool_text(output: &CommandOutput) -> String {
+    let line = output
+        .stdout
+        .lines()
+        .chain(output.stderr.lines())
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    if clean.chars().count() > TOOL_TEXT_CHARS {
+        format!(
+            "{}…",
+            clean.chars().take(TOOL_TEXT_CHARS).collect::<String>()
+        )
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Checks the reviewed command again right before it runs: the cache must
+/// still be a listed, prunable cache, and the tool must still be found at the
+/// same trusted path. Then runs it once.
+pub fn run_prune(reviewed: &PruneCommand, home: &Path, runner: &dyn PruneRunner) -> PruneReport {
+    let refused = |text: String| PruneReport {
+        command: reviewed.command_line(),
+        success: false,
+        text,
+    };
+    let current = match prune_command(&reviewed.cache, home, runner) {
+        None => {
+            return refused(format!(
+                "{} is no longer a cache Dasypus prunes.",
+                reviewed.cache.display()
+            ))
+        }
+        Some(Err(reason)) => return refused(reason),
+        Some(Ok(current)) => current,
+    };
+    if current != *reviewed {
+        return refused(format!(
+            "The command changed since the review. It is now: {}",
+            current.command_line()
+        ));
+    }
+    let output = runner.run(&current);
+    let text = tool_text(&output);
+    PruneReport {
+        command: current.command_line(),
+        success: output.success,
+        text: match (text.is_empty(), output.code) {
+            (false, _) => text,
+            (true, Some(code)) => format!("exit {code}"),
+            (true, None) => "did not finish".to_string(),
+        },
     }
 }
 
@@ -445,6 +791,7 @@ mod tests {
             home,
             app_roots: vec![apps],
             extra_bundles: Vec::new(),
+            processes: Arc::new(|| Some(Vec::new())),
         };
         (fixture, roots)
     }
@@ -718,7 +1065,7 @@ mod tests {
         );
         let listed = CACHES
             .iter()
-            .map(|(listed, _)| *listed)
+            .map(|cache| cache.relative)
             .chain(AI_APPS.iter().flat_map(|app| app.data.iter().copied()));
         for listed in listed {
             let relative = PathBuf::from(listed.to_lowercase());
@@ -769,6 +1116,405 @@ mod tests {
         for item in &items {
             assert!(fs::symlink_metadata(&item.path).is_ok());
         }
+    }
+
+    fn cache(relative: &str) -> &'static AiCache {
+        cache_for(Path::new(&relative.to_lowercase())).unwrap()
+    }
+
+    fn running(commands: &[&str]) -> Vec<String> {
+        commands.iter().map(|command| command.to_string()).collect()
+    }
+
+    const HOME: &str = "/Users/me";
+
+    fn in_use(relative: &str, commands: &[&str]) -> bool {
+        let path = Path::new(HOME).join(relative);
+        cache_in_use(cache(relative), &path, Some(&running(commands)))
+    }
+
+    #[test]
+    fn a_cache_is_in_use_while_a_process_of_its_owner_runs() {
+        let codex_daemon = "/Users/me/.codex/packages/app-server-daemon/releases/0.174.0/bin/codex app-server daemon";
+        for relative in [".codex/.tmp", ".codex/tmp", ".codex/cache"] {
+            assert!(in_use(relative, &[codex_daemon]), "{relative}");
+            assert!(in_use(relative, &["node /opt/homebrew/bin/codex exec"]));
+            assert!(in_use(
+                relative,
+                &["/Applications/Codex.app/Contents/MacOS/Codex"]
+            ));
+        }
+        assert!(in_use(
+            ".cache/uv",
+            &["/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9"]
+        ));
+        assert!(in_use(".cache/uv", &["uvx ruff"]));
+        assert!(in_use(".npm/_npx", &["npm exec context7-mcp"]));
+        assert!(in_use("Library/Caches/claude-cli-nodejs", &["claude"]));
+        assert!(in_use(
+            "Library/Caches/claude-cli-nodejs",
+            &["claude --settings {\"a\":1}"]
+        ));
+        assert!(in_use(
+            "Library/Application Support/Claude/Cache",
+            &["/Applications/Claude.app/Contents/MacOS/Claude"]
+        ));
+        assert!(in_use(
+            "Library/Application Support/Claude/Cache",
+            &["/Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer) --type=renderer"]
+        ));
+        assert!(in_use(
+            ".cache/whisper",
+            &["/usr/bin/python3 /Users/me/.local/bin/whisper talk.mp3"]
+        ));
+        assert!(in_use(
+            ".firecrawl",
+            &["node /opt/homebrew/bin/firecrawl scrape https://example.com"]
+        ));
+        assert!(
+            !in_use("Library/Application Support/Claude/Cache", &["claude"]),
+            "the command-line tool does not use the desktop app's cache"
+        );
+    }
+
+    #[test]
+    fn a_cache_is_in_use_while_a_process_names_a_path_inside_it() {
+        assert!(in_use(
+            ".npm/_npx",
+            &["/opt/homebrew/Cellar/node/26.13.0_2/bin/node /Users/me/.npm/_npx/4c14ca9d614c46a6/node_modules/chrome-devtools-mcp/build/src/main.js --parent-pid=1"]
+        ));
+        assert!(in_use(
+            ".cache/uv",
+            &["/Users/me/.cache/uv/archive-v0/qqlX/bin/python /Users/me/.cache/uv/archive-v0/qqlX/bin/mcp-for-blender"]
+        ));
+        assert!(in_use(
+            ".cache/torch",
+            &["/usr/bin/python3 /Users/ME/.CACHE/TORCH/hub/run.py"]
+        ));
+        assert!(in_use(
+            ".firecrawl",
+            &["/usr/bin/tail -f /Users/me/.firecrawl"]
+        ));
+        assert!(in_use(
+            ".codex/tmp",
+            &["/bin/zsh /Users/me/.codex/tmp/arg0/run.sh"]
+        ));
+    }
+
+    #[test]
+    fn a_cache_is_free_when_nothing_running_uses_it() {
+        let unrelated = [
+            "/sbin/launchd",
+            "/usr/bin/vim /tmp/codex",
+            "/bin/zsh -c uv-like",
+            "node /Users/me/.npm/_npx-old/x.js",
+            "/usr/bin/python3 /Users/me/.cache/uvx/run.py",
+            "/usr/bin/python3 /Users/me/.cache/torch-notes.txt",
+            "/Applications/Claude.app/Contents/MacOS/Claude",
+        ];
+        for cache in &CACHES {
+            let expected = cache.relative == "Library/Application Support/Claude/Cache";
+            assert_eq!(
+                in_use(cache.relative, &unrelated),
+                expected,
+                "{}",
+                cache.relative
+            );
+            assert!(!in_use(cache.relative, &[]), "{}", cache.relative);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_process_list_puts_every_cache_in_use() {
+        let (_fixture, mut roots) = build_home();
+        roots.processes = Arc::new(|| None);
+        let result = scan_ai_leftovers_in(&roots, &Control::default());
+        assert!(listed(&result, CleanCategory::AiCache).is_empty());
+        assert_eq!(listed(&result, CleanCategory::AiCacheInUse).len(), 7);
+        assert_eq!(listed(&result, CleanCategory::AiAppData).len(), 2);
+        for item in result
+            .items
+            .iter()
+            .filter(|item| item.category == CleanCategory::AiCacheInUse)
+        {
+            assert!(!item.category.can_move() && !item.selected, "{}", item.name);
+            assert!(item.bytes > 0, "{} keeps its size", item.name);
+            for category in [CleanCategory::AiCache, CleanCategory::AiCacheInUse] {
+                assert!(
+                    !is_safe_ai_leftover_path_in(&item.path, category, &roots),
+                    "{} as {category:?}",
+                    item.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_lists_an_in_use_cache_and_the_move_guard_checks_again() {
+        let (_fixture, mut roots) = build_home();
+        let home = roots.home.to_string_lossy().into_owned();
+        let npx = format!("node {home}/.npm/_npx/1234/node_modules/.bin/context7-mcp");
+        roots.processes = Arc::new(move || Some(vec![npx.clone(), "codex".to_string()]));
+        let result = scan_ai_leftovers_in(&roots, &Control::default());
+        assert_eq!(
+            listed(&result, CleanCategory::AiCacheInUse),
+            ["~/.codex/cache", "~/.codex/tmp", "~/.npm/_npx"]
+        );
+        assert_eq!(
+            listed(&result, CleanCategory::AiCache),
+            [
+                "~/.cache/uv",
+                "~/.firecrawl",
+                "~/Library/Application Support/Claude/Cache",
+                "~/Library/Caches/claude-cli-nodejs",
+            ]
+        );
+
+        let uv = roots.home.join(".cache/uv");
+        assert!(is_safe_ai_leftover_path_in(
+            &uv,
+            CleanCategory::AiCache,
+            &roots
+        ));
+        let mut started = roots.clone();
+        started.processes = Arc::new(|| Some(vec!["/opt/homebrew/bin/uv run x.py".to_string()]));
+        assert!(
+            !is_safe_ai_leftover_path_in(&uv, CleanCategory::AiCache, &started),
+            "uv started after the scan"
+        );
+        let mut unreadable = roots.clone();
+        unreadable.processes = Arc::new(|| None);
+        assert!(!is_safe_ai_leftover_path_in(
+            &uv,
+            CleanCategory::AiCache,
+            &unreadable
+        ));
+    }
+
+    struct FakePrune {
+        found: Result<PathBuf, String>,
+        output: CommandOutput,
+        runs: Mutex<Vec<PruneCommand>>,
+    }
+
+    impl FakePrune {
+        fn new(found: Result<PathBuf, String>, output: CommandOutput) -> Self {
+            Self {
+                found,
+                output,
+                runs: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PruneRunner for FakePrune {
+        fn find(&self, tool: &str, candidates: &[PathBuf]) -> Result<PathBuf, String> {
+            assert_eq!(tool, "uv");
+            assert_eq!(candidates.len(), 4);
+            self.found.clone()
+        }
+
+        fn run(&self, command: &PruneCommand) -> CommandOutput {
+            self.runs.lock().unwrap().push(command.clone());
+            self.output.clone()
+        }
+    }
+
+    #[test]
+    fn prune_is_offered_only_for_a_cache_whose_tool_has_a_prune_command() {
+        let (_fixture, roots) = build_home();
+        let home = &roots.home;
+        let uv = PathBuf::from("/opt/homebrew/bin/uv");
+        let runner = FakePrune::new(Ok(uv.clone()), CommandOutput::default());
+        let cache = home.join(".cache/uv");
+        let command = prune_command(&cache, home, &runner).unwrap().unwrap();
+        assert_eq!(command.program, uv);
+        assert_eq!(
+            command.args,
+            [
+                "cache",
+                "prune",
+                "--cache-dir",
+                &*cache.to_string_lossy(),
+                "--no-config"
+            ]
+        );
+        assert_eq!(
+            command.command_line(),
+            format!(
+                "/opt/homebrew/bin/uv cache prune --cache-dir {} --no-config",
+                cache.display()
+            )
+        );
+        assert!(command.warning().contains("do not go to the Trash"));
+        for other in [
+            ".npm/_npx",
+            ".codex/tmp",
+            ".codex/cache",
+            ".firecrawl",
+            "Library/Caches/claude-cli-nodejs",
+            "Library/Application Support/Claude/Cache",
+            ".cache/torch",
+            ".cache/whisper",
+            ".cache",
+            ".claude",
+        ] {
+            assert!(
+                prune_command(&home.join(other), home, &runner).is_none(),
+                "{other}"
+            );
+        }
+        assert_eq!(
+            CACHES.iter().filter(|cache| cache.prune.is_some()).count(),
+            1
+        );
+        let missing = FakePrune::new(
+            Err("uv was not found.".to_string()),
+            CommandOutput::default(),
+        );
+        assert_eq!(
+            prune_command(&cache, home, &missing),
+            Some(Err("uv was not found.".to_string()))
+        );
+        assert!(runner.runs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_uv_owned_by_this_user_or_root_is_trusted() {
+        let folder = crate::test_support::unique_scratch("ai-prune-tools");
+        let uv = folder.join("uv");
+        fs::write(&uv, "#!/bin/sh\n").unwrap();
+        let link = folder.join("uv-link");
+        std::os::unix::fs::symlink(&uv, &link).unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let me = unsafe { libc::getuid() };
+        let mine = SystemPrune { uid: me };
+        let someone_else = SystemPrune { uid: me + 1 };
+        let missing = folder.join("absent/uv");
+        assert_eq!(
+            mine.find("uv", &[missing.clone(), uv.clone()]),
+            Ok(uv.clone())
+        );
+        assert_eq!(
+            mine.find("uv", std::slice::from_ref(&link)),
+            Ok(link.clone())
+        );
+        let refused = someone_else.find("uv", &[link]).unwrap_err();
+        assert!(refused.contains("owned by another user"), "{refused}");
+        assert!(
+            refused.contains(&*uv.to_string_lossy()),
+            "symlink resolved: {refused}"
+        );
+        let absent = mine.find("uv", &[missing]).unwrap_err();
+        assert!(absent.starts_with("uv was not found."), "{absent}");
+        assert!(
+            mine.find("uv", std::slice::from_ref(&folder)).is_err(),
+            "a folder is not a tool"
+        );
+    }
+
+    #[test]
+    fn the_prune_process_has_a_cleared_environment_and_separate_arguments() {
+        let command = PruneCommand {
+            tool: "uv",
+            program: PathBuf::from("/opt/homebrew/bin/uv"),
+            args: running(&[
+                "cache",
+                "prune",
+                "--cache-dir",
+                "/Users/me/.cache/uv; rm -rf ~",
+                "--no-config",
+            ]),
+            cache: PathBuf::from("/Users/me/.cache/uv"),
+            env: UV_PRUNE.env,
+        };
+        let process = prune_process(&command);
+        assert!(format!("{process:?}").starts_with("env -i "), "{process:?}");
+        assert_eq!(process.get_program(), "/opt/homebrew/bin/uv");
+        let args: Vec<String> = process
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, command.args);
+        let envs: Vec<(String, String)> = process
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.unwrap_or_default().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let allowed = [
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "PATH",
+            "UV_LOCK_TIMEOUT",
+        ];
+        assert!(
+            envs.iter().all(|(key, _)| allowed.contains(&key.as_str())),
+            "{envs:?}"
+        );
+        assert!(envs.contains(&("PATH".to_string(), PRUNE_PATH.to_string())));
+        assert!(envs.contains(&("UV_LOCK_TIMEOUT".to_string(), "30".to_string())));
+    }
+
+    #[test]
+    fn run_prune_checks_again_runs_once_and_reports_clean_tool_text() {
+        let (_fixture, roots) = build_home();
+        let home = &roots.home;
+        let cache = home.join(".cache/uv");
+        let output = CommandOutput {
+            success: true,
+            code: Some(0),
+            stdout: String::new(),
+            stderr: "Pruning cache at: x\n\u{1b}[1mRemoved 12 files (3.0MiB)\u{7}\n\n".to_string(),
+        };
+        let runner = FakePrune::new(Ok(PathBuf::from("/opt/homebrew/bin/uv")), output);
+        let reviewed = prune_command(&cache, home, &runner).unwrap().unwrap();
+        let report = run_prune(&reviewed, home, &runner);
+        assert!(report.success);
+        assert_eq!(report.text, "[1mRemoved 12 files (3.0MiB)");
+        assert_eq!(report.command, reviewed.command_line());
+        assert_eq!(
+            *runner.runs.lock().unwrap(),
+            std::slice::from_ref(&reviewed)
+        );
+
+        let failing = FakePrune::new(
+            Ok(PathBuf::from("/opt/homebrew/bin/uv")),
+            CommandOutput {
+                success: false,
+                code: Some(2),
+                stdout: String::new(),
+                stderr: format!("error: {}\n", "x".repeat(400)),
+            },
+        );
+        let report = run_prune(&reviewed, home, &failing);
+        assert!(!report.success);
+        assert_eq!(report.text.chars().count(), TOOL_TEXT_CHARS + 1);
+        assert!(report.text.starts_with("error: xxx") && report.text.ends_with('…'));
+
+        let moved = FakePrune::new(
+            Ok(PathBuf::from("/Users/me/.local/bin/uv")),
+            CommandOutput::default(),
+        );
+        let report = run_prune(&reviewed, home, &moved);
+        assert!(
+            !report.success && report.text.starts_with("The command changed"),
+            "{report:?}"
+        );
+        assert!(moved.runs.lock().unwrap().is_empty());
+
+        let gone = FakePrune::new(
+            Err("uv was not found.".to_string()),
+            CommandOutput::default(),
+        );
+        assert_eq!(run_prune(&reviewed, home, &gone).text, "uv was not found.");
+        assert!(gone.runs.lock().unwrap().is_empty());
     }
 
     #[test]

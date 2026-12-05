@@ -1,0 +1,33 @@
+# ADR-0010: AI cache in-use check and prune
+
+Status: accepted, 2026-12-05
+
+## Context
+
+The AI leftovers section lists ten known caches of AI tools. Moving a cache to the Trash while its tool runs can break that tool: an MCP server started by `npx` runs from `~/.npm/_npx/<hash>/`, a server started by `uvx` runs a Python from `~/.cache/uv/archive-v0/<hash>/`, and Codex and Claude read their caches while they run.
+
+Some tools ship their own command that removes only the cache entries they no longer need. For these ten caches:
+
+| Cache | Prune command | Source |
+| --- | --- | --- |
+| `~/.cache/uv` | `uv cache prune` removes unused cache entries and centralized project environments. uv locks the cache while other uv commands run and waits for them, 5 minutes by default (`UV_LOCK_TIMEOUT`). `uv cache clean` removes every entry. | https://docs.astral.sh/uv/concepts/cache/, https://docs.astral.sh/uv/reference/environment/ |
+| `~/.npm/_npx` | None. `npm cache npx rm` removes given entries or all entries; `npm cache verify` works on the package cache, not on `_npx`. | https://docs.npmjs.com/cli/v11/commands/npm-cache |
+| `~/.codex/.tmp`, `~/.codex/tmp`, `~/.codex/cache` | None. `codex --help` lists no cache command. | `codex --help` |
+| `~/.cache/whisper` | None. `whisper --help` only offers `--model_dir`. | `whisper --help` |
+| `~/.cache/torch` | None. `torch.hub` has no cleanup function: "By default, we don't clean up files after loading it." | https://docs.pytorch.org/docs/stable/hub.html |
+| `~/Library/Caches/claude-cli-nodejs` | None. `claude --help` lists no cache command. | `claude --help` |
+| `~/Library/Application Support/Claude/Cache` | None. The desktop app has no command line. | |
+| `~/.firecrawl` | None. `firecrawl --help` lists no cache command. | `firecrawl --help` |
+
+## Decision
+
+- Each entry of `CACHES` in `src/ai_leftovers.rs` holds its owner process names and its prune command, if any.
+- A cache is in use when a running process's program name is one of its owners, or when any process's command line names the cache folder or a path inside it. The program name is the last path part of the first word of the command line. When that program is `node`, `bun`, `deno` or a `python`, the last path part of the second word counts too, so `node /opt/homebrew/bin/codex` counts as `codex`. Owner names: `uv` and `uvx` for `.cache/uv`; `npx` and `npm` for `.npm/_npx`; `codex` and `Codex` for the three `.codex` caches; `whisper`; `claude` for the command-line cache; `Claude` for the desktop app cache; `firecrawl`. `.cache/torch` has no owner name, because any Python can load it; only the path rule applies.
+- The process list is read once per scan and once per move check with `/bin/ps -A -ww -o pid=,args=`. Dasypus itself is left out. When the list cannot be read or is empty, every cache counts as in use.
+- An in-use cache is listed with its size as "AI tool cache, in use" and can never be ticked. Right before a move, the guard reads the process list again and refuses a cache that is now in use.
+- Only `.cache/uv` gets Prune. Prune is offered whether or not the cache is in use, because uv's own lock protects running uv commands.
+- Prune runs `uv cache prune --cache-dir <cache> --no-config` after a review that shows the exact command, says that uv removes the entries itself and that they do not go to the Trash, and names the cache folder. `--cache-dir` makes uv prune the listed folder whatever its settings say; `--no-config` stops it reading `uv.toml` files.
+- `uv` is looked for at `/opt/homebrew/bin/uv` and `/usr/local/bin/uv` (Homebrew), `~/.local/bin/uv` (standalone installer) and `~/.cargo/bin/uv` (Cargo and older installers), in that order. The file found must pass the Homebrew ownership rule after symlinks are resolved: owned by this user, or by root and not writable by group or others. When none passes, no Prune is offered and the details panel says why.
+- The command runs with a cleared environment plus `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `UV_LOCK_TIMEOUT=30`. Each argument is passed separately, stdin is empty, and no shell is used. The 30-second lock timeout keeps a long-running uv command from holding the app busy for 5 minutes; uv then fails and its error is shown.
+- Right before the run, the cache and the tool are looked up again. The command runs only when it is the same as the one reviewed.
+- After the run, the status bar and Activity show uv's last line of output, or its error, with control characters removed and cut to 160 characters. The section is scanned again, which measures the cache again.

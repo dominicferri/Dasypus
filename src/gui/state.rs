@@ -1,6 +1,9 @@
 //! Application state and background jobs, independent of drawing.
 
-use dasypus::ai_leftovers::scan_ai_leftovers;
+use dasypus::ai_leftovers::{
+    prune_command, run_prune, scan_ai_leftovers, scan_ai_leftovers_with, ProcessList, PruneCommand,
+    PruneReport, PruneRunner, SystemPrune,
+};
 use dasypus::duplicates::scan_duplicates;
 use dasypus::homebrew::{
     command_line, run_uninstall, scan_homebrew, uninstall_commands, BrewItem, BrewRunner,
@@ -363,6 +366,7 @@ pub enum PendingAction {
     Disk(Vec<DiskItem>, PathBuf),
     Homebrew(Vec<BrewItem>),
     Chats(Vec<Conversation>),
+    Prune(PruneCommand),
 }
 
 #[derive(Clone, Debug)]
@@ -405,6 +409,7 @@ enum WorkerMessage {
     Operation(Section, Vec<(String, u64)>, OperationResult),
     Homebrew(HomebrewScan),
     BrewRun(UninstallReport),
+    Pruned(PruneReport),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -429,6 +434,10 @@ pub struct State {
     pub homebrew: Vec<BrewItem>,
     /// Runs `brew`; None when Homebrew is not installed.
     pub brew: Option<Arc<dyn BrewRunner>>,
+    /// Finds and runs the prune commands of AI tool caches.
+    pub prune: Arc<dyn PruneRunner>,
+    /// Reads the running processes for the AI leftovers in-use check.
+    pub ai_processes: ProcessList,
     /// Installed app names by lowercased bundle ID, for cache folder names.
     pub app_names: HashMap<String, String>,
     pub disk_items: Vec<DiskItem>,
@@ -498,6 +507,8 @@ impl State {
             vm_items: Vec::new(),
             homebrew: Vec::new(),
             brew,
+            prune: Arc::new(SystemPrune::default()),
+            ai_processes: Arc::new(system::process_commands),
             app_names: HashMap::new(),
             disk_items: Vec::new(),
             focus: [None; Section::COUNT],
@@ -703,6 +714,13 @@ impl State {
         self.loaded[section.index()] = true;
         let home = self.home.clone();
         if let Some((label, scan)) = section.spec().scan {
+            if section == Section::AiLeftovers {
+                let processes = Arc::clone(&self.ai_processes);
+                self.spawn(label, vec![section], move |cancel| {
+                    WorkerMessage::Items(section, scan_ai_leftovers_with(&home, processes, cancel))
+                });
+                return;
+            }
             self.spawn(label, vec![section], move |cancel| {
                 WorkerMessage::Items(section, scan(&home, cancel))
             });
@@ -969,6 +987,10 @@ impl State {
                     self.finish_brew_run(report);
                     continue;
                 }
+                WorkerMessage::Pruned(report) => {
+                    self.finish_prune(report);
+                    continue;
+                }
             };
             self.message = match self.operation_summary.take() {
                 Some(summary) if refresh_failed => StatusMessage {
@@ -1198,6 +1220,34 @@ impl State {
         self.set_message(MessageKind::Result { failed: failed > 0 }, summary);
         self.operation_summary = Some(self.message.clone());
         self.scan(Section::Homebrew);
+    }
+
+    fn finish_prune(&mut self, report: PruneReport) {
+        let summary = if report.success {
+            format!("Pruned the cache: {}", report.text)
+        } else {
+            format!("Prune failed: {}", report.text)
+        };
+        self.activity.insert(
+            0,
+            ActivityEntry {
+                when: SystemTime::now(),
+                summary: summary.clone(),
+                details: vec![report.command, report.text],
+                failed: !report.success,
+            },
+        );
+        if report.success {
+            self.breakdown = None;
+        }
+        self.set_message(
+            MessageKind::Result {
+                failed: !report.success,
+            },
+            summary,
+        );
+        self.operation_summary = Some(self.message.clone());
+        self.scan(Section::AiLeftovers);
     }
 
     fn rows(&self, section: Section) -> Option<&dyn Rows> {
@@ -1500,6 +1550,42 @@ impl State {
         self.confirmation = self.disk_confirmation(focused.into_iter().collect());
     }
 
+    /// The prune command for an AI leftovers row: None when its tool has
+    /// none, and the reason when the tool is not found or not trusted.
+    pub fn prune_for(&self, index: usize) -> Option<Result<PruneCommand, String>> {
+        let item = self.ai_items.get(index)?;
+        prune_command(&item.path, &self.home, self.prune.as_ref())
+    }
+
+    /// Opens the review dialog for pruning the AI cache in the inspector.
+    pub fn review_prune(&mut self) {
+        if !self.can_start() || self.section != Section::AiLeftovers {
+            return;
+        }
+        let Some(index) = self.focus_index() else {
+            return;
+        };
+        let command = match self.prune_for(index) {
+            Some(Ok(command)) => command,
+            Some(Err(reason)) => {
+                self.set_message(MessageKind::Info, reason);
+                return;
+            }
+            None => return,
+        };
+        let bytes = self.ai_items.get(index).map_or(0, |item| item.bytes);
+        self.confirmation = Some(Confirmation {
+            title: format!("Prune the {} cache?", command.tool),
+            button: "Prune".to_string(),
+            notes: vec![format!(
+                "Cache folder: {}",
+                tilde_path(&command.cache, &self.home)
+            )],
+            moves: vec![(command.command_line(), bytes)],
+            action: PendingAction::Prune(command),
+        });
+    }
+
     fn disk_confirmation(&mut self, items: Vec<DiskItem>) -> Option<Confirmation> {
         if items.is_empty() {
             self.set_message(MessageKind::Info, "Select an item on the map first.");
@@ -1562,11 +1648,13 @@ impl State {
             PendingAction::Disk(..) => ("Moving items to Trash", Section::Disk),
             PendingAction::Homebrew(_) => ("Uninstalling with Homebrew", Section::Homebrew),
             PendingAction::Chats(_) => ("Moving conversations to Trash", Section::TerminalChats),
+            PendingAction::Prune(_) => ("Pruning the cache", Section::AiLeftovers),
         };
         let items = self.items(section).cloned().unwrap_or_default();
         let apps = self.app_items.clone();
         let brew = self.brew.clone();
         let scan = self.homebrew.clone();
+        let prune = Arc::clone(&self.prune);
         let action = confirmation.action;
         self.start_job(label.to_string(), true, Vec::new(), move |_| {
             let result = match action {
@@ -1574,6 +1662,9 @@ impl State {
                 PendingAction::Applications => trash_apps(&apps, &home),
                 PendingAction::Disk(items, root) => trash_disk_items(&items, &root, &home),
                 PendingAction::Chats(chosen) => trash_conversations(&chosen, &home),
+                PendingAction::Prune(command) => {
+                    return WorkerMessage::Pruned(run_prune(&command, &home, prune.as_ref()));
+                }
                 PendingAction::Homebrew(chosen) => {
                     let report = match brew {
                         Some(brew) => run_uninstall(
@@ -1604,6 +1695,55 @@ impl State {
         self.brew = Some(brew);
         self.homebrew = scan.items;
         self.loaded[Section::Homebrew.index()] = true;
+    }
+
+    #[cfg(test)]
+    pub fn inject_ai(&mut self, prune: Arc<dyn PruneRunner>, items: Vec<CleanItem>) {
+        self.prune = prune;
+        self.ai_items = items;
+        self.loaded[Section::AiLeftovers.index()] = true;
+    }
+}
+
+#[cfg(test)]
+pub mod fake_prune {
+    use dasypus::ai_leftovers::{PruneCommand, PruneRunner};
+    use dasypus::homebrew::CommandOutput;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    pub struct FakePrune {
+        found: Result<PathBuf, String>,
+        runs: Mutex<Vec<PruneCommand>>,
+    }
+
+    impl FakePrune {
+        pub fn new(found: Result<PathBuf, String>) -> Self {
+            Self {
+                found,
+                runs: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub fn runs(&self) -> Vec<PruneCommand> {
+            self.runs.lock().unwrap().clone()
+        }
+    }
+
+    impl PruneRunner for FakePrune {
+        fn find(&self, _tool: &str, _candidates: &[PathBuf]) -> Result<PathBuf, String> {
+            self.found.clone()
+        }
+
+        fn run(&self, command: &PruneCommand) -> CommandOutput {
+            self.runs.lock().unwrap().push(command.clone());
+            CommandOutput {
+                success: true,
+                code: Some(0),
+                stdout: String::new(),
+                stderr: "Removed 3 files (2.9MiB)\n".to_string(),
+            }
+        }
     }
 }
 

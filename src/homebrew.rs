@@ -23,7 +23,7 @@ const BREW_ENV: [(&str, &str); 4] = [
     ("HOMEBREW_NO_AUTOREMOVE", "1"),
 ];
 
-const PASSED_ENV: [&str; 5] = ["HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+pub(crate) const PASSED_ENV: [&str; 5] = ["HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
 
 const BREW_PATH_ARM: &str = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -274,7 +274,7 @@ fn owner_problem(owner: u32, mode: u32, uid: u32) -> Option<String> {
     None
 }
 
-fn brew_trust_problem(path: &Path, uid: u32) -> Option<String> {
+pub(crate) fn brew_trust_problem(path: &Path, uid: u32) -> Option<String> {
     let resolved = match fs::canonicalize(path) {
         Ok(resolved) => resolved,
         Err(error) => return Some(format!("it could not be resolved: {error}")),

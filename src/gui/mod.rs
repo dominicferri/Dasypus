@@ -700,19 +700,36 @@ impl Dasypus {
                         let (name, third_text, bytes, modified, complete) = self.row_text(index);
                         let reason = self.row_reason(index);
                         let tickable = self.state.can_tick(index);
+                        let in_use = self.state.items(section).is_some_and(|items| {
+                            items
+                                .get(index)
+                                .is_some_and(|item| item.category == CleanCategory::AiCacheInUse)
+                        });
                         let mut selected = self.is_selected(index);
                         row.col(|ui| {
                             if ui
                                 .add_enabled(tickable, egui::Checkbox::without_text(&mut selected))
                                 .on_hover_text(format!("Select {name}"))
-                                .on_disabled_hover_text(format!("Dasypus never moves {name}"))
+                                .on_disabled_hover_text(if in_use {
+                                    "In use".to_string()
+                                } else {
+                                    format!("Dasypus never moves {name}")
+                                })
                                 .clicked()
                             {
                                 toggle = Some(index);
                             }
                         });
                         row.col(|ui| {
-                            ui.label(RichText::new(&name).color(CHALK));
+                            ui.label(RichText::new(&name).color(if in_use {
+                                silt(ui)
+                            } else {
+                                CHALK
+                            }));
+                            if in_use {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("In use").color(ORE));
+                            }
                             if let Some(reason) = reason {
                                 ui.add_space(8.0);
                                 ui.add(
@@ -2482,6 +2499,7 @@ impl Dasypus {
         let home = state.home.clone();
         let mut reveal: Option<PathBuf> = None;
         let mut toggle_data = false;
+        let mut prune = false;
         egui::ScrollArea::vertical().show(ui, |ui| match state.section {
             section if section.spec().clean_items => {
                 let item = &state.items(section).expect("list section")[index];
@@ -2497,6 +2515,36 @@ impl Dasypus {
                     ui.add_space(8.0);
                     ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
                     ui.label(note);
+                }
+                if item.category == CleanCategory::AiCacheInUse {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("In use").font(medium(13.0)).color(ORE));
+                    ui.label("A running program uses this cache, so it cannot be ticked. Quit the tool and scan again to move it to the Trash.");
+                }
+                if section == Section::AiLeftovers {
+                    match state.prune_for(index) {
+                        None => {}
+                        Some(Ok(command)) => {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Prune runs").font(medium(13.0)).color(silt(ui)));
+                            ui.label(RichText::new(command.command_line()).monospace());
+                            ui.label(
+                                RichText::new(format!("{} removes only the entries it no longer needs. They do not go to the Trash.", command.tool))
+                                    .color(silt(ui)),
+                            );
+                            if ui
+                                .add_enabled(state.can_start(), egui::Button::new("Prune…"))
+                                .clicked()
+                            {
+                                prune = true;
+                            }
+                        }
+                        Some(Err(reason)) => {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Prune").font(medium(13.0)).color(silt(ui)));
+                            ui.label(RichText::new(format!("Not offered. {reason}")).color(silt(ui)));
+                        }
+                    }
                 }
                 ui.add_space(12.0);
                 let size = if !item.complete && item.bytes == 0 {
@@ -2710,6 +2758,10 @@ impl Dasypus {
         if toggle_data {
             self.state.toggle_app_data(index);
         }
+        if prune {
+            self.state.review_prune();
+            self.focus_cancel = true;
+        }
         if self.state.section == Section::Disk {
             if let Some(index) = self.state.focus_index() {
                 let item = &self.state.disk_items[index];
@@ -2797,7 +2849,12 @@ impl Dasypus {
         if let Some(confirmation) = self.state.confirmation.clone() {
             let mut cancel = false;
             let mut accept = false;
-            let uninstall = matches!(confirmation.action, state::PendingAction::Homebrew(_));
+            let warning = match &confirmation.action {
+                state::PendingAction::Homebrew(_) => Some(state::HOMEBREW_WARNING.to_string()),
+                state::PendingAction::Prune(command) => Some(command.warning()),
+                _ => None,
+            };
+            let uninstall = warning.is_some();
             let accent = if uninstall { FLARE } else { ORE };
             let modal = egui::Modal::new(Id::unique("confirm"))
                 .backdrop_color(Color32::from_black_alpha(150))
@@ -2812,20 +2869,21 @@ impl Dasypus {
                     ui.set_width(520.0);
                     ui.label(RichText::new(&confirmation.title).font(condensed(26.0)));
                     let total: u64 = confirmation.moves.iter().map(|(_, bytes)| bytes).sum();
-                    if uninstall {
-                        ui.label(
-                            RichText::new(state::HOMEBREW_WARNING)
-                                .font(medium(14.0))
-                                .color(CHALK),
-                        );
+                    if let Some(warning) = &warning {
+                        ui.label(RichText::new(warning).font(medium(14.0)).color(CHALK));
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
+                        let lead = if matches!(confirmation.action, state::PendingAction::Prune(_)) {
+                            format!(
+                                "The cache holds {} now. This command runs:",
+                                format_bytes(total)
+                            )
+                        } else {
+                            format!(
                                 "{} in total. These commands run, in this order:",
                                 format_bytes(total)
-                            ))
-                            .color(silt(ui)),
-                        );
+                            )
+                        };
+                        ui.label(RichText::new(lead).color(silt(ui)));
                     } else {
                         let (one, many) = match confirmation.action {
                             state::PendingAction::Chats(_) => ("conversation", "conversations"),
@@ -2859,6 +2917,15 @@ impl Dasypus {
                                                         == *path
                                                 })
                                                 .map_or(&[], |item| item.uninstall_steps.as_slice()),
+                                            state::PendingAction::Prune(_) => {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(path).small().monospace(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                continue;
+                                            }
                                             _ => &[],
                                         };
                                         ui.horizontal(|ui| {
@@ -3772,13 +3839,12 @@ mod tests {
     }
 
     fn harness(home: PathBuf) -> Harness<'static, Dasypus> {
+        let mut app = Dasypus::new(home, Surface::Frosted, None);
+        app.state.ai_processes = Arc::new(|| Some(Vec::new()));
         Harness::builder()
             .with_size(Vec2::new(1240.0, 800.0))
             .with_accessibility_check(false)
-            .build_ui_state(
-                |ui, app: &mut Dasypus| app.show(ui),
-                Dasypus::new(home, Surface::Frosted, None),
-            )
+            .build_ui_state(|ui, app: &mut Dasypus| app.show(ui), app)
     }
 
     fn settle(harness: &mut Harness<'static, Dasypus>) {
@@ -4507,6 +4573,160 @@ mod tests {
         assert!(harness.state().state.activity.is_empty());
         assert!(home.join(".cache/uv/archive/pkg.whl").exists());
         assert!(home.join(".npm/_npx/4f2a/package.json").exists());
+    }
+
+    fn ai_cache_harness(
+        folder: &str,
+        prune: Arc<state::fake_prune::FakePrune>,
+        in_use: &[&str],
+    ) -> (PathBuf, Harness<'static, Dasypus>) {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-scratch")
+            .join(folder);
+        plant(
+            &home,
+            &[
+                (".cache/uv/archive/pkg.whl", 3_000_000),
+                (".npm/_npx/4f2a/package.json", 900_000),
+            ],
+        );
+        let items = [(".cache/uv", 3_000_000), (".npm/_npx", 900_000)]
+            .iter()
+            .map(|(relative, bytes)| {
+                let category = if in_use.contains(relative) {
+                    CleanCategory::AiCacheInUse
+                } else {
+                    CleanCategory::AiCache
+                };
+                let mut item =
+                    CleanItem::unselected(home.join(relative), category, format!("~/{relative}"));
+                item.bytes = *bytes;
+                item.complete = true;
+                item
+            })
+            .collect();
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        harness.state_mut().state.inject_ai(prune, items);
+        nav(&mut harness, "AI leftovers");
+        (home, harness)
+    }
+
+    #[test]
+    fn ai_leftovers_in_use_row_cannot_be_ticked_and_select_all_skips_it() {
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (_home, mut harness) = ai_cache_harness("gui-ai-in-use", prune.clone(), &[".npm/_npx"]);
+        harness.get_by_label("AI tool cache, in use");
+        assert_eq!(harness.query_all_by_label("In use").count(), 1);
+        let (uv, npx) = (0, 1);
+        assert!(harness.state().state.can_tick(uv));
+        assert!(!harness.state().state.can_tick(npx));
+        harness.get_by_label("Select ~/.npm/_npx").click();
+        harness.run_steps(2);
+        assert!(!harness.state().state.is_selected(npx));
+        harness.state_mut().state.toggle_all(&[uv, npx]);
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(uv));
+        assert!(
+            !harness.state().state.is_selected(npx),
+            "select all skips it"
+        );
+        harness.state_mut().state.set_focus(npx);
+        harness.run_steps(2);
+        assert_eq!(harness.query_all_by_label("In use").count(), 2);
+        harness.get_by_label_contains("A running program uses this cache");
+        assert!(
+            harness.query_by_label("Prune…").is_none(),
+            "npx has no prune command"
+        );
+        shot(&mut harness, "ai-leftovers-in-use");
+        harness.get_by_label("Move 1 item to Trash…").click();
+        harness.run_steps(3);
+        let moves = &harness.state().state.confirmation.as_ref().unwrap().moves;
+        assert_eq!(moves, &[("~/.cache/uv".to_string(), 3_000_000)]);
+        assert!(prune.runs().is_empty());
+    }
+
+    #[test]
+    fn ai_prune_review_shows_the_command_and_runs_only_after_prune() {
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (home, mut harness) = ai_cache_harness("gui-ai-prune", prune.clone(), &[".cache/uv"]);
+        let cache = home.join(".cache/uv");
+        let line = format!(
+            "/opt/homebrew/bin/uv cache prune --cache-dir {} --no-config",
+            cache.display()
+        );
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        harness.get_by_label("Prune runs");
+        harness.get_by_label(&line);
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_some(),
+            "{}",
+            harness.state().state.message.text()
+        );
+        harness.get_by_label("Prune the uv cache?");
+        harness.get_by_label("This runs uv's own prune command. uv removes the cache entries it no longer needs itself. They do not go to the Trash, and Put Back will not work.");
+        harness.get_by_label("The cache holds 3.00 MB now. This command runs:");
+        harness.get_by_label("Cache folder: ~/.cache/uv");
+        assert!(
+            harness.query_all_by_label(&line).count() >= 2,
+            "dialog and details panel"
+        );
+        shot(&mut harness, "ai-prune-review");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+            .click();
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(prune.runs().is_empty(), "Cancel runs nothing");
+
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Prune")
+            .click();
+        harness.run_steps(2);
+        settle(&mut harness);
+        settle(&mut harness);
+        let runs = prune.runs();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].command_line(), line);
+        let state = &harness.state().state;
+        assert_eq!(
+            state.activity[0].summary,
+            "Pruned the cache: Removed 3 files (2.9MiB)"
+        );
+        assert!(state
+            .message
+            .text()
+            .starts_with("Pruned the cache: Removed 3 files"));
+        assert!(
+            cache.join("archive/pkg.whl").exists(),
+            "only the tool removes entries"
+        );
+    }
+
+    #[test]
+    fn ai_prune_is_not_offered_when_uv_is_not_trusted() {
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Err(
+            "Dasypus did not use the uv at /usr/local/bin/uv: it is owned by another user."
+                .to_string(),
+        )));
+        let (_home, mut harness) = ai_cache_harness("gui-ai-untrusted", prune.clone(), &[]);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        harness.get_by_label_contains("Not offered. Dasypus did not use the uv");
+        assert!(harness.query_by_label("Prune…").is_none());
+        harness.state_mut().state.review_prune();
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(prune.runs().is_empty());
     }
 
     const CHAT_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

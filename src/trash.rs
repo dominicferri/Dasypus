@@ -33,7 +33,9 @@ fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
             is_safe_vm_path(&item.path, item.category, home)
         }
         CleanCategory::Duplicate => is_safe_duplicate(item, items, home),
-        CleanCategory::ContainerData | CleanCategory::KeptCopy => false,
+        CleanCategory::ContainerData | CleanCategory::KeptCopy | CleanCategory::AiCacheInUse => {
+            false
+        }
     }
 }
 

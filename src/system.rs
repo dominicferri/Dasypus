@@ -60,6 +60,34 @@ fn parse_ps(listing: &str, own: i32) -> HashMap<i32, (String, Duration)> {
         .collect()
 }
 
+/// The command line of every running process except Dasypus itself, read
+/// with `ps -A -ww -o pid=,args=`. None when `ps` could not run or listed
+/// nothing, so a caller can treat an unreadable list as "everything in use".
+pub fn process_commands() -> Option<Vec<String>> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-A", "-ww", "-o", "pid=,args="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let commands = parse_ps_commands(
+        &String::from_utf8_lossy(&output.stdout),
+        std::process::id() as i32,
+    );
+    (!commands.is_empty()).then_some(commands)
+}
+
+fn parse_ps_commands(listing: &str, own: i32) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+            let pid: i32 = pid.parse().ok()?;
+            let command = command.trim();
+            (pid != own && !command.is_empty()).then(|| command.to_string())
+        })
+        .collect()
+}
+
 /// `ps` prints CPU time as `[[dd-]hh:]mm:ss.cc`, where minutes may run past 59.
 fn parse_cpu_time(text: &str) -> Option<Duration> {
     let (days, clock) = match text.split_once('-') {
@@ -735,6 +763,32 @@ mod tests {
             Some(Duration::from_millis(93_784_500))
         );
         assert!(parse_ps("1 0:1e30 /bin/x\n2 0:01.00 /bin/y\n", 0).contains_key(&2));
+    }
+
+    #[test]
+    fn process_commands_keep_arguments_and_skip_this_process_and_junk() {
+        let listing = "  1 /sbin/launchd\n42 /Applications/Dasypus.app/Contents/MacOS/dasypus\n\
+            70842 /Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9\n\
+            x /bin/odd\n7\n\n 9    \n50892 claude\n";
+        assert_eq!(
+            parse_ps_commands(listing, 42),
+            [
+                "/sbin/launchd",
+                "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9",
+                "claude",
+            ]
+        );
+        assert!(parse_ps_commands("", 1).is_empty());
+    }
+
+    #[test]
+    fn live_process_commands_list_launchd_but_not_this_process() {
+        let commands = process_commands().expect("ps runs");
+        assert!(commands.iter().any(|command| command == "/sbin/launchd"));
+        let own = std::env::current_exe().unwrap();
+        assert!(!commands
+            .iter()
+            .any(|command| command.starts_with(&*own.to_string_lossy())));
     }
 
     #[test]
