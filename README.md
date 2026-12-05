@@ -91,7 +91,7 @@ The app is built for Apple silicon only.
 
 A sidebar lists the views. Lists have a details panel on the right that shows where the item lives, its size, when it last changed, what it is, and what happens when it moves to the Trash. The status bar shows the last result, a progress bar for any running scan, and a Stop button.
 
-- **Overview:** free space, the storage bar, and each cleanup area's total with a button to review it.
+- **Overview:** free space, the number of files and folders on the startup disk, the storage bar, and each cleanup area's total with a button to review it.
 - **Storage:** the same bar. Click a part to see what it holds, or open one of its folders in the disk map.
 - **Caches and logs:** user caches, logs, temporary files and developer caches, which can move to the Trash.
 - **Applications:** installed apps. Uninstall moves an app with its caches and logs, and its settings and data only if you tick the box.

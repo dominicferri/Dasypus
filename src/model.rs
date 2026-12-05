@@ -31,6 +31,8 @@ pub struct CleanItem {
     pub selected: bool,
     /// False when part of the item could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
+    /// Files, folders and links in the item, counted by the walk that measured `bytes`.
+    pub items: Option<u64>,
     /// Identity recorded by the scan. A move is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
     pub modified: Option<SystemTime>,
@@ -87,6 +89,7 @@ impl CleanItem {
             bytes: 0,
             selected: false,
             complete: false,
+            items: None,
             identity: None,
             modified: None,
             note: None,
@@ -162,6 +165,8 @@ pub struct AppItem {
     pub bytes: u64,
     /// False when part of the bundle could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
+    /// Files, folders and links in the bundle, counted by the walk that measured `bytes`.
+    pub items: Option<u64>,
     /// True when the app is ticked to uninstall.
     pub selected: bool,
     /// Identity recorded by the scan. Uninstall is refused when it is missing or differs.

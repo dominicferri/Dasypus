@@ -42,6 +42,8 @@ pub struct Size {
     pub bytes: u64,
     /// False when part of the item could not be read or the walk was stopped.
     pub complete: bool,
+    /// Files, folders and links counted by the same walk and rules as `bytes`, the item itself included. None when not counted.
+    pub items: Option<u64>,
 }
 
 const TREE_FILE_BYTES: u64 = 1_000_000;
@@ -135,6 +137,7 @@ impl Entry<'_> {
 
 pub(crate) struct Visit {
     pub(crate) bytes: u64,
+    pub(crate) items: u64,
     pub(crate) descend: bool,
     pub(crate) complete: bool,
 }
@@ -144,6 +147,7 @@ pub(crate) struct Node {
     parent: Option<usize>,
     root: usize,
     bytes: u64,
+    items: u64,
     complete: bool,
 }
 
@@ -170,6 +174,7 @@ pub(crate) fn walk(
             parent: None,
             root,
             bytes: 0,
+            items: 0,
             complete: true,
         })
         .collect();
@@ -227,6 +232,7 @@ fn worker(
             }
         };
         let mut bytes = 0_u64;
+        let mut items = 0_u64;
         let mut entries = 0_u64;
         let mut complete = true;
         let mut children = Vec::new();
@@ -247,6 +253,7 @@ fn worker(
             };
             let seen = visit(root, id, &entry);
             bytes = bytes.saturating_add(seen.bytes);
+            items += seen.items;
             complete &= seen.complete;
             if seen.descend {
                 children.push(entry.path());
@@ -258,6 +265,7 @@ fn worker(
         let mut state = lock(queue);
         let node = &mut state.nodes[id];
         node.bytes = bytes;
+        node.items = items;
         node.complete = complete;
         state.pending[root] = state.pending[root] + children.len() - 1;
         if state.pending[root] == 0 {
@@ -270,6 +278,7 @@ fn worker(
                 parent: Some(id),
                 root,
                 bytes: 0,
+                items: 0,
                 complete: true,
             });
             state.jobs.push(child);
@@ -282,12 +291,13 @@ fn worker(
 fn aggregate(nodes: &mut [Node]) {
     for index in (0..nodes.len()).rev() {
         if let Some(parent) = nodes[index].parent {
-            let (bytes, complete) = {
+            let (bytes, items, complete) = {
                 let node = &nodes[index];
-                (node.bytes, node.complete)
+                (node.bytes, node.items, node.complete)
             };
             let parent = &mut nodes[parent];
             parent.bytes = parent.bytes.saturating_add(bytes);
+            parent.items += items;
             parent.complete &= complete;
         }
     }
@@ -317,6 +327,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
         sizes[index] = Size {
             bytes: allocated(&metadata),
             complete: true,
+            items: Some(1),
         };
         if metadata.is_dir() {
             devices[index] = metadata.dev();
@@ -331,6 +342,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
         if is_repeat_link(&links, root, &facts) {
             return Visit {
                 bytes: 0,
+                items: 0,
                 descend: false,
                 complete: true,
             };
@@ -338,6 +350,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
         let same_volume = facts.device == devices[root];
         Visit {
             bytes: facts.allocated,
+            items: 1,
             descend: facts.is_dir && same_volume,
             complete: !facts.is_dir || same_volume,
         }
@@ -346,6 +359,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
     for node in nodes.iter().filter(|node| node.parent.is_none()) {
         let size = &mut sizes[node.root];
         size.bytes = size.bytes.saturating_add(node.bytes);
+        size.items = size.items.map(|items| items + node.items);
         size.complete = node.complete;
     }
     if control.is_stopped() {
@@ -416,6 +430,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
         if is_repeat_link(&links, root, &facts) {
             return Visit {
                 bytes: 0,
+                items: 0,
                 descend: false,
                 complete: true,
             };
@@ -428,6 +443,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
             && !is_volumes_folder(entry.directory, entry.name);
         Visit {
             bytes: facts.allocated,
+            items: 1,
             descend: enters,
             complete: !facts.is_dir || enters,
         }
@@ -530,6 +546,7 @@ impl DiskTree {
                     Size {
                         bytes: self.nodes[node].bytes,
                         complete: self.nodes[node].complete,
+                        items: None,
                     },
                     self.nested(node, &path, NESTED_DEPTH),
                 ),
@@ -537,6 +554,7 @@ impl DiskTree {
                     Size {
                         bytes: allocated(&metadata),
                         complete: !metadata.is_dir(),
+                        items: None,
                     },
                     Vec::new(),
                 ),
@@ -753,6 +771,7 @@ pub(crate) fn finish_items(
         result.items.push(CleanItem {
             bytes: size.bytes,
             complete: size.complete,
+            items: size.items,
             identity,
             modified: metadata.modified().ok(),
             note,
@@ -1085,6 +1104,7 @@ fn describe_apps(paths: Vec<PathBuf>, home: &Path, control: &Control) -> Vec<App
         let size = sizes.next().unwrap_or_default();
         app.bytes = size.bytes;
         app.complete = size.complete;
+        app.items = size.items;
         for related in app.related.iter_mut().chain(&mut app.data) {
             related.bytes = sizes.next().unwrap_or_default().bytes;
         }
@@ -1242,6 +1262,7 @@ fn search_home(
         let claimed = found(entry);
         Visit {
             bytes: 0,
+            items: 0,
             descend: !claimed && enters(entry),
             complete: true,
         }
@@ -1502,6 +1523,28 @@ mod tests {
             size.bytes < 64 * 1024 * 1024,
             "sparse file counted at full length"
         );
+    }
+
+    #[test]
+    fn measure_all_counts_each_entry_once_like_its_bytes() {
+        let folder = fresh_scratch("items");
+        let original = folder.join("original.txt");
+        fs::write(&original, "kept").unwrap();
+        fs::hard_link(&original, folder.join("link.txt")).unwrap();
+        let sub = folder.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("inner.txt"), "inner").unwrap();
+        let missing = folder.join("missing");
+
+        let sizes = measure_all(&[folder.clone(), original, missing], &go());
+        assert!(sizes[0].complete);
+        assert_eq!(
+            sizes[0].items,
+            Some(4),
+            "the folder, one of the two hard links, sub, and inner.txt"
+        );
+        assert_eq!(sizes[1].items, Some(1), "a file counts itself");
+        assert_eq!(sizes[2].items, None, "a missing path has no count");
     }
 
     #[test]

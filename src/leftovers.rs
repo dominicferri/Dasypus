@@ -612,6 +612,7 @@ mod tests {
             bytes: 0,
             selected: true,
             complete: true,
+            items: None,
             modified: None,
             note: None,
         }];

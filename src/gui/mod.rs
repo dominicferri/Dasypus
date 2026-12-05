@@ -336,9 +336,10 @@ impl Dasypus {
                     ui.label(RichText::new("free on your startup disk").color(silt(ui)));
                     ui.label(
                         RichText::new(format!(
-                            "{} used of {}",
+                            "{} used of {}{}",
                             format_bytes(used),
-                            format_bytes(disk.total)
+                            format_bytes(disk.total),
+                            in_items(disk.items)
                         ))
                         .small()
                         .color(silt(ui)),
@@ -403,9 +404,10 @@ impl Dasypus {
                 Section::Clean,
                 if state.is_loaded(Section::Clean) {
                     format!(
-                        "{} using {}. Copies and records apps keep for themselves; safe to remove.",
+                        "{} using {}{}. Copies and records apps keep for themselves; safe to remove.",
                         plural(state.clean_items.len(), "item", "items"),
-                        format_bytes(clean)
+                        format_bytes(clean),
+                        in_items(listed_items(state.clean_items.iter().map(|item| item.items)))
                     )
                 } else {
                     "Copies and records apps keep for themselves. Not scanned yet.".to_string()
@@ -416,9 +418,12 @@ impl Dasypus {
                 Section::Installers,
                 if state.is_loaded(Section::Installers) {
                     format!(
-                        "{} found, {}",
+                        "{} found, {}{}",
                         plural(state.installer_items.len(), "file", "files"),
-                        format_bytes(installers)
+                        format_bytes(installers),
+                        in_items(listed_items(
+                            state.installer_items.iter().map(|item| item.items)
+                        ))
                     )
                 } else {
                     "Reads Downloads, Desktop, and Documents. macOS may ask for access.".to_string()
@@ -433,9 +438,10 @@ impl Dasypus {
                 Section::Applications,
                 if state.is_loaded(Section::Applications) {
                     format!(
-                        "{} installed, {}",
+                        "{} installed, {}{}",
                         plural(state.app_items.len(), "app", "apps"),
-                        format_bytes(apps)
+                        format_bytes(apps),
+                        in_items(listed_items(state.app_items.iter().map(|app| app.items)))
                     )
                 } else {
                     "Not measured yet".to_string()
@@ -2972,6 +2978,7 @@ struct Stratum {
     part: Part,
     label: String,
     bytes: u64,
+    items: Option<u64>,
     color: Color32,
 }
 
@@ -2986,34 +2993,45 @@ fn developer_caches(state: &State, roots: &[PathBuf]) -> u64 {
 
 fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
     let total = |items: &[CleanItem]| items.iter().map(|item| item.bytes).sum::<u64>();
-    let mut parts: Vec<(Part, &str, u64, usize)> = Vec::new();
+    let counted = |items: &[CleanItem]| listed_items(items.iter().map(|item| item.items));
+    let mut parts: Vec<(Part, &str, u64, Option<u64>, usize)> = Vec::new();
     if let Some(volumes) = &state.volumes {
-        parts.push((Part::MacOs, "macOS", volumes.macos, 8));
+        parts.push((Part::MacOs, "macOS", volumes.macos, None, 8));
     }
     if state.is_loaded(Section::Applications) {
         let apps = state.app_items.iter().map(|app| app.bytes).sum();
-        parts.push((Part::Applications, "Applications", apps, 0));
+        let items = listed_items(state.app_items.iter().map(|app| app.items));
+        parts.push((Part::Applications, "Applications", apps, items, 0));
     }
     match &state.breakdown {
         Some(breakdown) => {
-            parts.push((Part::Files, "Your files", breakdown.files.bytes, 2));
+            let files = breakdown.files;
+            parts.push((Part::Files, "Your files", files.bytes, files.items, 2));
             let listed = developer_caches(state, &breakdown.developer_roots);
             parts.push((
                 Part::Developer,
                 "Developer tools",
                 breakdown.developer.bytes.saturating_sub(listed),
+                None,
                 3,
             ));
             if let Some(backups) = breakdown.backups {
-                parts.push((Part::Backups, "iPhone and iPad backups", backups.bytes, 4));
+                parts.push((
+                    Part::Backups,
+                    "iPhone and iPad backups",
+                    backups.bytes,
+                    backups.items,
+                    4,
+                ));
             }
             if let Some(mail) = breakdown.mail {
-                parts.push((Part::Mail, "Mail and Messages", mail.bytes, 5));
+                parts.push((Part::Mail, "Mail and Messages", mail.bytes, mail.items, 5));
             }
         }
         None if state.is_loaded(Section::Installers) => {
             let installers = total(&state.installer_items);
-            parts.push((Part::Installers, "Installer files", installers, 2));
+            let items = counted(&state.installer_items);
+            parts.push((Part::Installers, "Installer files", installers, items, 2));
         }
         None => {}
     }
@@ -3022,6 +3040,7 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
             Part::Caches,
             "Caches and logs",
             total(&state.clean_items),
+            counted(&state.clean_items),
             1,
         ));
     }
@@ -3030,27 +3049,29 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
         .as_ref()
         .and_then(|breakdown| breakdown.trash)
     {
-        parts.push((Part::Trash, "Trash", trash.bytes, 6));
+        parts.push((Part::Trash, "Trash", trash.bytes, trash.items, 6));
     }
     if let Some(volumes) = &state.volumes {
-        parts.push((Part::Swap, "Swap and sleep image", volumes.vm, 9));
+        parts.push((Part::Swap, "Swap and sleep image", volumes.vm, None, 9));
         if let Some(purgeable) = volumes.purgeable {
             parts.push((
                 Part::Purgeable,
                 "Purgeable: Time Machine snapshots and other space macOS frees by itself",
                 purgeable,
+                None,
                 7,
             ));
         }
     }
-    let measured: u64 = parts.iter().map(|(_, _, bytes, _)| bytes).sum();
+    let measured: u64 = parts.iter().map(|(_, _, bytes, _, _)| bytes).sum();
     let mut strata: Vec<Stratum> = parts
         .into_iter()
-        .filter(|(_, _, bytes, _)| *bytes > 0)
-        .map(|(part, label, bytes, color)| Stratum {
+        .filter(|(_, _, bytes, _, _)| *bytes > 0)
+        .map(|(part, label, bytes, items, color)| Stratum {
             part,
             label: label.to_string(),
             bytes,
+            items,
             color: STRATA[color],
         })
         .collect();
@@ -3063,12 +3084,14 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
         part: Part::Rest,
         label: rest.to_string(),
         bytes: used.saturating_sub(measured),
+        items: None,
         color: RIDGE,
     });
     strata.push(Stratum {
         part: Part::Free,
         label: "Free".to_string(),
         bytes: available,
+        items: None,
         color: SHALE.gamma_multiply(0.6),
     });
     strata
@@ -3085,9 +3108,10 @@ fn search_row(
         Some(items) => (
             section,
             format!(
-                "{} found, {}",
+                "{} found, {}{}",
                 plural(items.len(), "item", "items"),
-                format_bytes(items.iter().map(|item| item.bytes).sum())
+                format_bytes(items.iter().map(|item| item.bytes).sum()),
+                in_items(listed_items(items.iter().map(|item| item.items)))
             ),
             review,
         ),
@@ -3384,6 +3408,7 @@ fn strata_legend(ui: &mut Ui, strata: &[Stratum], open: Option<Part>) -> Option<
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
         let body = TextStyle::Body.resolve(ui.style());
+        let small = TextStyle::Small.resolve(ui.style());
         for stratum in strata.iter().filter(|stratum| stratum.bytes > 0) {
             let selected = open == Some(stratum.part);
             let name = ui
@@ -3392,12 +3417,25 @@ fn strata_legend(ui: &mut Ui, strata: &[Stratum], open: Option<Part>) -> Option<
             let size =
                 ui.painter()
                     .layout_no_wrap(format_bytes(stratum.bytes), medium(13.0), silt(ui));
+            let items = stratum.items.map(|items| {
+                ui.painter()
+                    .layout_no_wrap(items_text(items), small.clone(), silt(ui))
+            });
             let dot = 10.0;
             let pad = 8.0;
-            let width = pad + dot + 7.0 + name.size().x + 7.0 + size.size().x + pad;
+            let items_width = items.as_ref().map_or(0.0, |items| 7.0 + items.size().x);
+            let width = pad + dot + 7.0 + name.size().x + 7.0 + size.size().x + items_width + pad;
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
             response.widget_info(|| {
-                WidgetInfo::selected(Role::DisclosureTriangle, true, selected, &stratum.label)
+                let mut info =
+                    WidgetInfo::selected(Role::DisclosureTriangle, true, selected, &stratum.label);
+                info.current_text_value = Some(match stratum.items {
+                    Some(items) => {
+                        format!("{}, {}", format_bytes(stratum.bytes), items_text(items))
+                    }
+                    None => format_bytes(stratum.bytes),
+                });
+                info
             });
             let painter = ui.painter();
             let corners = CornerRadius::same(6);
@@ -3426,11 +3464,20 @@ fn strata_legend(ui: &mut Ui, strata: &[Stratum], open: Option<Part>) -> Option<
             let size_height = size.size().y;
             let size_x = name_x + name.size().x + 7.0;
             painter.galley(Pos2::new(name_x, center_y - name_height / 2.0), name, CHALK);
+            let items_x = size_x + size.size().x + 7.0;
             painter.galley(
                 Pos2::new(size_x, center_y - size_height / 2.0),
                 size,
                 silt(ui),
             );
+            if let Some(items) = items {
+                let items_height = items.size().y;
+                painter.galley(
+                    Pos2::new(items_x, center_y - items_height / 2.0),
+                    items,
+                    silt(ui),
+                );
+            }
             if response.clicked() {
                 clicked = Some(stratum.part);
             }
@@ -3530,6 +3577,33 @@ fn grouped(count: u64) -> String {
         text.push(digit);
     }
     text
+}
+
+fn items_text(count: u64) -> String {
+    if count == 1 {
+        return "1 file or folder".to_string();
+    }
+    let number = if count >= 1_000_000 {
+        let tenths = (count + 50_000) / 100_000;
+        match tenths % 10 {
+            0 => format!("{} million", grouped(tenths / 10)),
+            tenth => format!("{}.{tenth} million", grouped(tenths / 10)),
+        }
+    } else {
+        grouped(count)
+    };
+    format!("{number} files and folders")
+}
+
+fn listed_items(counts: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    counts
+        .into_iter()
+        .sum::<Option<u64>>()
+        .filter(|&count| count > 0)
+}
+
+fn in_items(count: Option<u64>) -> String {
+    count.map_or_else(String::new, |count| format!(" in {}", items_text(count)))
 }
 
 fn size_text(bytes: u64, complete: bool) -> String {
@@ -3905,6 +3979,7 @@ mod tests {
             bytes: 40,
             selected: false,
             complete: true,
+            items: None,
             identity: None,
             modified: None,
             note: None,
@@ -3913,20 +3988,24 @@ mod tests {
             files: Size {
                 bytes: 300,
                 complete: true,
+                items: None,
             },
             developer: Size {
                 bytes: 140,
                 complete: true,
+                items: None,
             },
             developer_roots: vec![developer],
             backups: Some(Size {
                 bytes: 60,
                 complete: true,
+                items: None,
             }),
             mail: None,
             trash: Some(Size {
                 bytes: 10,
                 complete: true,
+                items: None,
             }),
             ..Default::default()
         });
@@ -3981,20 +4060,24 @@ mod tests {
             files: Size {
                 bytes: share(40),
                 complete: true,
+                items: None,
             },
             developer: Size {
                 bytes: share(20),
                 complete: true,
+                items: None,
             },
             developer_roots: Vec::new(),
             backups: Some(Size {
                 bytes: share(6),
                 complete: true,
+                items: None,
             }),
             mail: None,
             trash: Some(Size {
                 bytes: share(1),
                 complete: true,
+                items: None,
             }),
             entries: vec![dasypus::system::StorageEntry {
                 part: StoragePart::Files,
@@ -4002,6 +4085,7 @@ mod tests {
                 size: Size {
                     bytes: share(40),
                     complete: true,
+                    items: None,
                 },
             }],
         });
@@ -4053,6 +4137,106 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(harness.state().storage_focus, None);
         assert_eq!(harness.state().state.section, Section::Overview);
+    }
+
+    #[test]
+    fn items_text_groups_thousands_and_rounds_millions() {
+        assert_eq!(items_text(1), "1 file or folder");
+        assert_eq!(items_text(7), "7 files and folders");
+        assert_eq!(items_text(999_999), "999,999 files and folders");
+        assert_eq!(items_text(1_000_000), "1 million files and folders");
+        assert_eq!(items_text(5_785_103), "5.8 million files and folders");
+        assert_eq!(items_text(12_960_000), "13 million files and folders");
+        assert_eq!(listed_items([Some(2), Some(3)]), Some(5));
+        assert_eq!(listed_items([Some(2), None]), None);
+        assert_eq!(listed_items([]), None);
+    }
+
+    #[test]
+    fn overview_shows_the_startup_disk_item_count_only_when_known() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        settle(&mut harness);
+        let used_line = |harness: &Harness<'static, Dasypus>| {
+            let node = harness.get_by_label_contains(" used of ");
+            let node = node.accesskit_node();
+            node.value().or(node.label()).unwrap_or_default()
+        };
+        {
+            let state = &mut harness.state_mut().state;
+            state.hold_status_refresh();
+            state.status.as_mut().unwrap().disk.as_mut().unwrap().items = Some(5_785_103);
+        }
+        harness.run_steps(3);
+        assert!(used_line(&harness).ends_with(" in 5.8 million files and folders"));
+
+        harness
+            .state_mut()
+            .state
+            .status
+            .as_mut()
+            .unwrap()
+            .disk
+            .as_mut()
+            .unwrap()
+            .items = None;
+        harness.run_steps(3);
+        assert!(!used_line(&harness).contains("files and folders"));
+    }
+
+    #[test]
+    fn overview_rows_count_entries_only_when_every_item_has_a_count() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        settle(&mut harness);
+        let clean = harness.state().state.clean_items.clone();
+        assert!(!clean.is_empty());
+        let expected: u64 = clean.iter().map(|item| item.items.unwrap()).sum();
+        harness.get_by_label_contains(&format!(" in {}. Copies", items_text(expected)));
+
+        harness.state_mut().state.clean_items[0].items = None;
+        harness.run_steps(3);
+        let row = harness.get_by_label_contains("Copies and records apps keep");
+        let row = row.accesskit_node();
+        let text = row.value().or(row.label()).unwrap_or_default();
+        assert!(!text.contains("files and folders"), "{text}");
+    }
+
+    #[test]
+    fn storage_legend_shows_a_count_only_for_counted_parts() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        settle(&mut harness);
+        fill_storage_fixture(&mut harness.state_mut().state);
+        harness
+            .state_mut()
+            .state
+            .breakdown
+            .as_mut()
+            .unwrap()
+            .files
+            .items = Some(1_234);
+        harness.run_steps(3);
+        let value = |harness: &Harness<'static, Dasypus>, label: &str| {
+            harness
+                .get_by_role_and_label(Role::DisclosureTriangle, label)
+                .accesskit_node()
+                .value()
+                .unwrap_or_default()
+        };
+        assert!(value(&harness, "Your files").ends_with(", 1,234 files and folders"));
+        for part in [
+            "Developer tools",
+            "Swap and sleep image",
+            "System Data and other files",
+            "Free",
+        ] {
+            let text = value(&harness, part);
+            assert!(
+                !text.is_empty() && !text.contains("files and folders"),
+                "{part}: {text}"
+            );
+        }
     }
 
     #[test]
@@ -4170,6 +4354,7 @@ mod tests {
             bytes,
             selected: false,
             complete: true,
+            items: None,
             identity: None,
             modified: None,
             note: Some(note.to_string()),

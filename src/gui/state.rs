@@ -2249,6 +2249,7 @@ mod tests {
             bytes: 1,
             selected,
             complete: true,
+            items: None,
             identity: None,
             modified: None,
             note: None,

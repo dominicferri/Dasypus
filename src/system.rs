@@ -151,6 +151,7 @@ fn trash_size(trash: &Path, control: &Control) -> Option<Size> {
     Some(Size {
         bytes: sizes.iter().map(|size| size.bytes).sum(),
         complete: sizes.iter().all(|size| size.complete),
+        items: sizes.iter().map(|size| size.items).sum(),
     })
 }
 
@@ -466,10 +467,12 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
             Size {
                 bytes: 0,
                 complete: true,
+                items: Some(0),
             },
             |sum, entry| Size {
                 bytes: sum.bytes.saturating_add(entry.size.bytes),
                 complete: sum.complete && entry.size.complete,
+                items: sum.items.zip(entry.size.items).map(|(a, b)| a + b),
             },
         )
     };
@@ -538,6 +541,8 @@ pub struct DiskStatus {
     pub total: u64,
     /// Free space available to a normal user, in bytes.
     pub available: u64,
+    /// Files, folders and links on the System and Data volumes together, from `statfs`. None when either cannot be read.
+    pub items: Option<u64>,
 }
 
 impl DiskStatus {
@@ -600,7 +605,11 @@ fn memory_status() -> Option<MemoryStatus> {
 }
 
 fn root_statfs() -> Option<libc::statfs> {
-    let path = CString::new("/").ok()?;
+    statfs_at("/")
+}
+
+fn statfs_at(path: &str) -> Option<libc::statfs> {
+    let path = CString::new(path).ok()?;
     let mut stats = MaybeUninit::<libc::statfs>::zeroed();
     if unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
         return None;
@@ -608,12 +617,21 @@ fn root_statfs() -> Option<libc::statfs> {
     Some(unsafe { stats.assume_init() })
 }
 
+fn used_items(system: Option<(u64, u64)>, data: Option<(u64, u64)>) -> Option<u64> {
+    let used = |(files, free): (u64, u64)| files.saturating_sub(free);
+    Some(used(system?).saturating_add(used(data?)))
+}
+
 fn disk_status() -> Option<DiskStatus> {
     let stats = root_statfs()?;
     let block_size = u64::from(stats.f_bsize);
+    let data = statfs_at(DATA_VOLUME)
+        .filter(|data| data.f_mntonname != stats.f_mntonname)
+        .map(|data| (data.f_files, data.f_ffree));
     Some(DiskStatus {
         total: stats.f_blocks.saturating_mul(block_size),
         available: stats.f_bavail.saturating_mul(block_size),
+        items: used_items(Some((stats.f_files, stats.f_ffree)), data),
     })
 }
 
@@ -699,6 +717,7 @@ mod tests {
         let disk = status.disk.expect("disk metrics");
         assert!(disk.total > 0);
         assert!(disk.available <= disk.total);
+        assert!(disk.items.is_some_and(|items| items > 0));
         assert!(status.uptime_seconds.is_some());
         assert!(status.load_average.is_some());
         let swap = status.swap.expect("swap metrics");
@@ -710,8 +729,24 @@ mod tests {
         let disk = DiskStatus {
             total: 1_000,
             available: 300,
+            items: None,
         };
         assert_eq!(disk.used(), 700);
+    }
+
+    #[test]
+    fn used_items_add_the_system_and_data_volumes() {
+        assert_eq!(
+            used_items(Some((1_000, 400)), Some((5_000, 1_500))),
+            Some(4_100)
+        );
+        assert_eq!(used_items(Some((10, 20)), Some((5, 0))), Some(5));
+        assert_eq!(
+            used_items(Some((u64::MAX, 0)), Some((1, 0))),
+            Some(u64::MAX)
+        );
+        assert_eq!(used_items(Some((1_000, 400)), None), None);
+        assert_eq!(used_items(None, Some((5_000, 1_500))), None);
     }
 
     #[test]

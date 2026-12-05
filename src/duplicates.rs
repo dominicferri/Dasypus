@@ -74,6 +74,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
         }
         Visit {
             bytes: 0,
+            items: 0,
             descend: search_enters(entry, home, device)
                 && entry.name != GIT_FOLDER
                 && !is_build_folder(&entry.path()),
@@ -144,6 +145,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
                 path: candidate.path,
                 selected: false,
                 complete: true,
+                items: None,
                 modified: Some(candidate.modified),
                 note: None,
             });

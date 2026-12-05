@@ -12,9 +12,11 @@ Free space, and a storage bar. At launch the bar shows macOS (the System, Preboo
 
 A part that macOS does not let Dasypus read is left out and named under the bar; Full Disk Access includes it. Below the bar, each cleanup area has its total and a button to review it.
 
+Beside the used space, Overview shows how many files and folders the startup disk holds: the System and Data volumes' own count of used entries, links included. In the legend and in the cleanup areas, a measured part shows the files and folders inside it, counted by the same walk that measured its size (each hard-linked file once). macOS, Developer tools, Swap and sleep image, Purgeable, and System Data and other files show no count, and neither does an area where any item was not measured.
+
 ### Storage
 
-The same bar and its parts. Click a part on the bar or in the legend, here or in Overview, and its contents open under the bar. Click again or press `Esc` to close it.
+The same bar and its parts, with the same file and folder counts in the legend. Click a part on the bar or in the legend, here or in Overview, and its contents open under the bar. Click again or press `Esc` to close it.
 
 A part holds: the macOS volumes, the largest apps and caches, the largest folders in Your files and Developer tools (click one to open it in the disk map), each device backup, the items in the Trash, swap in use, and the Time Machine local snapshots by date. System Data has a button that opens your Library in the disk map.
 
