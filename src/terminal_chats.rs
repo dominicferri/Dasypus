@@ -3,8 +3,8 @@
 
 use crate::model::{CleanCategory, CleanItem, OperationResult};
 use crate::scanner::{
-    has_parent_component, has_safe_path_text, item_identity, list_children, measure_all, Control,
-    ScanResult,
+    has_parent_component, has_safe_path_text, is_uuid, item_identity, list_children, measure_all,
+    Control, ScanResult,
 };
 use crate::trash::trash_items;
 use serde_json::Value;
@@ -15,16 +15,15 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A conversation with any file changed this recently is in use.
-pub const IN_USE_AGE: Duration = Duration::from_secs(10 * 60);
+const IN_USE_AGE: Duration = Duration::from_secs(10 * 60);
 /// A Codex conversation with a writer lock is in use while its transcript
 /// changed this recently.
-pub const CODEX_LOCK_AGE: Duration = Duration::from_secs(24 * 3_600);
+const CODEX_LOCK_AGE: Duration = Duration::from_secs(24 * 3_600);
 
 /// Note shown on a row for a tool that keeps its conversations in a database.
 pub const DATABASE_REASON: &str =
     "Kept in a database together with settings. Clear these inside the tool.";
-pub(crate) const ANTIGRAVITY_NOTE: &str =
-    "Antigravity's own list may still show this conversation.";
+const ANTIGRAVITY_NOTE: &str = "Antigravity's own list may still show this conversation.";
 
 const HEAD_BYTES: u64 = 64 * 1024;
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -258,14 +257,6 @@ fn live_claude_sessions(root: &Path) -> HashSet<String> {
         }
     }
     live
-}
-
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.char_indices().all(|(index, character)| match index {
-            8 | 13 | 18 | 23 => character == '-',
-            _ => character.is_ascii_hexdigit(),
-        })
 }
 
 fn is_digits(text: &str, count: usize) -> bool {
@@ -1181,9 +1172,8 @@ pub fn trash_conversations(conversations: &[Conversation], home: &Path) -> Opera
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scanner::tests::du_bytes;
+    use crate::test_support::{du_bytes, unique_scratch as scratch};
     use std::fs::File;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const DAY: Duration = Duration::from_secs(86_400);
     const U1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1197,23 +1187,6 @@ mod tests {
     const U9: &str = "99999999-9999-4999-8999-999999999999";
     const REASONIX: &str = "20260809-151857.772403000-deepseek-v4-flash";
     const GROK_CWD: &str = "%2FUsers%2Fme%2Fgrok";
-
-    fn scratch(name: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch");
-        fs::create_dir_all(&parent).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = parent.join(format!(
-            "{name}-{}-{stamp}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        path
-    }
 
     fn age(path: &Path, age: Duration) {
         File::options()

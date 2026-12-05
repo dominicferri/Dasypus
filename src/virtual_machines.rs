@@ -5,8 +5,8 @@
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, has_parent_component, has_safe_path_text, home_relative_lowercase,
-    is_protected_disk_path, list_children, plist_text, search_home_within, sort_largest_first,
-    with_plist, Control, ScanResult,
+    is_protected_disk_path, is_uuid, list_children, plist_text, search_home_within,
+    sort_largest_first, with_plist, Control, ScanResult,
 };
 use objc2_foundation::ns_string;
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 /// How many levels below the home folder the bundle search reads.
-pub const VM_SEARCH_DEPTH: usize = 4;
+const VM_SEARCH_DEPTH: usize = 4;
 
 const VM_EXTENSIONS: [&str; 3] = ["utm", "pvm", "vmwarevm"];
 const DOCKER_DISK: &str = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw";
@@ -39,17 +39,6 @@ fn is_vm_bundle_name(name: &OsStr) -> bool {
             VM_EXTENSIONS
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-}
-
-fn is_device_id(name: &str) -> bool {
-    name.len() == 36
-        && name.char_indices().all(|(index, character)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                character == '-'
-            } else {
-                character.is_ascii_hexdigit()
-            }
         })
 }
 
@@ -171,7 +160,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
             let is_device = device
                 .file_name()
                 .and_then(OsStr::to_str)
-                .is_some_and(is_device_id)
+                .is_some_and(is_uuid)
                 && is_real_folder(&device);
             if is_device {
                 let name = device_name(&device);
@@ -251,8 +240,7 @@ pub fn is_safe_vm_path(path: &Path, category: CleanCategory, home: &Path) -> boo
             is_vm_bundle_name(name) && (searched || same_folder(parent, &home.join(UTM_DOCUMENTS)))
         }
         CleanCategory::Simulator => {
-            name.to_str().is_some_and(is_device_id)
-                && same_folder(parent, &home.join(SIMULATOR_DEVICES))
+            name.to_str().is_some_and(is_uuid) && same_folder(parent, &home.join(SIMULATOR_DEVICES))
         }
         _ => false,
     }
@@ -262,17 +250,10 @@ pub fn is_safe_vm_path(path: &Path, category: CleanCategory, home: &Path) -> boo
 mod tests {
     use super::*;
     use crate::scanner::item_identity;
+    use crate::test_support::scratch;
     use crate::trash::trash_items;
     use std::path::PathBuf;
     use std::sync::MutexGuard;
-
-    fn scratch(name: &str) -> PathBuf {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(name);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
 
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

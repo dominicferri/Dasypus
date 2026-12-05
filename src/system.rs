@@ -821,7 +821,7 @@ mod tests {
     fn breakdown_measures_your_files_and_leaves_unreadable_parts_unavailable() {
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home");
         let breakdown = storage_breakdown(&home, &Control::default());
-        let du = |path: &str| crate::scanner::tests::du_bytes(&home.join(path));
+        let du = |path: &str| crate::test_support::du_bytes(&home.join(path));
         assert_eq!(
             breakdown.files.bytes,
             du("Desktop") + du("Documents") + du("Downloads")

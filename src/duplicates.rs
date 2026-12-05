@@ -1,7 +1,7 @@
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    has_parent_component, has_safe_path_text, identity_matches, is_build_folder, item_identity,
-    search_enters, walk, Control, Entry, ScanResult, Visit,
+    has_parent_component, has_safe_path_text, identity_matches, into_inner, is_build_folder,
+    item_identity, lock, search_enters, walk, Control, Entry, ScanResult, Visit,
 };
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Files smaller than this are not compared.
-pub const DUPLICATE_MIN_BYTES: u64 = 1_000_000;
+const DUPLICATE_MIN_BYTES: u64 = 1_000_000;
 const PREFIX_BYTES: u64 = 64 * 1024;
 const READ_BUFFER_BYTES: usize = 1 << 20;
 const GIT_FOLDER: &str = ".git";
@@ -22,7 +22,7 @@ const GIT_FOLDER: &str = ".git";
 const SF_DATALESS: u32 = 0x4000_0000;
 
 /// The folders the duplicate search reads.
-pub fn duplicate_roots(home: &Path) -> [PathBuf; 3] {
+fn duplicate_roots(home: &Path) -> [PathBuf; 3] {
     ["Desktop", "Documents", "Downloads"].map(|name| home.join(name))
 }
 
@@ -72,10 +72,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     let found = Mutex::new(Vec::new());
     let visit = |_: usize, _: usize, entry: &Entry| {
         if entry.facts.is_file && entry.facts.allocated >= DUPLICATE_MIN_BYTES {
-            found
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(entry.path());
+            lock(&found).push(entry.path());
         }
         Visit {
             bytes: 0,
@@ -89,9 +86,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     if control.is_stopped() {
         return ScanResult::default();
     }
-    let found = found
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = into_inner(found);
 
     let mut by_size: HashMap<u64, Vec<Candidate>> = HashMap::new();
     for candidate in unique_files(found, &mut result.errors) {
@@ -314,7 +309,7 @@ pub fn is_safe_duplicate(item: &CleanItem, items: &[CleanItem], home: &Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scanner::tests::{fresh_scratch, go};
+    use crate::test_support::{fresh_scratch, go};
     use crate::trash::trash_items;
     use std::time::Duration;
 

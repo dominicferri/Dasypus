@@ -273,11 +273,8 @@ fn trash_with_finder(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scanner::item_identity;
+    use crate::test_support::fixture_home;
     use std::path::PathBuf;
-
-    fn fixture_home() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
-    }
 
     fn item(path: PathBuf, category: CleanCategory, selected: bool) -> CleanItem {
         CleanItem {

@@ -7,7 +7,7 @@ pub mod ai_leftovers;
 /// Groups of identical files in Desktop, Documents, and Downloads, with the oldest copy kept.
 pub mod duplicates;
 /// Bulk directory listing with the facts a scan needs about each entry.
-pub mod entries;
+pub(crate) mod entries;
 pub mod homebrew;
 pub mod leftovers;
 /// Data types shared by the scans, the Trash operations, and the window.
@@ -17,6 +17,8 @@ pub mod scanner;
 /// Read-only system figures: CPU use, memory, disk, volume usage, and the storage breakdown.
 pub mod system;
 pub mod terminal_chats;
+#[cfg(test)]
+pub(crate) mod test_support;
 /// Moves scanned items, apps, and disk map items to Trash after checking each one again.
 pub mod trash;
 pub mod virtual_machines;

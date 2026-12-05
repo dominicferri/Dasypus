@@ -16,7 +16,7 @@ pub const BREW_PATHS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/bre
 /// Set for every `brew` run: no self-update, no analytics, no automatic
 /// cleanup after an uninstall, and no automatic removal of formulae that
 /// were installed only as dependencies.
-pub const BREW_ENV: [(&str, &str); 4] = [
+const BREW_ENV: [(&str, &str); 4] = [
     ("HOMEBREW_NO_AUTO_UPDATE", "1"),
     ("HOMEBREW_NO_ANALYTICS", "1"),
     ("HOMEBREW_NO_INSTALL_CLEANUP", "1"),
@@ -25,17 +25,17 @@ pub const BREW_ENV: [(&str, &str); 4] = [
 
 /// Removed from the environment of every `brew` run. With it set,
 /// `brew untap` removes a tap that installed items still come from.
-pub const BREW_ENV_REMOVED: [&str; 1] = ["HOMEBREW_DEVELOPER"];
+const BREW_ENV_REMOVED: [&str; 1] = ["HOMEBREW_DEVELOPER"];
 
 const FALSY_VALUES: [&str; 5] = ["false", "no", "off", "nil", "0"];
 
 /// A leaf formula is listed when its keg takes at least this much space.
-pub const LARGE_FORMULA_BYTES: u64 = 200_000_000;
+const LARGE_FORMULA_BYTES: u64 = 200_000_000;
 
 /// Formulae, casks and taps that are never offered for removal. A trailing
 /// `*` matches any name with that start; entries with a `/` are taps.
 // ADR-0005: Homebrew uninstall
-pub const PROTECTED: [&str; 30] = [
+const PROTECTED: [&str; 30] = [
     "gnupg",
     "pinentry",
     "pinentry-mac",
@@ -230,7 +230,7 @@ impl SystemBrew {
 }
 
 /// The first of `paths` that is a file.
-pub fn find_brew_in(paths: &[PathBuf]) -> Option<PathBuf> {
+fn find_brew_in(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|path| path.is_file()).cloned()
 }
 
@@ -353,7 +353,7 @@ fn is_valid_part(part: &str) -> bool {
 /// is a bare name: lowercase letters, digits and `@+._-`, starting with a
 /// letter or digit, with no `..` and no `.rb` ending. A tap is exactly
 /// `user/repository`, each part following the same rule.
-pub fn is_valid_name(kind: Kind, name: &str) -> bool {
+fn is_valid_name(kind: Kind, name: &str) -> bool {
     match kind {
         Kind::Formula | Kind::Cask => is_valid_part(name) && !name.ends_with(".rb"),
         Kind::Tap => name
@@ -366,7 +366,7 @@ pub fn is_valid_name(kind: Kind, name: &str) -> bool {
 /// The name brew resolves a tap name to: lowercase, without a `homebrew-`
 /// or `linuxbrew-` start on the repository, with `homebrew/homebrew` and
 /// `linuxbrew/core` meaning `homebrew/core`.
-pub fn normalized_tap(name: &str) -> String {
+fn normalized_tap(name: &str) -> String {
     let name = name.to_ascii_lowercase();
     let Some((user, repository)) = name.split_once('/') else {
         return name;
@@ -383,7 +383,7 @@ pub fn normalized_tap(name: &str) -> String {
 
 /// True when `name` is on [`PROTECTED`] for its kind. A tap name is
 /// normalized and a formula or cask name loses any tap before the check.
-pub fn is_on_protected_list(kind: Kind, name: &str) -> bool {
+fn is_on_protected_list(kind: Kind, name: &str) -> bool {
     let name = match kind {
         Kind::Tap => normalized_tap(name),
         _ => short_name(name).to_string(),
@@ -1367,10 +1367,9 @@ pub fn run_uninstall(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::unique_scratch as scratch;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture(name: &str) -> String {
         fs::read_to_string(
@@ -1379,23 +1378,6 @@ mod tests {
                 .join(name),
         )
         .unwrap()
-    }
-
-    fn scratch(name: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch");
-        fs::create_dir_all(&parent).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = parent.join(format!(
-            "{name}-{}-{stamp}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        path
     }
 
     struct FakeBrew {

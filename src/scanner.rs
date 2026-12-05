@@ -1,4 +1,4 @@
-use crate::entries::{self, EntryFacts};
+use crate::entries::{self, allocated, EntryFacts};
 use crate::model::{
     AppItem, CleanCategory, CleanItem, DiskItem, DiskNested, ItemIdentity, RelatedPath,
 };
@@ -51,14 +51,15 @@ pub const LARGE_FILE_BYTES: u64 = 1_000_000_000;
 /// Time a large file must stay unchanged before the search lists it: 180 days.
 pub const LARGE_FILE_AGE: Duration = Duration::from_secs(180 * 86_400);
 
-fn allocated(metadata: &fs::Metadata) -> u64 {
-    // st_blocks counts 512-byte units on macOS, whatever the volume block size.
-    metadata.blocks().saturating_mul(512)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn into_inner<T>(mutex: Mutex<T>) -> T {
+    mutex
+        .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -147,7 +148,6 @@ pub(crate) struct Node {
     parent: Option<usize>,
     root: usize,
     bytes: u64,
-    entries: u64,
     complete: bool,
 }
 
@@ -182,7 +182,6 @@ pub(crate) fn walk(
             parent: None,
             root,
             bytes: 0,
-            entries: 0,
             complete: true,
         })
         .collect();
@@ -201,10 +200,7 @@ pub(crate) fn walk(
             scope.spawn(|| worker(&queue, &ready, control, visit));
         }
     });
-    let mut nodes = queue
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .nodes;
+    let mut nodes = into_inner(queue).nodes;
     if control.is_stopped() {
         for node in &mut nodes {
             node.complete = false;
@@ -274,7 +270,6 @@ fn worker(
         let mut state = lock(queue);
         let node = &mut state.nodes[id];
         node.bytes = bytes;
-        node.entries = entries;
         node.complete = complete;
         state.pending[root] = state.pending[root] + children.len() - 1;
         if state.pending[root] == 0 {
@@ -287,7 +282,6 @@ fn worker(
                 parent: Some(id),
                 root,
                 bytes: 0,
-                entries: 0,
                 complete: true,
             });
             state.jobs.push(child);
@@ -302,16 +296,23 @@ fn worker(
 fn aggregate(nodes: &mut [Node]) {
     for index in (0..nodes.len()).rev() {
         if let Some(parent) = nodes[index].parent {
-            let (bytes, entries, complete) = {
+            let (bytes, complete) = {
                 let node = &nodes[index];
-                (node.bytes, node.entries, node.complete)
+                (node.bytes, node.complete)
             };
             let parent = &mut nodes[parent];
             parent.bytes = parent.bytes.saturating_add(bytes);
-            parent.entries += entries;
             parent.complete &= complete;
         }
     }
+}
+
+fn is_repeat_link(
+    links: &Mutex<HashSet<(usize, u64, u64)>>,
+    root: usize,
+    facts: &EntryFacts,
+) -> bool {
+    !facts.is_dir && facts.links > 1 && !lock(links).insert((root, facts.device, facts.inode))
 }
 
 /// Measures every path at once on all cores and returns the sizes in input
@@ -341,10 +342,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
     let links = Mutex::new(HashSet::new());
     let visit = |root: usize, _: usize, entry: &Entry| {
         let facts = entry.facts;
-        if !facts.is_dir
-            && facts.links > 1
-            && !lock(&links).insert((root, facts.device, facts.inode))
-        {
+        if is_repeat_link(&links, root, &facts) {
             return Visit {
                 bytes: 0,
                 descend: false,
@@ -429,10 +427,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
     let files = Mutex::new(Vec::new());
     let visit = |root: usize, folder: usize, entry: &Entry| {
         let facts = entry.facts;
-        if !facts.is_dir
-            && facts.links > 1
-            && !lock(&links).insert((root, facts.device, facts.inode))
-        {
+        if is_repeat_link(&links, root, &facts) {
             return Visit {
                 bytes: 0,
                 descend: false,
@@ -452,9 +447,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
         }
     };
     let walked = walk(starts, control, &visit);
-    let files = files
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let files = into_inner(files);
     let mut nodes = Vec::with_capacity(1 + walked.len() + files.len());
     nodes.push(TreeNode {
         name: OsString::new(),
@@ -659,7 +652,7 @@ fn cleanup_groups(home: &Path) -> Vec<(PathBuf, CleanCategory)> {
     ]
 }
 
-pub(crate) fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
+fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
     cleanup_groups(home)
         .into_iter()
         .map(|(root, _)| root)
@@ -682,6 +675,14 @@ pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
 
 /// Calls `add` for each entry of `root`. A missing root is not an error.
 pub(crate) fn list_children(root: &Path, errors: &mut Vec<String>, mut add: impl FnMut(PathBuf)) {
+    for_each_entry(root, errors, |entry, _| add(entry.path()));
+}
+
+fn for_each_entry(
+    root: &Path,
+    errors: &mut Vec<String>,
+    mut visit: impl FnMut(fs::DirEntry, &mut Vec<String>),
+) {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -692,7 +693,7 @@ pub(crate) fn list_children(root: &Path, errors: &mut Vec<String>, mut add: impl
     };
     for entry in entries {
         match entry {
-            Ok(entry) => add(entry.path()),
+            Ok(entry) => visit(entry, errors),
             Err(error) => errors.push(format!("{}: {error}", root.display())),
         }
     }
@@ -755,7 +756,7 @@ const MACOS_INSTALLER_PREFIX: &str = "Install macOS ";
 /// User-owned folders where downloaded installers usually collect. Other apps'
 /// sandbox containers are left out so scanning never raises a privacy prompt
 /// for another app's data.
-pub fn installer_roots(home: &Path) -> Vec<PathBuf> {
+fn installer_roots(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join("Downloads"),
         home.join("Desktop"),
@@ -801,25 +802,10 @@ fn collect_installers(
     found: &mut Vec<(PathBuf, CleanCategory)>,
     errors: &mut Vec<String>,
 ) {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            errors.push(format!("{}: {error}", directory.display()));
-            return;
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                errors.push(format!("{}: {error}", directory.display()));
-                continue;
-            }
-        };
+    for_each_entry(directory, errors, |entry, errors| {
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else {
-            continue;
+            return;
         };
         if is_installer_kind(&path, file_type) {
             found.push((path, CleanCategory::Installer));
@@ -829,7 +815,7 @@ fn collect_installers(
         {
             collect_installers(&path, depth - 1, found, errors);
         }
-    }
+    });
 }
 
 fn has_extension(path: &Path, known: &[&str]) -> bool {
@@ -1013,22 +999,7 @@ pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
 }
 
 fn collect_apps(root: &Path, depth: usize, found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            errors.push(format!("{}: {error}", root.display()));
-            return;
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                errors.push(format!("{}: {error}", root.display()));
-                continue;
-            }
-        };
+    for_each_entry(root, errors, |entry, errors| {
         let path = entry.path();
         if path.extension().is_some_and(|extension| extension == "app") {
             found.push(path);
@@ -1038,7 +1009,7 @@ fn collect_apps(root: &Path, depth: usize, found: &mut Vec<PathBuf>, errors: &mu
         {
             collect_apps(&path, depth - 1, found, errors);
         }
-    }
+    });
 }
 
 /// Reads each app's metadata and measures the apps and their bundle-ID
@@ -1113,7 +1084,7 @@ fn describe_apps(paths: Vec<PathBuf>, home: &Path, control: &Control) -> Vec<App
 /// Settings and app data named after the exact bundle ID. Containers and
 /// Group Containers are left out: macOS asks for permission before another
 /// app's container can be read or moved.
-pub fn exact_app_data(home: &Path, bundle_id: &str) -> [PathBuf; 5] {
+fn exact_app_data(home: &Path, bundle_id: &str) -> [PathBuf; 5] {
     let library = home.join("Library");
     [
         library.join("Application Support").join(bundle_id),
@@ -1154,7 +1125,7 @@ pub fn is_safe_app_data_path(path: &Path, home: &Path, bundle_id: &str) -> bool 
 
 /// A bundle ID from an app's Info.plist is untrusted text. It must be a
 /// single plain path component before it is joined to a Library folder.
-pub fn is_safe_bundle_id(id: &str) -> bool {
+fn is_safe_bundle_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 255
         && !id.starts_with('.')
@@ -1162,7 +1133,7 @@ pub fn is_safe_bundle_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-pub(crate) fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
+fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
     [
         home.join("Library/Caches").join(bundle_id),
         home.join("Library/Logs").join(bundle_id),
@@ -1295,53 +1266,52 @@ pub fn scan_large_files(
     control: &Control,
 ) -> ScanResult<CleanItem> {
     let now = SystemTime::now();
-    let matches = Mutex::new(Vec::new());
-    let found = |entry: &Entry| {
+    let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
         let facts = entry.facts;
         let old = facts
             .modified
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= min_age);
         if facts.is_file && facts.allocated >= min_bytes && old {
-            lock(&matches).push((entry.path(), CleanCategory::LargeFile));
+            add(entry.path());
         }
         false
     };
-    let mut result = ScanResult::default();
-    if search_home(home, control, None, &found).is_none() {
-        result
-            .errors
-            .push(format!("{}: cannot be read", home.display()));
-    }
-    let found = matches
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut result = finish_items(found, result, control);
-    sort_largest_first(&mut result.items);
-    result
+    scan_home_items(home, control, CleanCategory::LargeFile, found)
 }
 
 /// Cargo `target` folders (marked with `CACHEDIR.TAG`) and npm
 /// `node_modules` folders next to a `package.json`.
 pub fn scan_build_folders(home: &Path, control: &Control) -> ScanResult<CleanItem> {
-    let matches = Mutex::new(Vec::new());
-    let found = |entry: &Entry| {
+    let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
         let path = entry.path();
         let hit = entry.facts.is_dir && is_build_folder(&path);
         if hit {
-            lock(&matches).push((path, CleanCategory::BuildFolder));
+            add(path);
         }
         hit
     };
+    scan_home_items(home, control, CleanCategory::BuildFolder, found)
+}
+
+fn scan_home_items<F>(
+    home: &Path,
+    control: &Control,
+    category: CleanCategory,
+    found: F,
+) -> ScanResult<CleanItem>
+where
+    F: Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync,
+{
+    let matches = Mutex::new(Vec::new());
+    let add = |path: PathBuf| lock(&matches).push((path, category));
     let mut result = ScanResult::default();
-    if search_home(home, control, None, &found).is_none() {
+    if search_home(home, control, None, &|entry: &Entry| found(entry, &add)).is_none() {
         result
             .errors
             .push(format!("{}: cannot be read", home.display()));
     }
-    let found = matches
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = into_inner(matches);
     let mut result = finish_items(found, result, control);
     sort_largest_first(&mut result.items);
     result
@@ -1360,7 +1330,7 @@ pub(crate) fn is_build_folder(path: &Path) -> bool {
 
 /// True when `path` is inside the home folder, outside Library and Trash,
 /// and not a protected disk-map path.
-pub(crate) fn is_in_searched_home(path: &Path, home: &Path) -> bool {
+fn is_in_searched_home(path: &Path, home: &Path) -> bool {
     if !has_safe_path_text(path) || !path.is_absolute() || has_parent_component(path) {
         return false;
     }
@@ -1407,6 +1377,14 @@ pub(crate) fn identity_matches(path: &Path, expected: Option<ItemIdentity>) -> b
 pub(crate) fn has_safe_path_text(path: &Path) -> bool {
     path.to_str()
         .is_some_and(|text| !text.chars().any(|character| character.is_control()))
+}
+
+pub(crate) fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(index, character)| match index {
+            8 | 13 | 18 | 23 => character == '-',
+            _ => character.is_ascii_hexdigit(),
+        })
 }
 
 pub(crate) fn has_parent_component(path: &Path) -> bool {
@@ -1463,61 +1441,9 @@ pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
-
-    pub fn fixture_home() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
-    }
-
-    pub fn go() -> Control {
-        Control::default()
-    }
-
-    /// Independent size oracle: `du -sk` reports allocated KiB and counts
-    /// each hard-linked file once.
-    pub fn du_bytes(path: &Path) -> u64 {
-        let output = std::process::Command::new("/usr/bin/du")
-            .arg("-sk")
-            .arg(path)
-            .output()
-            .expect("run du");
-        let text = String::from_utf8(output.stdout).unwrap();
-        text.split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-            * 1024
-    }
-
-    /// A scratch folder under target/ with fixed names, so reruns reuse it.
-    fn scratch(name: &str) -> PathBuf {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(name);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    /// A new, empty folder under target/test-scratch that no other test or
-    /// run uses.
-    pub fn fresh_scratch(name: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch");
-        fs::create_dir_all(&parent).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = parent.join(format!(
-            "{name}-{}-{stamp}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        fs::canonicalize(path).unwrap()
-    }
+    use crate::test_support::{du_bytes, fixture_home, fresh_scratch, go, scratch};
 
     #[test]
     fn cleanup_scan_finds_fixture_caches_without_selecting_them() {

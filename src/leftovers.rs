@@ -480,16 +480,9 @@ mod tests {
     use super::*;
     use crate::model::OperationResult;
     use crate::scanner::item_identity;
+    use crate::test_support::scratch;
     use crate::trash::trash_items;
     use std::os::unix::fs::PermissionsExt;
-
-    fn scratch(name: &str) -> PathBuf {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(name);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
 
     fn roots(base: &Path) -> LeftoverRoots {
         LeftoverRoots {

@@ -324,21 +324,13 @@ mod tests {
     use super::*;
     use crate::model::OperationResult;
     use crate::scanner::item_identity;
-    use crate::scanner::tests::du_bytes;
+    use crate::test_support::{du_bytes, scratch};
     use crate::trash::trash_items;
     use std::fs::File;
     use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, SystemTime};
 
     const DAY: Duration = Duration::from_secs(86_400);
-
-    fn scratch(name: &str) -> PathBuf {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(name);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
 
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

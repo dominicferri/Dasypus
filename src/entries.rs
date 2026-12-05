@@ -37,10 +37,15 @@ impl From<&fs::Metadata> for EntryFacts {
             device: metadata.dev(),
             inode: metadata.ino(),
             links: metadata.nlink(),
-            allocated: metadata.blocks().saturating_mul(512),
+            allocated: allocated(metadata),
             modified: metadata.modified().ok(),
         }
     }
+}
+
+pub(crate) fn allocated(metadata: &fs::Metadata) -> u64 {
+    // st_blocks counts 512-byte units on macOS, whatever the volume block size.
+    metadata.blocks().saturating_mul(512)
 }
 
 pub(crate) const BUFFER_BYTES: usize = 64 * 1024;
