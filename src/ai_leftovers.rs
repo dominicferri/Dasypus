@@ -624,6 +624,58 @@ pub struct PruneReport {
     /// The tool's last line of output or error, or why it did not run, with
     /// control characters removed and cut to 160 characters.
     pub text: String,
+    /// True when the tool gave up waiting for its cache lock, so it removed
+    /// nothing.
+    pub lock_timeout: bool,
+}
+
+/// How long uv waits for its cache lock before prune gives up, as set in
+/// the prune command's environment.
+pub const UV_LOCK_WAIT_SECONDS: u64 = 30;
+
+const UV_LOCK_TIMEOUT_TEXT: &str = "when waiting for lock";
+
+/// The uv processes in `processes` that hold the uv cache lock while they
+/// run, in a few words, such as "uvx is running 2 tools". None when no uv
+/// process runs.
+pub fn uv_lock_holders(processes: &[String]) -> Option<String> {
+    let (mut tools, mut programs, mut others) = (0, 0, 0);
+    for command in processes {
+        let mut words = command.split_whitespace().map(base_name);
+        match (words.next(), words.next(), words.next()) {
+            (Some("uvx"), ..) | (Some("uv"), Some("tool"), Some("uvx" | "run")) => tools += 1,
+            (Some("uv"), Some("run"), _) => programs += 1,
+            (Some("uv"), ..) => others += 1,
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    if tools > 0 {
+        parts.push(format!("uvx is running {}", plural(tools, "tool", "tools")));
+    }
+    if programs > 0 {
+        parts.push(format!(
+            "uv run is running {}",
+            plural(programs, "program", "programs")
+        ));
+    }
+    if others > 0 {
+        let verb = if others == 1 { "is" } else { "are" };
+        parts.push(format!(
+            "{} {verb} running",
+            plural(others, "other uv command", "other uv commands")
+        ));
+    }
+    let last = parts.pop()?;
+    Some(match parts.len() {
+        0 => last,
+        1 => format!("{} and {last}", parts[0]),
+        _ => format!("{}, and {last}", parts.join(", ")),
+    })
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 fn tool_text(output: &CommandOutput) -> String {
@@ -654,6 +706,7 @@ pub fn run_prune(reviewed: &PruneCommand, home: &Path, runner: &dyn PruneRunner)
         command: reviewed.command_line(),
         success: false,
         text,
+        lock_timeout: false,
     };
     let current = match prune_command(&reviewed.cache, home, runner) {
         None => {
@@ -676,6 +729,9 @@ pub fn run_prune(reviewed: &PruneCommand, home: &Path, runner: &dyn PruneRunner)
     PruneReport {
         command: current.command_line(),
         success: output.success,
+        lock_timeout: !output.success
+            && (output.stderr.contains(UV_LOCK_TIMEOUT_TEXT)
+                || output.stdout.contains(UV_LOCK_TIMEOUT_TEXT)),
         text: match (text.is_empty(), output.code) {
             (false, _) => text,
             (true, Some(code)) => format!("exit {code}"),
@@ -1515,6 +1571,71 @@ mod tests {
         );
         assert_eq!(run_prune(&reviewed, home, &gone).text, "uv was not found.");
         assert!(gone.runs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn run_prune_marks_a_lock_timeout_and_only_a_lock_timeout() {
+        let (_fixture, roots) = build_home();
+        let home = &roots.home;
+        let cache = home.join(".cache/uv");
+        let failing = |stderr: &str| {
+            FakePrune::new(
+                Ok(PathBuf::from("/opt/homebrew/bin/uv")),
+                CommandOutput {
+                    success: false,
+                    code: Some(2),
+                    stdout: String::new(),
+                    stderr: stderr.to_string(),
+                },
+            )
+        };
+        let locked = failing("Cache is currently in-use, waiting for other uv processes to finish (use `--force` to override)\nerror: Timeout (30s) when waiting for lock on `/Users/me/.cache/uv` at `~/.cache/uv/.lock`, is another uv process running? You can set `UV_LOCK_TIMEOUT` to increase the timeout.\n");
+        let reviewed = prune_command(&cache, home, &locked).unwrap().unwrap();
+        let report = run_prune(&reviewed, home, &locked);
+        assert!(!report.success && report.lock_timeout, "{report:?}");
+        assert!(report.text.starts_with("error: Timeout (30s)"));
+        assert!(reviewed
+            .env
+            .contains(&("UV_LOCK_TIMEOUT", UV_LOCK_WAIT_SECONDS.to_string().as_str())));
+
+        let other = failing("error: failed to remove directory\n");
+        let report = run_prune(&reviewed, home, &other);
+        assert!(!report.success && !report.lock_timeout, "{report:?}");
+    }
+
+    #[test]
+    fn uv_lock_holders_names_uvx_tools_uv_run_and_other_uv_commands() {
+        let list = |commands: &[&str]| commands.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            uv_lock_holders(&list(&["/bin/zsh", "node /opt/homebrew/bin/codex"])),
+            None
+        );
+        assert_eq!(
+            uv_lock_holders(&list(&[
+                "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9",
+                "uvx serena start-mcp-server",
+                "/opt/homebrew/bin/uv tool run ruff",
+                "/usr/bin/python3 -m uvicorn app:main",
+                "/Users/me/.venv/bin/python /Users/me/uv/x.py",
+            ])),
+            Some("uvx is running 3 tools".to_string())
+        );
+        assert_eq!(
+            uv_lock_holders(&list(&[
+                "uvx pyright-langserver",
+                "/Users/me/.local/bin/uv run --no-project python server.py",
+                "uv pip install x",
+                "uv sync",
+            ])),
+            Some(
+                "uvx is running 1 tool, uv run is running 1 program, and 2 other uv commands are running"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            uv_lock_holders(&list(&["uv pip install x"])),
+            Some("1 other uv command is running".to_string())
+        );
     }
 
     #[test]

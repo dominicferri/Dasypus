@@ -2794,9 +2794,6 @@ impl Dasypus {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let message = &self.state.message;
-            let color = if message.is_error() { FLARE } else { silt(ui) };
-            ui.label(RichText::new(message.text()).color(color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let errors = &self.state.scan_errors[self.state.section.index()];
                 if !errors.is_empty()
@@ -2841,6 +2838,11 @@ impl Dasypus {
                         ui.add(egui::Spinner::new().size(14.0).color(HEADLAMP));
                     }
                 }
+                let message = &self.state.message;
+                let color = if message.is_error() { FLARE } else { silt(ui) };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(message.text()).color(color)).truncate());
+                });
             });
         });
     }
@@ -4718,6 +4720,201 @@ mod tests {
             cache.join("archive/pkg.whl").exists(),
             "only the tool removes entries"
         );
+    }
+
+    const UV_LOCK_TIMEOUT_TEXT: &str = "Cache is currently in-use, waiting for other uv processes to finish (use `--force` to override)\nerror: Timeout (30s) when waiting for lock on `/Users/me/.cache/uv` at `~/.cache/uv/.lock`, is another uv process running? You can set `UV_LOCK_TIMEOUT` to increase the timeout.";
+
+    fn failed_prune() -> Arc<state::fake_prune::FakePrune> {
+        Arc::new(state::fake_prune::FakePrune::with_output(
+            Ok(PathBuf::from("/opt/homebrew/bin/uv")),
+            dasypus::homebrew::CommandOutput {
+                success: false,
+                code: Some(2),
+                stdout: String::new(),
+                stderr: format!("{UV_LOCK_TIMEOUT_TEXT}\n"),
+            },
+        ))
+    }
+
+    fn run_reviewed_prune(harness: &mut Harness<'static, Dasypus>) {
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Prune")
+            .click();
+        harness.run_steps(2);
+        settle(harness);
+        settle(harness);
+    }
+
+    #[test]
+    fn ai_prune_failure_leaves_every_control_usable() {
+        let prune = failed_prune();
+        let (_home, mut harness) = ai_cache_harness("gui-ai-prune-failed", prune.clone(), &[]);
+        run_reviewed_prune(&mut harness);
+        assert_eq!(prune.runs().len(), 1);
+        let state = &harness.state().state;
+        assert!(
+            state.busy.is_none(),
+            "{:?}",
+            state.busy.as_ref().map(|b| &b.label)
+        );
+        assert!(state.confirmation.is_none());
+        assert!(state.notice.is_none());
+        assert_eq!(state.ai_items.len(), 2, "{:?}", state.ai_items);
+        shot(&mut harness, "ai-prune-failed");
+        harness.state_mut().state.busy = Some(state::Busy {
+            label: "Looking for installer files".to_string(),
+            mutating: false,
+            sections: vec![Section::Installers],
+        });
+        harness.run_steps(3);
+        let stop = harness.get_by_label("Stop");
+        let rect = stop.accesskit_node().bounding_box().unwrap();
+        assert!(
+            rect.x1 <= 1240.0,
+            "Stop is drawn off the window at {rect:?}"
+        );
+        stop.click();
+        harness.run_steps(2);
+        assert!(harness.state().state.busy.is_none(), "Stop works");
+        let state = &harness.state().state;
+        let (uv, npx) = (0, 1);
+        assert!(state.can_tick(npx), "{:?}", state.ai_items[npx].category);
+        harness.get_by_label("Select ~/.npm/_npx").click();
+        harness.run_steps(2);
+        assert!(
+            harness.state().state.is_selected(npx),
+            "tick after the failure"
+        );
+        harness.state_mut().state.set_focus(uv);
+        harness.run_steps(2);
+        harness.get_by_label("Prune…");
+        harness.get_by_label("Move 1 item to Trash…").click();
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_some(),
+            "another review opens"
+        );
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(3);
+        nav(&mut harness, "Caches and logs");
+        settle(&mut harness);
+        assert_eq!(harness.state().state.section, Section::Clean);
+        harness.get_by_label("Scan again").click();
+        harness.run_steps(1);
+        settle(&mut harness);
+        assert!(
+            harness.state().state.message.text().starts_with("Found"),
+            "a scan ran: {}",
+            harness.state().state.message.text()
+        );
+    }
+
+    const LOCK_SENTENCE: &str = "Prune stopped: other uv processes held the cache for 30 seconds, so nothing was removed. Close the tools started by uv, then prune again.";
+
+    #[test]
+    fn ai_prune_lock_timeout_says_what_happened_in_plain_words() {
+        let prune = failed_prune();
+        let (_home, mut harness) = ai_cache_harness("gui-ai-prune-lock", prune.clone(), &[]);
+        run_reviewed_prune(&mut harness);
+        let state = &harness.state().state;
+        assert!(
+            state.message.text().starts_with(LOCK_SENTENCE),
+            "status: {}",
+            state.message.text()
+        );
+        assert!(state.message.is_error());
+        assert_eq!(state.activity.len(), 1, "one Activity entry");
+        assert_eq!(state.activity[0].summary, LOCK_SENTENCE);
+        assert!(state.activity[0].failed);
+        assert!(state.activity[0]
+            .details
+            .iter()
+            .any(|line| line.starts_with("error: Timeout (30s)")));
+        harness.get_by_label_contains("Prune stopped: other uv processes held the cache");
+        nav(&mut harness, "Caches and logs");
+        assert!(
+            !harness.state().state.message.is_error(),
+            "the error clears when you move on: {}",
+            harness.state().state.message.text()
+        );
+    }
+
+    #[test]
+    fn ai_prune_that_cannot_start_reports_why_and_frees_the_app() {
+        let prune = Arc::new(state::fake_prune::FakePrune::with_output(
+            Ok(PathBuf::from("/opt/homebrew/bin/uv")),
+            dasypus::homebrew::CommandOutput {
+                stderr: "uv did not start: No such file or directory (os error 2)".to_string(),
+                ..Default::default()
+            },
+        ));
+        let (_home, mut harness) = ai_cache_harness("gui-ai-prune-nostart", prune, &[]);
+        run_reviewed_prune(&mut harness);
+        let state = &harness.state().state;
+        assert!(
+            state
+                .message
+                .text()
+                .starts_with("Prune failed: uv did not start: No such file or directory"),
+            "{}",
+            state.message.text()
+        );
+        assert!(state.message.is_error());
+        assert!(state.busy.is_none() && state.confirmation.is_none());
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        assert!(
+            harness.state().state.confirmation.is_some(),
+            "another review opens"
+        );
+    }
+
+    #[test]
+    fn ai_prune_review_says_uv_is_busy_and_names_what_holds_it() {
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (_home, mut harness) =
+            ai_cache_harness("gui-ai-prune-busy", prune.clone(), &[".cache/uv"]);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(2);
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        assert!(
+            harness.query_by_label_contains("uv is busy").is_none(),
+            "no uv process, no notice"
+        );
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(3);
+
+        harness.state_mut().state.ai_processes = Arc::new(|| {
+            Some(vec![
+                "/Users/me/.local/bin/uv tool uvx mcp-for-blender==2.1.9".to_string(),
+                "/Users/me/.local/bin/uv tool uvx serena start-mcp-server".to_string(),
+            ])
+        });
+        harness.get_by_label("Prune…").click();
+        harness.run_steps(3);
+        harness.get_by_label("uv is busy: uvx is running 2 tools. Prune waits up to 30 seconds for them to let go of the cache, and may stop without removing anything.");
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Prune");
+        shot(&mut harness, "ai-prune-busy-review");
+        harness.state_mut().state.accept_confirmation();
+        assert_eq!(
+            harness
+                .state()
+                .state
+                .busy
+                .as_ref()
+                .map(|busy| busy.label.as_str()),
+            Some("Pruning: waiting up to 30 seconds while uvx is running 2 tools")
+        );
+        settle(&mut harness);
+        settle(&mut harness);
+        assert_eq!(prune.runs().len(), 1, "Prune stays allowed");
     }
 
     #[test]

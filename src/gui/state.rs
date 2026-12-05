@@ -1,8 +1,8 @@
 //! Application state and background jobs, independent of drawing.
 
 use dasypus::ai_leftovers::{
-    prune_command, run_prune, scan_ai_leftovers, scan_ai_leftovers_with, ProcessList, PruneCommand,
-    PruneReport, PruneRunner, SystemPrune,
+    prune_command, run_prune, scan_ai_leftovers, scan_ai_leftovers_with, uv_lock_holders,
+    ProcessList, PruneCommand, PruneReport, PruneRunner, SystemPrune, UV_LOCK_WAIT_SECONDS,
 };
 use dasypus::duplicates::scan_duplicates;
 use dasypus::homebrew::{
@@ -1225,6 +1225,8 @@ impl State {
     fn finish_prune(&mut self, report: PruneReport) {
         let summary = if report.success {
             format!("Pruned the cache: {}", report.text)
+        } else if report.lock_timeout {
+            format!("Prune stopped: other uv processes held the cache for {UV_LOCK_WAIT_SECONDS} seconds, so nothing was removed. Close the tools started by uv, then prune again.")
         } else {
             format!("Prune failed: {}", report.text)
         };
@@ -1240,12 +1242,12 @@ impl State {
         if report.success {
             self.breakdown = None;
         }
-        self.set_message(
-            MessageKind::Result {
-                failed: !report.success,
-            },
-            summary,
-        );
+        let kind = if report.success {
+            MessageKind::Result { failed: false }
+        } else {
+            MessageKind::Error
+        };
+        self.set_message(kind, summary);
         self.operation_summary = Some(self.message.clone());
         self.scan(Section::AiLeftovers);
     }
@@ -1574,16 +1576,24 @@ impl State {
             None => return,
         };
         let bytes = self.ai_items.get(index).map_or(0, |item| item.bytes);
+        let mut notes = vec![format!(
+            "Cache folder: {}",
+            tilde_path(&command.cache, &self.home)
+        )];
+        if let Some(holders) = self.uv_lock_holders() {
+            notes.push(format!("uv is busy: {holders}. Prune waits up to {UV_LOCK_WAIT_SECONDS} seconds for them to let go of the cache, and may stop without removing anything."));
+        }
         self.confirmation = Some(Confirmation {
             title: format!("Prune the {} cache?", command.tool),
             button: "Prune".to_string(),
-            notes: vec![format!(
-                "Cache folder: {}",
-                tilde_path(&command.cache, &self.home)
-            )],
+            notes,
             moves: vec![(command.command_line(), bytes)],
             action: PendingAction::Prune(command),
         });
+    }
+
+    fn uv_lock_holders(&self) -> Option<String> {
+        uv_lock_holders(&(self.ai_processes)()?)
     }
 
     fn disk_confirmation(&mut self, items: Vec<DiskItem>) -> Option<Confirmation> {
@@ -1650,13 +1660,23 @@ impl State {
             PendingAction::Chats(_) => ("Moving conversations to Trash", Section::TerminalChats),
             PendingAction::Prune(_) => ("Pruning the cache", Section::AiLeftovers),
         };
+        let holders = match &confirmation.action {
+            PendingAction::Prune(_) => self.uv_lock_holders(),
+            _ => None,
+        };
+        let label = match holders {
+            Some(holders) => {
+                format!("Pruning: waiting up to {UV_LOCK_WAIT_SECONDS} seconds while {holders}")
+            }
+            None => label.to_string(),
+        };
         let items = self.items(section).cloned().unwrap_or_default();
         let apps = self.app_items.clone();
         let brew = self.brew.clone();
         let scan = self.homebrew.clone();
         let prune = Arc::clone(&self.prune);
         let action = confirmation.action;
-        self.start_job(label.to_string(), true, Vec::new(), move |_| {
+        self.start_job(label, true, Vec::new(), move |_| {
             let result = match action {
                 PendingAction::Items(_) => trash_items(&items, &home),
                 PendingAction::Applications => trash_apps(&apps, &home),
@@ -1715,13 +1735,27 @@ pub mod fake_prune {
     pub struct FakePrune {
         found: Result<PathBuf, String>,
         runs: Mutex<Vec<PruneCommand>>,
+        output: CommandOutput,
     }
 
     impl FakePrune {
         pub fn new(found: Result<PathBuf, String>) -> Self {
+            Self::with_output(
+                found,
+                CommandOutput {
+                    success: true,
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: "Removed 3 files (2.9MiB)\n".to_string(),
+                },
+            )
+        }
+
+        pub fn with_output(found: Result<PathBuf, String>, output: CommandOutput) -> Self {
             Self {
                 found,
                 runs: Mutex::new(Vec::new()),
+                output,
             }
         }
 
@@ -1737,12 +1771,7 @@ pub mod fake_prune {
 
         fn run(&self, command: &PruneCommand) -> CommandOutput {
             self.runs.lock().unwrap().push(command.clone());
-            CommandOutput {
-                success: true,
-                code: Some(0),
-                stdout: String::new(),
-                stderr: "Removed 3 files (2.9MiB)\n".to_string(),
-            }
+            self.output.clone()
         }
     }
 }
