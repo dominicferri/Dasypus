@@ -65,4 +65,4 @@ if [[ "$ARCHS" != "arm64" || "$REPORTED" != "Dasypus $VERSION" ]]; then
     exit 1
 fi
 echo "Built: $DMG"
-shasum -a 256 "$DMG"
+(cd "${DMG:h}" && shasum -a 256 "${DMG:t}" | tee "${DMG:t}.sha256")

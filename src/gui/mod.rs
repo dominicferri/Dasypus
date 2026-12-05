@@ -3685,20 +3685,20 @@ fn clock(when: SystemTime) -> String {
 }
 
 fn snapshot_label(name: &str) -> String {
-    let stamp = name
+    let labelled = name
         .strip_prefix("com.apple.TimeMachine.")
         .and_then(|rest| rest.split(".local").next())
-        .filter(|stamp| stamp.len() == 17 && stamp.as_bytes()[10] == b'-');
-    match stamp {
-        Some(stamp) => format!(
-            "{} {}:{}:{}",
-            &stamp[..10],
-            &stamp[11..13],
-            &stamp[13..15],
-            &stamp[15..17]
-        ),
-        None => name.to_string(),
-    }
+        .filter(|stamp| stamp.len() == 17 && stamp.as_bytes()[10] == b'-')
+        .and_then(|stamp| {
+            Some(format!(
+                "{} {}:{}:{}",
+                stamp.get(..10)?,
+                stamp.get(11..13)?,
+                stamp.get(13..15)?,
+                stamp.get(15..17)?
+            ))
+        });
+    labelled.unwrap_or_else(|| name.to_string())
 }
 
 fn fact_row(ui: &mut Ui, name: &str, bytes: u64) {
@@ -5322,5 +5322,7 @@ mod tests {
             "2026-11-23 09:26:37"
         );
         assert_eq!(snapshot_label("something else"), "something else");
+        let odd = "com.apple.TimeMachine.0123456789-1é345.local";
+        assert_eq!(snapshot_label(odd), odd);
     }
 }

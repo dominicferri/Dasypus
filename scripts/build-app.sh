@@ -11,7 +11,7 @@ FINAL_DIR="$ROOT/build/$VERSION"
 FINAL="$FINAL_DIR/Dasypus.app"
 # Apple silicon only: macOS 27 warns that apps carrying Intel code will not
 # open in macOS 28, and every Mac that runs macOS 28 is Apple silicon.
-ARM="$ROOT/target/aarch64-apple-darwin/release/Dasypus"
+ARM="${CARGO_TARGET_DIR:-$ROOT/target}/aarch64-apple-darwin/release/Dasypus"
 ICON="$ROOT/assets/Dasypus.icns"
 
 if [[ ! -f "$ICON" ]]; then
@@ -24,7 +24,7 @@ if [[ -e "$FINAL" ]]; then
 fi
 
 export MACOSX_DEPLOYMENT_TARGET=12.0
-cargo build --manifest-path "$ROOT/Cargo.toml" --release --target aarch64-apple-darwin
+cargo build --locked --manifest-path "$ROOT/Cargo.toml" --release --target aarch64-apple-darwin
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
@@ -65,7 +65,7 @@ chmod 755 "$APP/Contents/MacOS/Dasypus"
 xattr -cr "$APP"
 signed=0
 for attempt in 1 2 3; do
-    if codesign --force --sign - "$APP" 2>/dev/null; then
+    if codesign --force --options runtime --entitlements "$ROOT/scripts/Dasypus.entitlements" --sign - "$APP" 2>/dev/null; then
         signed=1
         break
     fi

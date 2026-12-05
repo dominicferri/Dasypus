@@ -80,8 +80,13 @@ fn parse_cpu_time(text: &str) -> Option<Duration> {
         .parse()
         .ok()
         .filter(|value: &f64| value.is_finite() && *value >= 0.0)?;
-    let whole = ((days * 24 + hours) * 60 + minutes) * 60;
-    Some(Duration::from_secs(whole) + Duration::from_secs_f64(seconds))
+    let whole = days
+        .checked_mul(24)?
+        .checked_add(hours)?
+        .checked_mul(60)?
+        .checked_add(minutes)?
+        .checked_mul(60)?;
+    Duration::from_secs(whole).checked_add(Duration::try_from_secs_f64(seconds).ok()?)
 }
 
 /// A process that kept the CPU busy for the whole window.
@@ -718,6 +723,19 @@ fn sysctl_string(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_time_rejects_values_that_overflow() {
+        assert_eq!(parse_cpu_time("0:1e30"), None);
+        assert_eq!(parse_cpu_time("0:00:1e30"), None);
+        assert_eq!(parse_cpu_time("18446744073709551615-00:00:00"), None);
+        assert_eq!(parse_cpu_time("18446744073709551615:00"), None);
+        assert_eq!(
+            parse_cpu_time("1-02:03:04.50"),
+            Some(Duration::from_millis(93_784_500))
+        );
+        assert!(parse_ps("1 0:1e30 /bin/x\n2 0:01.00 /bin/y\n", 0).contains_key(&2));
+    }
 
     #[test]
     fn live_status_has_real_metrics() {
