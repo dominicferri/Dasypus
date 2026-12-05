@@ -557,7 +557,10 @@ impl PruneRunner for SystemPrune {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             },
             Err(error) => CommandOutput {
-                stderr: format!("{} did not start: {error}", command.tool),
+                stderr: format!(
+                    "{tool} did not start: {error}. Check that {tool} is installed, then try again.",
+                    tool = command.tool
+                ),
                 ..CommandOutput::default()
             },
         }
@@ -752,6 +755,25 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     const DAY: Duration = Duration::from_secs(86_400);
+
+    #[test]
+    fn a_prune_tool_that_cannot_start_is_named_with_what_to_do() {
+        let command = PruneCommand {
+            tool: "uv",
+            program: PathBuf::from("/nonexistent/uv"),
+            args: vec!["cache".to_string(), "prune".to_string()],
+            cache: PathBuf::from("/nonexistent/cache"),
+            env: &[],
+        };
+        let output = SystemPrune::default().run(&command);
+        assert!(!output.success);
+        let text = tool_text(&output);
+        assert!(
+            text.starts_with("uv did not start: ")
+                && text.ends_with("Check that uv is installed, then try again."),
+            "{text}"
+        );
+    }
 
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

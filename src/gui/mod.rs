@@ -1466,10 +1466,17 @@ impl Dasypus {
         );
         ui.add_space(4.0);
         let Some((busy, window)) = self.state.cpu_check() else {
-            ui.label(
-                RichText::new("Watching CPU use. A result appears after 20 seconds on this page.")
-                    .color(silt(ui)),
-            );
+            let unreadable = self
+                .state
+                .cpu_samples
+                .back()
+                .is_some_and(|sample| sample.processes.is_empty());
+            let text = if unreadable {
+                "Dasypus could not read the process list with /bin/ps, so the CPU check is not available. Activity Monitor shows CPU use."
+            } else {
+                "Watching CPU use. A result appears after 20 seconds on this page."
+            };
+            ui.label(RichText::new(text).color(silt(ui)));
             return;
         };
         let seconds = window.as_secs();
@@ -1926,7 +1933,9 @@ impl Dasypus {
             self.state.toggle_all(&indices);
         }
         if let Some(path) = reveal {
-            reveal_in_finder(&path);
+            if let Err(error) = reveal_in_finder(&path) {
+                self.state.finder_failed(&path, &error);
+            }
         }
     }
 
@@ -2260,8 +2269,16 @@ impl Dasypus {
                 self.state.open_folder(path);
             }
             StorageAct::Disk(_) => {}
-            StorageAct::Reveal(path) => reveal_in_finder(&path),
-            StorageAct::Open(path) => open_in_finder(&path),
+            StorageAct::Reveal(path) => {
+                if let Err(error) = reveal_in_finder(&path) {
+                    self.state.finder_failed(&path, &error);
+                }
+            }
+            StorageAct::Open(path) => {
+                if let Err(error) = open_in_finder(&path) {
+                    self.state.finder_failed(&path, &error);
+                }
+            }
             StorageAct::Go(section) => self.state.select_section(section),
             StorageAct::Measure => self.state.measure_storage(),
         }
@@ -2788,7 +2805,9 @@ impl Dasypus {
             }
         }
         if let Some(path) = reveal {
-            reveal_in_finder(&path);
+            if let Err(error) = reveal_in_finder(&path) {
+                self.state.finder_failed(&path, &error);
+            }
         }
     }
 
@@ -3816,24 +3835,24 @@ fn selection_action(section: Section, count: usize) -> String {
     }
 }
 
-fn open_in_finder(path: &Path) {
-    if let Ok(mut child) = std::process::Command::new("/usr/bin/open")
-        .arg(path)
-        .spawn()
-    {
-        std::thread::spawn(move || child.wait());
-    }
+const OPEN: &str = "/usr/bin/open";
+
+fn open_in_finder(path: &Path) -> std::io::Result<()> {
+    run_open(Path::new(OPEN), &[path.as_os_str()])
 }
 
-fn reveal_in_finder(path: &Path) {
-    if let Ok(mut child) = std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
-        .spawn()
-    {
-        // Collect the exit status so no finished process lingers.
-        std::thread::spawn(move || child.wait());
-    }
+fn reveal_in_finder(path: &Path) -> std::io::Result<()> {
+    run_open(
+        Path::new(OPEN),
+        &[std::ffi::OsStr::new("-R"), path.as_os_str()],
+    )
+}
+
+fn run_open(program: &Path, args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
+    let mut child = std::process::Command::new(program).args(args).spawn()?;
+    // Collect the exit status so no finished process lingers.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4813,6 +4832,77 @@ mod tests {
         );
     }
 
+    fn panic_was_logged(state: &state::State) -> bool {
+        state.activity.first().is_some_and(|entry| {
+            entry.failed
+                && entry
+                    .details
+                    .iter()
+                    .any(|line| line.contains(state::test_panic::MARKER))
+        })
+    }
+
+    #[test]
+    fn a_scan_that_panics_reports_it_and_every_control_stays_usable() {
+        state::test_panic::quiet();
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (_home, mut harness) = ai_cache_harness("gui-scan-panic", prune, &[]);
+        harness.state_mut().state.ai_processes =
+            Arc::new(|| panic!("{}", state::test_panic::MARKER));
+        harness.get_by_label("Scan again").click();
+        harness.run_steps(1);
+        settle(&mut harness);
+        let state = &harness.state().state;
+        assert!(state.busy.is_none());
+        assert!(state.message.is_error(), "{}", state.message.text());
+        assert!(panic_was_logged(state));
+        harness
+            .get_by_label_contains("Dasypus hit an internal error while looking for AI leftovers.");
+
+        harness.state_mut().state.ai_processes = Arc::new(|| Some(Vec::new()));
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Scan")
+            .click();
+        harness.run_steps(1);
+        settle(&mut harness);
+        assert_eq!(harness.state().state.ai_items.len(), 2);
+        harness.get_by_label("Select ~/.npm/_npx").click();
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(1), "tick after the panic");
+        nav(&mut harness, "Caches and logs");
+        assert_eq!(harness.state().state.section, Section::Clean);
+    }
+
+    #[test]
+    fn a_prune_that_panics_says_items_may_have_moved_and_refreshes() {
+        state::test_panic::quiet();
+        let prune = Arc::new(state::fake_prune::FakePrune::panicking(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        let (_home, mut harness) = ai_cache_harness("gui-prune-panic", prune.clone(), &[]);
+        run_reviewed_prune(&mut harness);
+        assert_eq!(prune.runs().len(), 1);
+        let state = &harness.state().state;
+        assert!(state.busy.is_none() && state.confirmation.is_none());
+        assert!(state.message.is_error());
+        assert_eq!(
+            state.message.text(),
+            "Dasypus hit an internal error while pruning the cache. Some items may already have moved or been removed. Nothing else was changed after that point. You can try again. List refreshed."
+        );
+        assert!(panic_was_logged(state));
+        assert!(
+            state.is_loaded(Section::AiLeftovers),
+            "the list was scanned again"
+        );
+        harness.get_by_label("Select ~/.npm/_npx").click();
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(1), "tick after the panic");
+        nav(&mut harness, "Caches and logs");
+        assert_eq!(harness.state().state.section, Section::Clean);
+    }
+
     const LOCK_SENTENCE: &str = "Prune stopped: other uv processes held the cache for 30 seconds, so nothing was removed. Close the tools started by uv, then prune again.";
 
     #[test]
@@ -5478,6 +5568,44 @@ mod tests {
         assert!(harness.state().state.busy.is_none());
         assert!(home.join("Library/Caches").exists() && home.join("Library/Logs").exists());
         assert_eq!(harness.state().state.selected_total(Section::Disk).0, 2);
+    }
+
+    #[test]
+    fn a_process_list_that_cannot_be_read_says_so() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "System");
+        harness.state_mut().state.hold_status_refresh();
+        harness.state_mut().state.cpu_samples = [dasypus::system::CpuSample {
+            at: std::time::Instant::now(),
+            processes: Default::default(),
+        }]
+        .into_iter()
+        .collect();
+        harness.run_steps(2);
+        harness.get_by_label_contains("could not read the process list with /bin/ps");
+        assert!(harness
+            .query_by_label_contains("Watching CPU use")
+            .is_none());
+    }
+
+    #[test]
+    fn open_that_cannot_start_is_named_in_an_error() {
+        let path = fixture_home().join("Library");
+        let error = run_open(Path::new("/nonexistent/open"), &[path.as_os_str()])
+            .expect_err("a missing program cannot start");
+        let mut state = state::State::new(fixture_home(), None);
+        state.finder_failed(&path, &error);
+        assert!(state.message.is_error());
+        assert!(
+            state
+                .message
+                .text()
+                .starts_with("Dasypus could not start /usr/bin/open to show ~/Library in Finder ("),
+            "{}",
+            state.message.text()
+        );
+        assert!(state.busy.is_none());
     }
 
     #[test]

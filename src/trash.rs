@@ -526,9 +526,15 @@ fn trash_with_finder(paths: &[PathBuf]) -> String {
         )
         .args(&arguments)
         .output();
+    finder_reason(output)
+}
+
+fn finder_reason(output: std::io::Result<std::process::Output>) -> String {
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        Err(error) => error.to_string(),
+        Err(error) => format!(
+            "/usr/bin/osascript did not start ({error}), so Finder was not asked. Move the item to Trash in Finder yourself."
+        ),
     }
 }
 
@@ -540,6 +546,17 @@ mod tests {
     use std::path::PathBuf;
 
     const REFUSAL: &str = "You don't have permission.";
+
+    #[test]
+    fn osascript_that_cannot_start_is_named_with_what_to_do() {
+        let missing = std::process::Command::new("/nonexistent/osascript").output();
+        let reason = finder_reason(missing);
+        assert!(
+            reason.starts_with("/usr/bin/osascript did not start (")
+                && reason.ends_with("Move the item to Trash in Finder yourself."),
+            "{reason}"
+        );
+    }
 
     #[derive(Default)]
     struct FakeMover {

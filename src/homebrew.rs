@@ -369,7 +369,9 @@ impl BrewRunner for SystemBrew {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             },
             Err(error) => CommandOutput {
-                stderr: format!("brew did not start: {error}"),
+                stderr: format!(
+                    "brew did not start: {error}. Check that Homebrew is installed, then try again."
+                ),
                 ..CommandOutput::default()
             },
         }
@@ -1565,6 +1567,21 @@ mod tests {
     use crate::test_support::unique_scratch as scratch;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
+
+    #[test]
+    fn brew_that_cannot_start_is_named_with_what_to_do() {
+        let brew = SystemBrew {
+            path: PathBuf::from("/nonexistent/brew"),
+        };
+        let mut errors = Vec::new();
+        assert!(read(&brew, &["leaves"], &mut errors).is_none());
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].starts_with("brew leaves failed: brew did not start: ")
+                && errors[0].ends_with("Check that Homebrew is installed, then try again."),
+            "{errors:?}"
+        );
+    }
 
     fn fixture(name: &str) -> String {
         fs::read_to_string(

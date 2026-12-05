@@ -24,7 +24,9 @@ use dasypus::trash::{
     related_app_data, trash_apps, trash_conversations, trash_disk_items, trash_items,
 };
 use dasypus::virtual_machines::scan_virtual_machines;
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -414,6 +416,60 @@ enum WorkerMessage {
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+type JobOutcome = Result<WorkerMessage, String>;
+
+const DETAIL_CHARS: usize = 300;
+
+struct Reply {
+    generation: u64,
+    sender: Option<Sender<(u64, JobOutcome)>>,
+    waker: Option<Waker>,
+}
+
+impl Reply {
+    fn send(&mut self, outcome: JobOutcome) {
+        let Some(sender) = self.sender.take() else {
+            return;
+        };
+        let _ = sender.send((self.generation, outcome));
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.send(Err(
+            "the background task ended without reporting a result".to_string()
+        ));
+    }
+}
+
+fn panic_text(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| text.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic without a message".to_string())
+}
+
+fn detail_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(DETAIL_CHARS)
+        .collect()
+}
+
+fn job_phrase(label: &str) -> String {
+    let label = label.split(':').next().unwrap_or(label);
+    let mut chars = label.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 pub struct State {
     pub home: PathBuf,
     pub section: Section,
@@ -468,8 +524,8 @@ pub struct State {
     stopped: [bool; Section::COUNT],
     status_read_at: Option<Instant>,
     operation_summary: Option<StatusMessage>,
-    sender: Sender<(u64, WorkerMessage)>,
-    receiver: Receiver<(u64, WorkerMessage)>,
+    sender: Sender<(u64, JobOutcome)>,
+    receiver: Receiver<(u64, JobOutcome)>,
     generation: u64,
     control: Arc<Control>,
     /// The running scan's progress, refreshed every frame. It never moves
@@ -568,6 +624,15 @@ impl State {
             text: text.into(),
             kind,
         };
+    }
+
+    /// Says that Finder could not be asked to show `path`.
+    pub fn finder_failed(&mut self, path: &Path, error: &std::io::Error) {
+        let text = format!(
+            "Dasypus could not start /usr/bin/open to show {} in Finder ({error}). Open Finder and go there yourself.",
+            tilde_path(path, &self.home)
+        );
+        self.set_message(MessageKind::Error, text);
     }
 
     /// The `CleanItem` list behind a section, if it has one.
@@ -777,8 +842,8 @@ impl State {
                     let clean = scan_cleanup(&home, cancel);
                     (
                         clean,
-                        apps.join().unwrap_or_default(),
-                        volumes.join().ok().flatten(),
+                        apps.join().unwrap_or_else(|panic| resume_unwind(panic)),
+                        volumes.join().unwrap_or_else(|panic| resume_unwind(panic)),
                     )
                 });
                 WorkerMessage::Overview(clean, apps, volumes)
@@ -905,33 +970,85 @@ impl State {
     where
         F: FnOnce(&Control) -> WorkerMessage + Send + 'static,
     {
+        let mut reply = self.begin_job(label, mutating, sections);
+        let control = Arc::clone(&self.control);
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| work(&control)))
+                .map_err(|panic| panic_text(panic.as_ref()));
+            reply.send(outcome);
+        });
+    }
+
+    fn begin_job(&mut self, label: String, mutating: bool, sections: Vec<Section>) -> Reply {
         self.generation += 1;
-        let generation = self.generation;
-        let sender = self.sender.clone();
-        let waker = self.waker.clone();
-        let control = Arc::new(Control::default());
-        self.control = Arc::clone(&control);
+        self.control = Arc::default();
         self.progress = ScanProgress::default();
         self.busy = Some(Busy {
             label,
             mutating,
             sections,
         });
-        std::thread::spawn(move || {
-            let _ = sender.send((generation, work(&control)));
-            if let Some(waker) = waker {
-                waker();
+        Reply {
+            generation: self.generation,
+            sender: Some(self.sender.clone()),
+            waker: self.waker.clone(),
+        }
+    }
+
+    fn fail_job(&mut self, details: &str) {
+        let Some(busy) = self.busy.take() else {
+            return;
+        };
+        let doing = job_phrase(&busy.label);
+        let mut text = format!("Dasypus hit an internal error while {doing}.");
+        if busy.mutating {
+            text.push_str(" Some items may already have moved or been removed.");
+        }
+        text.push_str(" Nothing else was changed after that point. You can try again.");
+        if let Some(summary) = self.operation_summary.take() {
+            text = format!("{} {text}", summary.text);
+        }
+        self.activity.insert(
+            0,
+            ActivityEntry {
+                when: SystemTime::now(),
+                summary: text.clone(),
+                details: vec![format!("Internal error: {}", detail_text(details))],
+                failed: true,
+            },
+        );
+        self.set_message(MessageKind::Error, text);
+        if !busy.mutating {
+            for section in busy.sections {
+                self.loaded[section.index()] = false;
+                self.stopped[section.index()] = true;
             }
-        });
+            return;
+        }
+        self.breakdown = None;
+        self.extras = None;
+        self.loaded[Section::Status.index()] = false;
+        self.loaded[Section::Storage.index()] = false;
+        self.operation_summary = Some(self.message.clone());
+        for section in busy.sections {
+            self.scan(section);
+        }
     }
 
     pub fn poll_worker(&mut self) {
-        while let Ok((generation, message)) = self.receiver.try_recv() {
+        while let Ok((generation, outcome)) = self.receiver.try_recv() {
             if generation != self.generation {
                 continue;
             }
-            self.busy = None;
             self.control = Arc::default();
+            let message = match outcome {
+                Ok(message) => message,
+                Err(details) => {
+                    self.fail_job(&details);
+                    continue;
+                }
+            };
+            self.busy = None;
             let mut refresh_failed = false;
             let mut kind = MessageKind::Info;
             let message = match message {
@@ -980,6 +1097,9 @@ impl State {
                 WorkerMessage::Homebrew(scan) => {
                     let count = scan.items.len();
                     refresh_failed = !scan.errors.is_empty();
+                    if count == 0 && refresh_failed {
+                        kind = MessageKind::Error;
+                    }
                     self.homebrew = scan.items;
                     self.finish_scan(Section::Homebrew, count, scan.errors)
                 }
@@ -1676,7 +1796,7 @@ impl State {
         let scan = self.homebrew.clone();
         let prune = Arc::clone(&self.prune);
         let action = confirmation.action;
-        self.start_job(label, true, Vec::new(), move |_| {
+        self.start_job(label, true, vec![section], move |_| {
             let result = match action {
                 PendingAction::Items(_) => trash_items(&items, &home),
                 PendingAction::Applications => trash_apps(&apps, &home),
@@ -1726,6 +1846,30 @@ impl State {
 }
 
 #[cfg(test)]
+pub mod test_panic {
+    use std::sync::Once;
+
+    pub const MARKER: &str = "deliberate test panic";
+
+    pub fn quiet() {
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let payload = info.payload();
+                let text = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+                if !text.is_some_and(|text| text.contains(MARKER)) {
+                    previous(info);
+                }
+            }));
+        });
+    }
+}
+
+#[cfg(test)]
 pub mod fake_prune {
     use dasypus::ai_leftovers::{PruneCommand, PruneRunner};
     use dasypus::homebrew::CommandOutput;
@@ -1736,6 +1880,7 @@ pub mod fake_prune {
         found: Result<PathBuf, String>,
         runs: Mutex<Vec<PruneCommand>>,
         output: CommandOutput,
+        panics: bool,
     }
 
     impl FakePrune {
@@ -1756,6 +1901,14 @@ pub mod fake_prune {
                 found,
                 runs: Mutex::new(Vec::new()),
                 output,
+                panics: false,
+            }
+        }
+
+        pub fn panicking(found: Result<PathBuf, String>) -> Self {
+            Self {
+                panics: true,
+                ..Self::new(found)
             }
         }
 
@@ -1771,6 +1924,9 @@ pub mod fake_prune {
 
         fn run(&self, command: &PruneCommand) -> CommandOutput {
             self.runs.lock().unwrap().push(command.clone());
+            if self.panics {
+                panic!("{}", super::test_panic::MARKER);
+            }
             self.output.clone()
         }
     }
@@ -2073,6 +2229,165 @@ mod tests {
 
     fn fixture_home() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
+    }
+
+    fn panicking_processes() -> ProcessList {
+        Arc::new(|| panic!("{}", test_panic::MARKER))
+    }
+
+    fn assert_internal_error(state: &State, text: &str) {
+        assert!(state.busy.is_none(), "the job ended");
+        assert!(state.message.is_error(), "{}", state.message.text());
+        assert_eq!(state.message.text(), text);
+        let entry = &state.activity[0];
+        assert!(entry.failed);
+        assert!(
+            entry
+                .details
+                .iter()
+                .any(|line| line.contains(test_panic::MARKER)),
+            "{:?}",
+            entry.details
+        );
+    }
+
+    #[test]
+    fn a_scan_whose_worker_panics_ends_with_an_error_and_frees_the_app() {
+        test_panic::quiet();
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::AiLeftovers;
+        state.ai_processes = panicking_processes();
+        state.scan(Section::AiLeftovers);
+        wait_idle(&mut state);
+        assert_internal_error(
+            &state,
+            "Dasypus hit an internal error while looking for AI leftovers. Nothing else was changed after that point. You can try again.",
+        );
+        assert!(!state.is_loaded(Section::AiLeftovers));
+        state.update();
+        assert!(state.busy.is_none(), "no automatic retry");
+
+        state.ai_processes = Arc::new(|| Some(Vec::new()));
+        state.scan(Section::AiLeftovers);
+        wait_idle(&mut state);
+        assert!(
+            state.message.text().starts_with("Found"),
+            "{}",
+            state.message.text()
+        );
+        assert!(state.is_loaded(Section::AiLeftovers));
+    }
+
+    #[test]
+    fn a_job_that_ends_without_a_result_frees_the_app() {
+        let mut state = State::new(fixture_home(), None);
+        let reply = state.begin_job(
+            "Looking for installer files".to_string(),
+            false,
+            vec![Section::Installers],
+        );
+        assert!(state.busy.is_some());
+        drop(reply);
+        state.poll_worker();
+        assert!(state.busy.is_none());
+        assert!(state.message.is_error());
+        assert_eq!(
+            state.message.text(),
+            "Dasypus hit an internal error while looking for installer files. Nothing else was changed after that point. You can try again."
+        );
+        assert!(state.activity[0].details[0].contains("without reporting a result"));
+        state.scan(Section::Installers);
+        wait_idle(&mut state);
+        assert!(state.message.text().starts_with("Found"));
+    }
+
+    struct PanicsOnSecondChange(Arc<fake_brew::FakeBrew>);
+
+    impl BrewRunner for PanicsOnSecondChange {
+        fn run(&self, args: &[String]) -> dasypus::homebrew::CommandOutput {
+            let change = matches!(args[0].as_str(), "uninstall" | "untap");
+            if change && !self.0.changes().is_empty() {
+                panic!("{}", test_panic::MARKER);
+            }
+            self.0.run(args)
+        }
+    }
+
+    #[test]
+    fn a_mutating_job_that_panics_part_way_says_so_and_refreshes_the_list() {
+        test_panic::quiet();
+        let mut state = State::new(fixture_home(), None);
+        let brew = Arc::new(fake_brew::FakeBrew::default());
+        state.inject_homebrew(
+            Arc::new(PanicsOnSecondChange(brew.clone())),
+            fake_brew::scan(),
+        );
+        state.section = Section::Homebrew;
+        state.toggle(index_of(&state, "ghidra"));
+        state.toggle(index_of(&state, "exoscale/tap"));
+        state.review();
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert_eq!(brew.changes().len(), 1, "the first item ran");
+        assert_internal_error(
+            &state,
+            "Dasypus hit an internal error while uninstalling with Homebrew. Some items may already have moved or been removed. Nothing else was changed after that point. You can try again. List refreshed.",
+        );
+        assert!(
+            state.is_loaded(Section::Homebrew),
+            "the list was scanned again"
+        );
+        assert!(state.confirmation.is_none());
+        state.scan(Section::Installers);
+        assert!(state.busy.is_some(), "another job starts");
+        wait_idle(&mut state);
+    }
+
+    struct NoBrew;
+
+    impl BrewRunner for NoBrew {
+        fn run(&self, _args: &[String]) -> dasypus::homebrew::CommandOutput {
+            dasypus::homebrew::CommandOutput {
+                stderr: "brew did not start: No such file or directory (os error 2)".to_string(),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_homebrew_scan_when_brew_cannot_start_is_an_error() {
+        let mut state = State::new(fixture_home(), None);
+        state.inject_homebrew(Arc::new(NoBrew), fake_brew::scan());
+        state.section = Section::Homebrew;
+        state.scan(Section::Homebrew);
+        wait_idle(&mut state);
+        assert!(state.homebrew.is_empty());
+        assert!(state.message.is_error(), "{}", state.message.text());
+        assert!(state.scan_errors[Section::Homebrew.index()]
+            .iter()
+            .all(|line| line.contains("brew did not start")));
+    }
+
+    #[test]
+    fn a_homebrew_uninstall_when_brew_cannot_start_is_an_error() {
+        let mut state = State::new(fixture_home(), None);
+        state.inject_homebrew(Arc::new(NoBrew), fake_brew::scan());
+        state.section = Section::Homebrew;
+        state.toggle(index_of(&state, "ghidra"));
+        state.review();
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert!(state.busy.is_none());
+        assert!(state.activity[0].failed);
+        let notice = state.notice.as_ref().expect("a notice names the problem");
+        assert!(
+            notice
+                .lines
+                .iter()
+                .any(|line| line.contains("brew did not start")),
+            "{:?}",
+            notice.lines
+        );
     }
 
     pub fn wait_idle(state: &mut State) {
