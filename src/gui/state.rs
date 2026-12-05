@@ -4,7 +4,7 @@ use dasypus::ai_leftovers::scan_ai_leftovers;
 use dasypus::duplicates::scan_duplicates;
 use dasypus::homebrew::{
     command_line, run_uninstall, scan_homebrew, uninstall_commands, BrewItem, BrewRunner,
-    HomebrewRoots, HomebrewScan, Refusal, SystemBrew, UninstallReport,
+    HomebrewRoots, HomebrewScan, Refusal, UninstallReport,
 };
 use dasypus::leftovers::scan_leftovers;
 use dasypus::model::{format_bytes, AppItem, CleanItem, DiskItem, OperationResult};
@@ -406,7 +406,7 @@ pub struct ScanProgress {
 }
 
 impl State {
-    pub fn new(home: PathBuf) -> Self {
+    pub fn new(home: PathBuf, brew: Option<Arc<dyn BrewRunner>>) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
             disk_root: home.clone(),
@@ -425,11 +425,7 @@ impl State {
             chat_age: None,
             vm_items: Vec::new(),
             homebrew: HomebrewScan::default(),
-            brew: if cfg!(test) {
-                None
-            } else {
-                SystemBrew::find().map(|brew| Arc::new(brew) as Arc<dyn BrewRunner>)
-            },
+            brew,
             app_names: HashMap::new(),
             disk_items: Vec::new(),
             focus: [None; Section::COUNT],
@@ -1812,7 +1808,7 @@ mod tests {
 
     #[test]
     fn overview_scans_caches_and_apps_together_but_not_private_folders() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.update();
         assert_eq!(
             state.busy.as_ref().unwrap().label,
@@ -1852,7 +1848,7 @@ mod tests {
 
     #[test]
     fn a_stopped_scan_stays_stopped_until_the_person_scans_again() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.update();
         let control = Arc::clone(&state.control);
         state.cancel_scan();
@@ -1870,7 +1866,7 @@ mod tests {
 
     #[test]
     fn cpu_check_waits_for_twenty_seconds_then_names_busy_processes() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         assert_eq!(state.cpu_check(), None, "no samples yet");
         let now = Instant::now();
         let sample = |ago: u64, busy_ms: u64| CpuSample {
@@ -1898,7 +1894,7 @@ mod tests {
 
     #[test]
     fn progress_resets_per_scan_and_never_moves_backward() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.progress.fraction = Some(0.9);
         state.scan(Section::Installers);
         assert_eq!(
@@ -1921,7 +1917,7 @@ mod tests {
 
     #[test]
     fn operation_keeps_summary_rescans_origin_and_logs_activity() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.section = Section::Activity;
         state.inject_operation(
             Section::Installers,
@@ -1944,7 +1940,7 @@ mod tests {
 
     #[test]
     fn failures_open_a_notice_and_mark_the_activity_entry() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.inject_operation(
             Section::Clean,
             OperationResult {
@@ -1959,7 +1955,7 @@ mod tests {
 
     #[test]
     fn no_second_job_starts_while_one_runs_and_trash_cannot_be_cancelled() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.busy = Some(Busy {
             label: "Moving".to_string(),
             mutating: true,
@@ -1986,7 +1982,7 @@ mod tests {
     #[test]
     fn cancelled_folder_scan_clears_the_previous_listing() {
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.open_folder(home.clone());
         wait_idle(&mut state);
         assert!(!state.disk_items.is_empty());
@@ -2001,7 +1997,7 @@ mod tests {
     fn disk_map_reuses_measured_folders_until_something_moves() {
         let home = fixture_home();
         let library = home.join("Library");
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.open_folder(home.clone());
         wait_idle(&mut state);
         let measured = Arc::as_ptr(state.disk_tree.as_ref().unwrap());
@@ -2048,7 +2044,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(home.join("Library/Logs/app.log"), vec![2_u8; 30_000]).unwrap();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.open_folder(home.clone());
         wait_idle(&mut state);
         state.open_folder(home.join("Library"));
@@ -2093,7 +2089,7 @@ mod tests {
     #[test]
     fn disk_items_tick_together_and_protected_ones_stay_clear() {
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.section = Section::Disk;
         state.open_folder(home.join("Library"));
         wait_idle(&mut state);
@@ -2143,7 +2139,7 @@ mod tests {
     #[test]
     fn typed_folder_accepts_tilde_and_rejects_missing_paths() {
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.path_draft = "~/Library".to_string();
         state.open_typed_folder();
         assert_eq!(state.disk_root, home.join("Library"));
@@ -2158,7 +2154,7 @@ mod tests {
     #[test]
     fn protected_disk_items_are_refused_before_the_dialog() {
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.section = Section::Disk;
         state.disk_items = vec![DiskItem {
             name: "Library".to_string(),
@@ -2186,7 +2182,7 @@ mod tests {
     fn leftover_review_warns_about_running_and_system_items_only_when_selected() {
         use dasypus::model::{CleanCategory, CleanItem};
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.section = Section::Leftovers;
         let item = |path: PathBuf, category, selected| CleanItem {
             id: path.to_string_lossy().into_owned(),
@@ -2228,7 +2224,7 @@ mod tests {
     #[test]
     fn uninstall_review_lists_the_same_paths_the_operation_moves() {
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         state.section = Section::Applications;
         state.app_items = vec![AppItem {
             name: "Example".to_string(),
@@ -2279,7 +2275,7 @@ mod tests {
 
     #[test]
     fn toggle_all_respects_the_visible_subset() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.section = Section::Clean;
         state.scan(Section::Clean);
         wait_idle(&mut state);
@@ -2293,7 +2289,7 @@ mod tests {
 
     #[test]
     fn system_view_reads_trash_and_snapshots_in_the_background() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         state.select_section(Section::Status);
         state.update();
         assert_eq!(
@@ -2326,7 +2322,7 @@ mod tests {
     }
 
     fn homebrew_state() -> (State, Arc<fake_brew::FakeBrew>) {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         let brew = Arc::new(fake_brew::FakeBrew::default());
         state.inject_homebrew(brew.clone(), fake_brew::scan());
         state.section = Section::Homebrew;
@@ -2344,7 +2340,7 @@ mod tests {
 
     #[test]
     fn homebrew_never_scans_by_itself_and_needs_brew() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         assert!(state.brew.is_none(), "tests never reach the real brew");
         state.select_section(Section::Homebrew);
         state.update();
@@ -2479,7 +2475,7 @@ mod tests {
 
     #[test]
     fn a_failed_homebrew_scan_keeps_its_error() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         let brew = Arc::new(fake_brew::FakeBrew {
             fail: vec!["info --json=v2 --installed".to_string()],
             ..Default::default()
@@ -2498,7 +2494,7 @@ mod tests {
             "Found 0 items; 1 location could not be read."
         );
 
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         let brew = Arc::new(fake_brew::FakeBrew {
             fail: vec!["leaves".to_string()],
             ..Default::default()

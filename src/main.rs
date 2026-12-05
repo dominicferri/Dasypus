@@ -2,9 +2,11 @@
 
 mod gui;
 
+use dasypus::homebrew::{BrewRunner, SystemBrew};
 use eframe::egui;
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Handle flags before any window exists, so scripts can query the binary.
@@ -46,7 +48,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         options,
         Box::new(move |creation| {
             let surface = gui::vibrancy::install(creation);
-            Ok(Box::new(gui::Dasypus::new(home, surface)))
+            let brew = SystemBrew::find().map(|brew| Arc::new(brew) as Arc<dyn BrewRunner>);
+            Ok(Box::new(gui::Dasypus::new(home, surface, brew)))
         }),
     )?;
     Ok(())

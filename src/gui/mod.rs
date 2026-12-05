@@ -3,7 +3,7 @@ pub mod theme;
 mod treemap;
 pub mod vibrancy;
 
-use dasypus::homebrew::Group;
+use dasypus::homebrew::{BrewRunner, Group};
 use dasypus::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
 use dasypus::system::StoragePart;
 use dasypus::terminal_chats::{ChatState, ChatTool, DATABASE_REASON};
@@ -41,9 +41,9 @@ pub struct Dasypus {
 }
 
 impl Dasypus {
-    pub fn new(home: PathBuf, surface: Surface) -> Self {
+    pub fn new(home: PathBuf, surface: Surface, brew: Option<Arc<dyn BrewRunner>>) -> Self {
         Self {
-            state: State::new(home),
+            state: State::new(home, brew),
             focus_cancel: false,
             initialized: false,
             order: Vec::new(),
@@ -3742,7 +3742,7 @@ mod tests {
             .with_accessibility_check(false)
             .build_ui_state(
                 |ui, app: &mut Dasypus| app.show(ui),
-                Dasypus::new(home, Surface::Frosted),
+                Dasypus::new(home, Surface::Frosted, None),
             )
     }
 
@@ -3941,7 +3941,7 @@ mod tests {
         use dasypus::scanner::Size;
         use dasypus::system::{Breakdown, VolumeUsage};
         let home = fixture_home();
-        let mut state = State::new(home.clone());
+        let mut state = State::new(home.clone(), None);
         let before = storage_strata(&state, 1_000, 500);
         assert_eq!(before.len(), 2, "nothing measured yet: remainder and free");
         assert!(before[0].label.contains("not measured yet"));
@@ -5086,7 +5086,7 @@ mod tests {
 
     #[test]
     fn repaints_are_requested_while_jobs_run() {
-        let mut state = State::new(fixture_home());
+        let mut state = State::new(fixture_home(), None);
         assert!(state.update().is_some(), "overview refreshes status");
         state.select_section(Section::Disk);
         state.open_folder(fixture_home());
