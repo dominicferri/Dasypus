@@ -672,6 +672,13 @@ fn find_codex_main(home: &Path, id: &str) -> Option<PathBuf> {
         .find(|path| matches(path) && main_of(path, home).is_some_and(|(_, main)| &main == path))
 }
 
+fn is_gemini_side_folder(path: &Path, home: &Path) -> bool {
+    matches!(
+        relative_parts(path, home).as_deref(),
+        Some([".gemini", "tmp", _, "chats", id]) if is_uuid(id)
+    )
+}
+
 fn find_gemini_main(chats: &Path, id: &str) -> Option<PathBuf> {
     fs::read_dir(chats)
         .ok()?
@@ -980,18 +987,34 @@ fn codebuff_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn open_regular(path: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(test)]
+    OPENS.with(|opens| opens.set(opens.get() + 1));
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 fn read_head(path: &Path, cap: u64) -> Option<String> {
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(cap)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    open_regular(path)?.take(cap).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn read_tail(path: &Path, cap: u64) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = open_regular(path)?;
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(cap);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -1015,11 +1038,9 @@ fn first_line(path: &Path, cap: u64) -> Option<String> {
 }
 
 fn read_json(path: &Path, cap: u64) -> Option<Value> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > cap {
-        return None;
-    }
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    let mut bytes = Vec::new();
+    open_regular(path)?.take(cap).read_to_end(&mut bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 // ADR-0007: Terminal chats
@@ -1204,6 +1225,28 @@ fn codex_details(main: &Path) -> Details {
             .and_then(parse_rfc3339),
         ..Details::default()
     }
+}
+
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{061C}'
+    )
+}
+
+fn display_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !is_invisible_format(*c))
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn has_safe_text(text: &str) -> bool {
@@ -1631,8 +1674,14 @@ fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Opt
     Some(Conversation {
         tool,
         id,
-        project: found.project.unwrap_or_default(),
-        title: found.title,
+        project: found
+            .project
+            .map(|text| display_text(&text))
+            .unwrap_or_default(),
+        title: found
+            .title
+            .map(|text| display_text(&text))
+            .filter(|text| !text.is_empty()),
         started,
         changed: newest.flatten().or_else(|| metadata.modified().ok()),
         bytes: 0,
@@ -1697,6 +1746,9 @@ pub fn scan_terminal_chats_in(
             break;
         }
         for candidate in expand(home, glob, &mut result.errors) {
+            if is_gemini_side_folder(&candidate, home) {
+                continue;
+            }
             let Some((tool, main)) = main_of(&candidate, home) else {
                 continue;
             };
@@ -2911,5 +2963,107 @@ mod tests {
             started.elapsed()
         );
         assert!(result.items.iter().all(|c| !c.selected));
+    }
+
+    fn make_fifo(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    }
+
+    fn finishes_within_five_seconds<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    #[test]
+    fn reads_of_a_fifo_return_nothing_instead_of_blocking() {
+        let home = scratch("chats-fifo");
+        let fifo = home.join("pipe.jsonl");
+        make_fifo(&fifo);
+        let link = home.join("link.jsonl");
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+        for path in [fifo, link] {
+            let results = finishes_within_five_seconds(move || {
+                (
+                    read_head(&path, HEAD_BYTES),
+                    read_tail(&path, TAIL_BYTES),
+                    first_line(&path, HEAD_BYTES),
+                    read_json(&path, STATE_BYTES),
+                )
+            });
+            let results = results.expect("a read of a FIFO did not return within 5 seconds");
+            assert!(results.0.is_none() && results.1.is_none());
+            assert!(results.2.is_none() && results.3.is_none());
+        }
+    }
+
+    #[test]
+    fn project_root_fifo_does_not_block_a_scan() {
+        let home = scratch("chats-fifo-root");
+        put(
+            &home,
+            ".gemini/tmp/proj/chats/session-2026-11-03T10-00-44444444.jsonl",
+            &format!("{{\"sessionId\":\"{U4}\"}}\n"),
+        );
+        make_fifo(&home.join(".gemini/tmp/proj/.project_root"));
+        let rows = finishes_within_five_seconds(move || scan(&home))
+            .expect("a scan with a FIFO named .project_root did not return within 5 seconds");
+        assert_eq!(find(&rows, ChatTool::Gemini).project, "proj");
+    }
+
+    #[test]
+    fn json_reads_stop_at_the_cap() {
+        let home = scratch("chats-cap");
+        let path = put(&home, "state.json", "{\"a\":\"0123456789\"}");
+        assert!(read_json(&path, 1_000).is_some());
+        assert!(read_json(&path, 5).is_none());
+    }
+
+    #[test]
+    fn gemini_lookup_reads_each_header_a_constant_number_of_times() {
+        let home = scratch("chats-gemini-linear");
+        let count = 40;
+        for index in 0..count {
+            let id = format!("{index:08}-1111-4111-8111-111111111111");
+            put(
+                &home,
+                &format!(".gemini/tmp/proj/chats/session-2026-11-03T10-00-{index:08}.jsonl"),
+                &format!("{{\"sessionId\":\"{id}\"}}\n"),
+            );
+            put(
+                &home,
+                &format!(".gemini/tmp/proj/chats/{id}/sub.jsonl"),
+                "{}",
+            );
+        }
+        OPENS.with(|opens| opens.set(0));
+        let rows = scan(&home);
+        let opens = OPENS.with(std::cell::Cell::get);
+        assert_eq!(rows.len(), count);
+        assert!(
+            opens <= 3 * count,
+            "{opens} header reads for {count} sessions"
+        );
+    }
+
+    #[test]
+    fn invisible_format_characters_are_stripped_from_titles_and_projects() {
+        let home = scratch("chats-invisible");
+        put(
+            &home,
+            &format!(".claude/projects/-p/{U1}.jsonl"),
+            "{\"type\":\"user\",\"cwd\":\"/Users/me/pro\\u200bj\\u202e\",\"timestamp\":\"2026-11-01T10:00:00.000Z\"}\n{\"type\":\"ai-title\",\"aiTitle\":\"Fix\\u200f the\\u2066 \\ufeffbuild\\u2028\"}\n",
+        );
+        let rows = scan(&home);
+        let chat = find(&rows, ChatTool::ClaudeCode);
+        assert_eq!(chat.project, "/Users/me/proj");
+        assert_eq!(chat.title.as_deref(), Some("Fix the build"));
     }
 }

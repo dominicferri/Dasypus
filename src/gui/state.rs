@@ -1423,22 +1423,7 @@ impl State {
                 }
                 let moves = chosen
                     .iter()
-                    .map(|chat| {
-                        let project = if chat.project.is_empty() {
-                            "No project"
-                        } else {
-                            &chat.project
-                        };
-                        (
-                            format!(
-                                "{} · {} · {}",
-                                chat.tool.name(),
-                                project,
-                                local_date(chat.changed)
-                            ),
-                            chat.bytes,
-                        )
-                    })
+                    .map(|chat| (chat_confirmation_line(chat, &self.home), chat.bytes))
                     .collect();
                 Confirmation {
                     title: format!(
@@ -1832,6 +1817,21 @@ pub fn app_names(apps: &[AppItem]) -> HashMap<String, String> {
 
 pub fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
+}
+
+fn chat_confirmation_line(chat: &Conversation, home: &Path) -> String {
+    let project = if chat.project.is_empty() {
+        "No project"
+    } else {
+        &chat.project
+    };
+    format!(
+        "{} · {} · {} · {}",
+        chat.tool.name(),
+        project,
+        local_date(chat.changed),
+        tilde_path(&chat.main, home)
+    )
 }
 
 /// Shows paths inside the home folder as `~/…`.
@@ -2758,5 +2758,32 @@ mod tests {
             state.message.text()
         );
         assert!(state.message.is_error());
+    }
+
+    #[test]
+    fn chat_confirmation_line_names_the_main_path_with_home_as_tilde() {
+        use dasypus::terminal_chats::{ChatState, ChatTool};
+        let home = PathBuf::from("/Users/me");
+        let chat = Conversation {
+            tool: ChatTool::ClaudeCode,
+            id: "id".to_string(),
+            project: "/Users/me/p".to_string(),
+            title: None,
+            started: None,
+            changed: None,
+            bytes: 1,
+            complete: true,
+            main: home.join(".claude/projects/-p/id.jsonl"),
+            paths: Vec::new(),
+            state: ChatState::Movable,
+            note: None,
+            selected: true,
+        };
+        let line = chat_confirmation_line(&chat, &home);
+        assert!(line.starts_with("Claude Code · /Users/me/p · "), "{line}");
+        assert!(
+            line.ends_with(" · ~/.claude/projects/-p/id.jsonl"),
+            "{line}"
+        );
     }
 }
