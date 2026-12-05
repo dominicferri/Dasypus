@@ -6,10 +6,9 @@ use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, home_relative_lowercase, into_inner, is_plain_absolute_path,
     is_protected_disk_path, is_uuid, list_children, lock, plist_text, search_home_within,
-    sort_largest_first, with_plist, Control, ScanResult,
+    sort_largest_first, with_plist, Control, Found, ScanResult,
 };
 use objc2_foundation::ns_string;
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -89,15 +88,15 @@ fn device_name(device: &Path) -> Option<String> {
 pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
-    let mut notes = HashMap::new();
-    let mut names = HashMap::new();
     let mut unreadable = Vec::new();
 
     let docker = home.join(DOCKER_DISK);
     match fs::symlink_metadata(&docker) {
         Ok(metadata) if metadata.is_file() => {
-            notes.insert(docker.clone(), CONTAINER_NOTE.to_string());
-            found.push((docker, CleanCategory::ContainerData));
+            found.push(
+                Found::new(docker, CleanCategory::ContainerData)
+                    .with_note(CONTAINER_NOTE.to_string()),
+            );
         }
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -109,8 +108,10 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
     for data in ORBSTACK_DATA {
         let path = home.join(data);
         if is_real_folder(&path) {
-            notes.insert(path.clone(), CONTAINER_NOTE.to_string());
-            found.push((path, CleanCategory::ContainerData));
+            found.push(
+                Found::new(path, CleanCategory::ContainerData)
+                    .with_note(CONTAINER_NOTE.to_string()),
+            );
         }
     }
 
@@ -144,8 +145,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
             "A virtual machine for {}. Moving it removes it from the app; Put Back in the Trash brings it back.",
             app_for(&bundle)
         );
-        notes.insert(bundle.clone(), note);
-        found.push((bundle, CleanCategory::VirtualMachine));
+        found.push(Found::new(bundle, CleanCategory::VirtualMachine).with_note(note));
     }
 
     list_children(
@@ -163,36 +163,22 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
                 "Simulator device {}. Xcode makes a new one when you add a simulator again; the apps and data on this one are lost.",
                 name.as_deref().unwrap_or("with no readable name")
             );
-                notes.insert(device.clone(), note);
-                if let Some(name) = name {
-                    names.insert(device.clone(), name);
-                }
-                found.push((device, CleanCategory::Simulator));
+                found.push(
+                    Found::new(device, CleanCategory::Simulator)
+                        .with_note(note)
+                        .with_name(name),
+                );
             }
         },
     );
 
     let mut result = finish_items(found, result, control);
-    for item in &mut result.items {
-        item.note = notes.remove(&item.path);
-        if let Some(name) = names.remove(&item.path) {
-            item.name = name;
-        }
-    }
     for path in unreadable {
         result.items.push(CleanItem {
-            id: path.to_string_lossy().into_owned(),
-            category: CleanCategory::ContainerData,
-            name: "Docker.raw".to_string(),
-            path,
-            bytes: 0,
-            selected: false,
-            complete: false,
-            identity: None,
-            modified: None,
             note: Some(format!(
                 "{CONTAINER_NOTE} macOS did not let MacCleanUp read its size."
             )),
+            ..CleanItem::unselected(path, CleanCategory::ContainerData, "Docker.raw".to_string())
         });
     }
     sort_largest_first(&mut result.items);

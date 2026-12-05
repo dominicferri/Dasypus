@@ -702,15 +702,61 @@ fn for_each_entry(
     }
 }
 
+/// A path a scan found, with the note and name its list entry shows.
+pub(crate) struct Found {
+    pub(crate) path: PathBuf,
+    pub(crate) category: CleanCategory,
+    pub(crate) note: Option<String>,
+    pub(crate) name: Option<String>,
+}
+
+impl Found {
+    pub(crate) fn new(path: PathBuf, category: CleanCategory) -> Self {
+        Self {
+            path,
+            category,
+            note: None,
+            name: None,
+        }
+    }
+
+    pub(crate) fn with_note(self, note: String) -> Self {
+        Self {
+            note: Some(note),
+            ..self
+        }
+    }
+
+    pub(crate) fn with_name(self, name: Option<String>) -> Self {
+        Self { name, ..self }
+    }
+}
+
+impl From<(PathBuf, CleanCategory)> for Found {
+    fn from((path, category): (PathBuf, CleanCategory)) -> Self {
+        Self::new(path, category)
+    }
+}
+
 /// Measures the found paths together and turns them into unselected items.
 pub(crate) fn finish_items(
-    found: Vec<(PathBuf, CleanCategory)>,
+    found: Vec<impl Into<Found>>,
     mut result: ScanResult<CleanItem>,
     control: &Control,
 ) -> ScanResult<CleanItem> {
-    let paths: Vec<PathBuf> = found.iter().map(|(path, _)| path.clone()).collect();
+    let found: Vec<Found> = found.into_iter().map(Into::into).collect();
+    let paths: Vec<PathBuf> = found.iter().map(|found| found.path.clone()).collect();
     let sizes = measure_all(&paths, control);
-    for ((path, category), size) in found.into_iter().zip(sizes) {
+    for (
+        Found {
+            path,
+            category,
+            note,
+            name,
+        },
+        size,
+    ) in found.into_iter().zip(sizes)
+    {
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -720,21 +766,19 @@ pub(crate) fn finish_items(
                 continue;
             }
         };
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
+        let name = name.unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        });
+        let identity = item_identity(&path);
         result.items.push(CleanItem {
-            id: path.to_string_lossy().into_owned(),
-            category,
-            name,
-            identity: item_identity(&path),
-            path,
             bytes: size.bytes,
-            selected: false,
             complete: size.complete,
+            identity,
             modified: metadata.modified().ok(),
-            note: None,
+            note,
+            ..CleanItem::unselected(path, category, name)
         });
     }
     result

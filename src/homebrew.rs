@@ -3,7 +3,7 @@
 //! Removal runs `brew` itself; nothing goes to the Trash.
 
 use crate::layout::app_folders;
-use crate::scanner::{measure_all, Control};
+use crate::scanner::{measure_all, Control, ScanResult};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -181,14 +181,10 @@ pub fn command_line(args: &[String]) -> String {
     format!("brew {}", args.join(" "))
 }
 
-/// Result of a Homebrew scan.
-#[derive(Clone, Debug, Default)]
-pub struct HomebrewScan {
-    /// Rows of the Homebrew page, sorted by group, then by size.
-    pub items: Vec<BrewItem>,
-    /// Messages about what the scan could not read or chose not to offer.
-    pub errors: Vec<String>,
-}
+/// Result of a Homebrew scan: rows of the Homebrew page, sorted by group,
+/// then by size, and messages about what the scan could not read or chose
+/// not to offer.
+pub type HomebrewScan = ScanResult<BrewItem>;
 
 /// What one `brew` run printed. `code` is None when it did not start or
 /// was ended by a signal.

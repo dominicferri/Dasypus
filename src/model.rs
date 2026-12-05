@@ -79,6 +79,24 @@ pub enum CleanCategory {
     KeptCopy,
 }
 
+impl CleanItem {
+    /// An unselected, unmeasured entry keyed by its path text, with no identity, time or note.
+    pub fn unselected(path: PathBuf, category: CleanCategory, name: String) -> Self {
+        Self {
+            id: path.to_string_lossy().into_owned(),
+            category,
+            name,
+            path,
+            bytes: 0,
+            selected: false,
+            complete: false,
+            identity: None,
+            modified: None,
+            note: None,
+        }
+    }
+}
+
 impl CleanCategory {
     /// Returns the short name of the category shown in the list.
     pub fn label(self) -> &'static str {

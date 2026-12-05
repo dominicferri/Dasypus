@@ -7,7 +7,7 @@ use crate::scanner::{
     is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
     is_safe_large_file_path,
 };
-use crate::terminal_chats::is_safe_chat_path;
+use crate::terminal_chats::{is_safe_chat_path, Conversation};
 use crate::virtual_machines::is_safe_vm_path;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::fs;
@@ -54,6 +54,21 @@ pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
         move_one(&item.path, item.bytes, &mut result);
     }
     result
+}
+
+/// Moves every path of each ticked, movable conversation to the Trash
+/// through the reviewed move path, side paths first and the main path last.
+pub fn trash_conversations(conversations: &[Conversation], home: &Path) -> OperationResult {
+    let items: Vec<CleanItem> = conversations
+        .iter()
+        .filter(|conversation| conversation.selected && conversation.can_move())
+        .flat_map(|conversation| conversation.paths.iter().cloned())
+        .map(|mut item| {
+            item.selected = true;
+            item
+        })
+        .collect();
+    trash_items(&items, home)
 }
 
 /// Moves the selected apps to Trash, each with the paths `related_app_data` lists for it.

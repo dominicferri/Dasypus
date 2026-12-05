@@ -5,11 +5,11 @@ use crate::layout::app_folders;
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, has_parent_component, is_plain_absolute_path, list_children, plist_text,
-    sort_largest_first, with_plist, Control, ScanResult,
+    sort_largest_first, with_plist, Control, Found, ScanResult,
 };
 use objc2::runtime::AnyObject;
 use objc2_foundation::{ns_string, NSArray, NSDictionary, NSString};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -347,10 +347,8 @@ pub fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult
     let owners = installed_owners(roots, control);
     let helpers = roots.helper_folder();
     let mut found = Vec::new();
-    let mut notes = HashMap::new();
     let mut add = |path: PathBuf, category: CleanCategory, note: String| {
-        notes.insert(path.clone(), note);
-        found.push((path, category));
+        found.push(Found::new(path, category).with_note(note));
     };
     let unowned = |path: &Path| {
         path.file_name()
@@ -410,9 +408,6 @@ pub fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult
     }
 
     let mut result = finish_items(found, result, control);
-    for item in &mut result.items {
-        item.note = notes.remove(&item.path);
-    }
     sort_largest_first(&mut result.items);
     result
         .items

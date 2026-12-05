@@ -1,11 +1,10 @@
 //! Terminal chats: the saved conversations of command-line AI assistants,
 //! one entry per conversation with every file and folder that moves with it.
 
-use crate::model::{CleanCategory, CleanItem, OperationResult};
+use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     is_plain_absolute_path, is_uuid, item_identity, list_children, measure_all, Control, ScanResult,
 };
-use crate::trash::trash_items;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -783,20 +782,15 @@ fn newest_file_change(paths: &[PathBuf]) -> Option<Option<SystemTime>> {
 
 fn clean_item(path: PathBuf) -> CleanItem {
     let metadata = fs::symlink_metadata(&path).ok();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let identity = item_identity(&path);
     CleanItem {
-        id: path.to_string_lossy().into_owned(),
-        category: CleanCategory::TerminalChat,
-        name: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        identity: item_identity(&path),
-        bytes: 0,
-        selected: false,
-        complete: false,
+        identity,
         modified: metadata.and_then(|metadata| metadata.modified().ok()),
-        note: None,
-        path,
+        ..CleanItem::unselected(path, CleanCategory::TerminalChat, name)
     }
 }
 
@@ -1153,25 +1147,12 @@ pub fn is_safe_chat_path_in(path: &Path, home: &Path, now: SystemTime) -> bool {
     })
 }
 
-/// Moves every path of each ticked, movable conversation to the Trash
-/// through the reviewed move path, side paths first and the main path last.
-pub fn trash_conversations(conversations: &[Conversation], home: &Path) -> OperationResult {
-    let items: Vec<CleanItem> = conversations
-        .iter()
-        .filter(|conversation| conversation.selected && conversation.can_move())
-        .flat_map(|conversation| conversation.paths.iter().cloned())
-        .map(|mut item| {
-            item.selected = true;
-            item
-        })
-        .collect();
-    trash_items(&items, home)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::OperationResult;
     use crate::test_support::{du_bytes, unique_scratch as scratch};
+    use crate::trash::trash_conversations;
     use std::fs::File;
 
     const DAY: Duration = Duration::from_secs(86_400);

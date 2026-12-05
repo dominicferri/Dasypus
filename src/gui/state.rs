@@ -16,8 +16,10 @@ use maccleanup::scanner::{
 use maccleanup::system::{
     self, Breakdown, CpuSample, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
 };
-use maccleanup::terminal_chats::{scan_terminal_chats, trash_conversations, Conversation};
-use maccleanup::trash::{related_app_data, trash_apps, trash_disk_items, trash_items};
+use maccleanup::terminal_chats::{scan_terminal_chats, Conversation};
+use maccleanup::trash::{
+    related_app_data, trash_apps, trash_conversations, trash_disk_items, trash_items,
+};
 use maccleanup::virtual_machines::scan_virtual_machines;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

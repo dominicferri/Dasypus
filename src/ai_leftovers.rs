@@ -5,9 +5,8 @@ use crate::leftovers::{installed_owners, LeftoverRoots, Owners};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
-    ScanResult,
+    Found, ScanResult,
 };
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -258,10 +257,13 @@ pub fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<Cl
     let home = &roots.home;
     let result = ScanResult::default();
     let mut found = Vec::new();
-    let mut notes = HashMap::new();
     let mut add = |path: PathBuf, category: CleanCategory, note: String| {
-        notes.insert(path.clone(), note);
-        found.push((path, category));
+        let name = shown_name(&path, home);
+        found.push(
+            Found::new(path, category)
+                .with_note(note)
+                .with_name(Some(name)),
+        );
     };
 
     for (relative, reason) in CACHES {
@@ -289,10 +291,6 @@ pub fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<Cl
     }
 
     let mut result = finish_items(found, result, control);
-    for item in &mut result.items {
-        item.note = notes.remove(&item.path);
-        item.name = shown_name(&item.path, home);
-    }
     sort_largest_first(&mut result.items);
     result
 }
