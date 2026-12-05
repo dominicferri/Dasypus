@@ -32,7 +32,7 @@ flowchart TD
 
 src/scanner.rs is the file that most others depend on. src/trash.rs calls the guard and identity functions in src/scanner.rs before each move.
 
-11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 49 links between them.
+11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 50 links between them.
 
 ```mermaid
 flowchart LR
@@ -41,20 +41,20 @@ flowchart LR
     N0["scanner.rs"]
     N1["trash.rs"]
     N2["lib.rs"]
-    N3["mod.rs"]
-    N4["state.rs"]
-    N7["ai_leftovers.rs"]
+    N3["ai_leftovers.rs"]
+    N4["mod.rs"]
+    N5["state.rs"]
     N8["terminal_chats.rs"]
-    N9["leftovers.rs"]
-    N10["duplicates.rs"]
-    N11["homebrew.rs"]
-    N12["virtual_machines.rs"]
+    N9["homebrew.rs"]
+    N10["leftovers.rs"]
+    N11["duplicates.rs"]
+    N12["system.rs"]
   end
   N1 --> N0
   N2 --> N0
   N3 --> N0
   N4 --> N0
-  N7 --> N0
+  N5 --> N0
   N8 --> N0
   N9 --> N0
   N10 --> N0
@@ -66,15 +66,15 @@ flowchart LR
 
 The table lists the eight languages with the most lines, so its rows add up to fewer files than the total. The other five files are three property lists and two JavaScript stubs, all in the test fixtures.
 
-82 files, 27949 lines.
+89 files, 33723 lines.
 
 | Language | Files | Lines |
 |---|---:|---:|
-| Rust | 21 | 20724 |
+| Rust | 21 | 26165 |
 | Lockfile | 1 | 4697 |
+| Docs | 21 | 1040 |
 | JSON | 3 | 982 |
-| Docs | 15 | 715 |
-| Other | 33 | 601 |
+| Other | 34 | 609 |
 | Shell | 2 | 155 |
 | TOML | 1 | 40 |
 | YAML | 1 | 21 |
@@ -83,28 +83,53 @@ The table lists the eight languages with the most lines, so its rows add up to f
 
 The history is short, and its dates are in UTC, so the last commit shows as 2026-12-05. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
 
-35 commits, 2026-11-23 to 2026-12-05.
+61 commits, 2026-11-23 to 2026-12-05.
 
 | Hotspot | Commits | Lines |
 |---|---:|---:|
-| `src/gui/mod.rs` | 17 | 5135 |
-| `src/gui/state.rs` | 15 | 2520 |
-| `src/scanner.rs` | 10 | 2119 |
-| `src/terminal_chats.rs` | 7 | 2920 |
-| `src/homebrew.rs` | 6 | 2628 |
-| `src/system.rs` | 12 | 885 |
-| `src/trash.rs` | 11 | 533 |
-| `src/ai_leftovers.rs` | 7 | 804 |
+| `src/gui/mod.rs` | 30 | 6222 |
+| `src/gui/state.rs` | 26 | 3640 |
+| `src/homebrew.rs` | 13 | 3056 |
+| `src/scanner.rs` | 15 | 2330 |
+| `src/ai_leftovers.rs` | 13 | 2401 |
+| `src/terminal_chats.rs` | 10 | 3069 |
+| `src/trash.rs` | 17 | 1160 |
+| `src/system.rs` | 18 | 1036 |
 
 | Changed together | Commits | Linked in code |
 |---|---:|---|
-| `src/gui/mod.rs` + `src/gui/state.rs` | 13 | yes |
-| `src/scanner.rs` + `src/trash.rs` | 10 | yes |
-| `src/gui/mod.rs` + `src/system.rs` | 9 | yes |
-| `src/gui/state.rs` + `src/system.rs` | 8 | yes |
-| `src/scanner.rs` + `src/system.rs` | 8 | yes |
-| `src/system.rs` + `src/trash.rs` | 8 | no |
-| `scripts/build-app.sh` + `src/gui/mod.rs` | 7 | no |
-| `scripts/build-app.sh` + `src/gui/state.rs` | 7 | no |
+| `src/gui/mod.rs` + `src/gui/state.rs` | 23 | yes |
+| `src/gui/mod.rs` + `src/system.rs` | 15 | yes |
+| `src/gui/state.rs` + `src/system.rs` | 13 | yes |
+| `src/scanner.rs` + `src/system.rs` | 12 | yes |
+| `src/scanner.rs` + `src/trash.rs` | 12 | yes |
+| `src/gui/state.rs` + `src/scanner.rs` | 11 | yes |
+| `src/gui/state.rs` + `src/trash.rs` | 11 | yes |
+| `src/system.rs` + `src/trash.rs` | 11 | no |
 
 <!-- diagrams:end -->
+
+## Source files
+
+- `src/entries.rs`: bulk directory reads with an `lstat` fallback
+- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, the item builder that most list scans share, containment, the path check that the move guards share, and identity checks
+- `src/layout.rs`: the fixed locations that several scans share, such as `/Applications` and `~/Applications`
+- `src/installed_apps.rs`: the installed apps and the bundle IDs they own, for Leftovers and AI leftovers
+- `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, including the moves of terminal chats, the Finder fallback, and the shared uninstall preview
+- `src/leftovers.rs`: startup items whose program is gone, and settings, data, or privileged helpers named after apps that are not installed
+- `src/duplicates.rs`: files with the same contents, found by length, a hash of the first 64 KB, then a full hash
+- `src/homebrew.rs`: what Homebrew can remove, the protected list, and the reviewed `brew` runs
+- `src/ai_leftovers.rs`: caches of AI command-line tools and data of AI apps that are not installed
+- `src/terminal_chats.rs`: saved conversations of command-line AI assistants, one description for each tool with the exact path shapes that may move, and the in-use checks
+- `src/virtual_machines.rs`: virtual machine bundles, simulator devices, and Docker and OrbStack data
+- `src/system.rs`: macOS system metrics, volume use, the storage breakdown, Trash size, and local snapshots
+- `src/model.rs`: the item types that the library and the window share, and size formatting
+- `src/lib.rs`: the library's module list
+- `src/test_support.rs`: the fixture home folder, scratch folders, and the `du` size check that the tests share, in a file that only test builds include
+- `src/gui/state.rs`: views, background jobs, selection, review dialogs, and the activity log, independent of drawing
+- `src/gui/mod.rs`: window layout, views, dialogs, and headless interface tests
+- `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
+- `src/gui/vibrancy.rs`: the blurred backdrop behind the window
+- `src/gui/treemap.rs`: squarified treemap layout for the disk map
+- `src/main.rs`: command-line flags and window setup
+- `docs/adr/`: one record for each design decision. [README.md](README.md) lists them and the other documents.
