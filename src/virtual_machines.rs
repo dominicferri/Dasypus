@@ -4,8 +4,8 @@
 
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, has_parent_component, has_safe_path_text, home_relative_lowercase,
-    is_protected_disk_path, is_uuid, list_children, plist_text, search_home_within,
+    finish_items, home_relative_lowercase, into_inner, is_plain_absolute_path,
+    is_protected_disk_path, is_uuid, list_children, lock, plist_text, search_home_within,
     sort_largest_first, with_plist, Control, ScanResult,
 };
 use objc2_foundation::ns_string;
@@ -118,10 +118,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
     let matches = |directory: &Path, name: &OsStr, is_dir: bool| {
         let hit = is_dir && is_vm_bundle_name(name);
         if hit {
-            bundles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(directory.join(name));
+            lock(&bundles).push(directory.join(name));
         }
         hit
     };
@@ -130,9 +127,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
             .errors
             .push(format!("{}: cannot be read", home.display()));
     }
-    let mut bundles = bundles
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut bundles = into_inner(bundles);
     if is_real_folder(&home.join(UTM_CONTAINER)) {
         if let Ok(entries) = fs::read_dir(home.join(UTM_DOCUMENTS)) {
             bundles.extend(
@@ -212,11 +207,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
 /// sit directly in CoreSimulator's Devices folder and be named by a device
 /// ID. Docker and OrbStack data is never movable.
 pub fn is_safe_vm_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
-    if !has_safe_path_text(path)
-        || !path.is_absolute()
-        || has_parent_component(path)
-        || !is_real_folder(path)
-        || is_protected_disk_path(path, home)
+    if !is_plain_absolute_path(path) || !is_real_folder(path) || is_protected_disk_path(path, home)
     {
         return false;
     }

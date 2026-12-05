@@ -1,7 +1,7 @@
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    has_parent_component, has_safe_path_text, identity_matches, into_inner, is_build_folder,
-    item_identity, lock, search_enters, walk, Control, Entry, ScanResult, Visit,
+    identity_matches, into_inner, is_build_folder, is_plain_absolute_path, item_identity, lock,
+    search_enters, walk, Control, Entry, ScanResult, Visit,
 };
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -245,9 +245,7 @@ fn hash_file(
 }
 
 fn is_in_duplicate_roots(path: &Path, home: &Path) -> bool {
-    if !has_safe_path_text(path)
-        || !path.is_absolute()
-        || has_parent_component(path)
+    if !is_plain_absolute_path(path)
         || path.file_name().is_none()
         || path
             .ancestors()

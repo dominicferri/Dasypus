@@ -1,4 +1,7 @@
 use crate::entries::{self, allocated, EntryFacts};
+use crate::layout::{
+    app_folders, user_applications, DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION, SYSTEM_APPLICATIONS,
+};
 use crate::model::{
     AppItem, CleanCategory, CleanItem, DiskItem, DiskNested, ItemIdentity, RelatedPath,
 };
@@ -392,7 +395,7 @@ pub struct DiskTree {
 /// ADR-0002: What a disk map walk enters
 fn startup_volumes() -> Option<[u64; 2]> {
     let device = |path: &str| fs::metadata(path).ok().map(|metadata| metadata.dev());
-    Some([device("/")?, device("/System/Volumes/Data")?])
+    Some([device("/")?, device(DATA_VOLUME)?])
 }
 
 /// ADR-0002: What a disk map walk enters
@@ -768,14 +771,14 @@ fn installer_roots(home: &Path) -> Vec<PathBuf> {
 }
 
 fn installer_app_roots(home: &Path, applications: &Path) -> [PathBuf; 2] {
-    [applications.to_path_buf(), home.join("Applications")]
+    [applications.to_path_buf(), user_applications(home)]
 }
 
 /// Finds installer images, packages and Install macOS apps directly inside
 /// each root or one folder below it, and directly inside `/Applications`
 /// and `~/Applications`, without following symlinks or opening app bundles.
 pub fn scan_installers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
-    scan_installers_in(home, Path::new("/Applications"), control)
+    scan_installers_in(home, Path::new(SYSTEM_APPLICATIONS), control)
 }
 
 fn scan_installers_in(
@@ -841,13 +844,11 @@ fn is_macos_installer_name(path: &Path) -> bool {
 }
 
 pub(crate) fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
-    is_safe_installer_path_in(path, home, Path::new("/Applications"))
+    is_safe_installer_path_in(path, home, Path::new(SYSTEM_APPLICATIONS))
 }
 
 fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> bool {
-    if !has_safe_path_text(path)
-        || !path.is_absolute()
-        || has_parent_component(path)
+    if !is_plain_absolute_path(path)
         || !fs::symlink_metadata(path)
             .is_ok_and(|metadata| is_installer_kind(path, metadata.file_type()))
     {
@@ -873,16 +874,19 @@ fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> b
 
 // Disk map protection -------------------------------------------------------
 
+fn with_resolved_parent(path: &Path) -> Option<PathBuf> {
+    path.parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name))
+}
+
 /// The item's path relative to the home folder, lowercased, with its parent
 /// resolved. None when it is outside the home folder or cannot be resolved.
 /// macOS volumes are usually case-insensitive, so `~/library/keychains`
 /// names the same folder as `~/Library/Keychains`.
 pub(crate) fn home_relative_lowercase(path: &Path, home: &Path) -> Option<PathBuf> {
-    let resolved = path
-        .parent()
-        .and_then(|parent| fs::canonicalize(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name))?;
+    let resolved = with_resolved_parent(path)?;
     let home = fs::canonicalize(home).ok()?;
     let (path, home) = (
         resolved.to_str()?.to_lowercase(),
@@ -917,12 +921,7 @@ const PROTECTED_SHARED_TREES: [&str; 7] = [
 
 /// ADR-0003: What the disk map may move outside the home folder
 fn is_movable_shared_path(path: &Path) -> bool {
-    let Some(resolved) = path
-        .parent()
-        .and_then(|parent| fs::canonicalize(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name))
-    else {
+    let Some(resolved) = with_resolved_parent(path) else {
         return false;
     };
     let Some(lowercase) = resolved.to_str().map(str::to_lowercase) else {
@@ -985,7 +984,7 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
 pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
-    for root in [PathBuf::from("/Applications"), home.join("Applications")] {
+    for root in app_folders(home) {
         collect_apps(&root, 1, &mut found, &mut result.errors);
     }
     result.items = describe_apps(found, home, control);
@@ -1184,7 +1183,7 @@ const SEARCH_SKIPPED_HOME_CHILDREN: [&str; 2] = ["library", ".trash"];
 
 /// Bundles the searches never open: app bundles are listed under
 /// Applications, and reading a Photos library raises a privacy prompt.
-const SEARCH_SKIPPED_EXTENSIONS: [&str; 2] = ["app", "photoslibrary"];
+const SEARCH_SKIPPED_EXTENSIONS: [&str; 2] = ["app", PHOTOS_LIBRARY_EXTENSION];
 
 pub(crate) fn search_enters(entry: &Entry, home: &Path, device: u64) -> bool {
     if !entry.facts.is_dir
@@ -1331,7 +1330,7 @@ pub(crate) fn is_build_folder(path: &Path) -> bool {
 /// True when `path` is inside the home folder, outside Library and Trash,
 /// and not a protected disk-map path.
 fn is_in_searched_home(path: &Path, home: &Path) -> bool {
-    if !has_safe_path_text(path) || !path.is_absolute() || has_parent_component(path) {
+    if !is_plain_absolute_path(path) {
         return false;
     }
     let Some(relative) = home_relative_lowercase(path, home) else {
@@ -1379,6 +1378,10 @@ pub(crate) fn has_safe_path_text(path: &Path) -> bool {
         .is_some_and(|text| !text.chars().any(|character| character.is_control()))
 }
 
+pub(crate) fn is_plain_absolute_path(path: &Path) -> bool {
+    has_safe_path_text(path) && path.is_absolute() && !has_parent_component(path)
+}
+
 pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(index, character)| match index {
@@ -1393,9 +1396,7 @@ pub(crate) fn has_parent_component(path: &Path) -> bool {
 }
 
 pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
-    if !has_safe_path_text(path)
-        || !path.is_absolute()
-        || has_parent_component(path)
+    if !is_plain_absolute_path(path)
         || path.file_name().is_none()
         || fs::symlink_metadata(path).is_err()
     {
@@ -1417,27 +1418,23 @@ pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
 }
 
 pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
-    if !has_safe_path_text(path)
-        || !path.is_absolute()
+    if !is_plain_absolute_path(path)
         || path.extension().is_none_or(|extension| extension != "app")
-        || has_parent_component(path)
         || fs::symlink_metadata(path).is_err()
     {
         return false;
     }
-    [PathBuf::from("/Applications"), home.join("Applications")]
-        .iter()
-        .any(|root| {
-            if path == root || !root.exists() {
-                return false;
-            }
-            let Ok(root) = fs::canonicalize(root) else {
-                return false;
-            };
-            path.parent().is_some_and(|parent| {
-                fs::canonicalize(parent).is_ok_and(|parent| parent.starts_with(root))
-            })
+    app_folders(home).iter().any(|root| {
+        if path == root || !root.exists() {
+            return false;
+        }
+        let Ok(root) = fs::canonicalize(root) else {
+            return false;
+        };
+        path.parent().is_some_and(|parent| {
+            fs::canonicalize(parent).is_ok_and(|parent| parent.starts_with(root))
         })
+    })
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@
 use crate::leftovers::{installed_owners, LeftoverRoots, Owners};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, has_parent_component, has_safe_path_text, home_relative_lowercase,
-    sort_largest_first, Control, ScanResult,
+    finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
+    ScanResult,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -207,7 +207,7 @@ fn is_protected(relative: &Path) -> bool {
 }
 
 fn listable(path: &Path, home: &Path) -> Option<PathBuf> {
-    if !has_safe_path_text(path) || !path.is_absolute() || has_parent_component(path) {
+    if !is_plain_absolute_path(path) {
         return None;
     }
     if fs::symlink_metadata(path).ok()?.file_type().is_symlink() {

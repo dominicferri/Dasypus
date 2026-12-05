@@ -1,3 +1,4 @@
+use crate::layout::{DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION};
 use crate::scanner::Control;
 use crate::scanner::{measure_all, Size};
 use objc2::runtime::AnyObject;
@@ -211,12 +212,7 @@ pub fn volume_usage() -> Option<VolumeUsage> {
 /// The APFS container of the startup volume, such as `disk3` for
 /// `/dev/disk3s1s1`.
 fn root_container() -> Option<String> {
-    let path = CString::new("/").ok()?;
-    let mut stats = MaybeUninit::<libc::statfs>::zeroed();
-    if unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let stats = unsafe { stats.assume_init() };
+    let stats = root_statfs()?;
     let device = unsafe { std::ffi::CStr::from_ptr(stats.f_mntfromname.as_ptr()) };
     container_of(device.to_str().ok()?)
 }
@@ -321,7 +317,7 @@ fn container_usage(plist: &[u8], container: &str) -> Option<VolumeUsage> {
 /// "available" does not. The difference is the purgeable space.
 fn purgeable_bytes() -> Option<u64> {
     objc2::rc::autoreleasepool(|_| {
-        let url = NSURL::fileURLWithPath(&NSString::from_str("/System/Volumes/Data"));
+        let url = NSURL::fileURLWithPath(&NSString::from_str(DATA_VOLUME));
         let (important, plain) = unsafe {
             (
                 NSURLVolumeAvailableCapacityForImportantUsageKey,
@@ -418,7 +414,7 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
             let path = entry.path();
             let photos = path
                 .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("photoslibrary"));
+                .is_some_and(|extension| extension.eq_ignore_ascii_case(PHOTOS_LIBRARY_EXTENSION));
             if !photos {
                 parts.push((Part::Files, path));
             }
@@ -602,13 +598,17 @@ fn memory_status() -> Option<MemoryStatus> {
     })
 }
 
-fn disk_status() -> Option<DiskStatus> {
-    let path = CString::new("/").unwrap();
+fn root_statfs() -> Option<libc::statfs> {
+    let path = CString::new("/").ok()?;
     let mut stats = MaybeUninit::<libc::statfs>::zeroed();
     if unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
         return None;
     }
-    let stats = unsafe { stats.assume_init() };
+    Some(unsafe { stats.assume_init() })
+}
+
+fn disk_status() -> Option<DiskStatus> {
+    let stats = root_statfs()?;
     let block_size = u64::from(stats.f_bsize);
     Some(DiskStatus {
         total: stats.f_blocks.saturating_mul(block_size),

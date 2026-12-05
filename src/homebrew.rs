@@ -2,6 +2,7 @@
 //! cask records whose app is gone, and large formulae nothing depends on.
 //! Removal runs `brew` itself; nothing goes to the Trash.
 
+use crate::layout::app_folders;
 use crate::scanner::{measure_all, Control};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -330,7 +331,7 @@ impl HomebrewRoots {
     /// Returns the app folders `/Applications` and `Applications` in `home`, with `LARGE_FORMULA_BYTES`.
     pub fn for_home(home: &Path) -> Self {
         Self {
-            app_folders: vec![PathBuf::from("/Applications"), home.join("Applications")],
+            app_folders: app_folders(home).to_vec(),
             large_bytes: LARGE_FORMULA_BYTES,
         }
     }

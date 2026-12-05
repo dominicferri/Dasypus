@@ -3,8 +3,7 @@
 
 use crate::model::{CleanCategory, CleanItem, OperationResult};
 use crate::scanner::{
-    has_parent_component, has_safe_path_text, is_uuid, item_identity, list_children, measure_all,
-    Control, ScanResult,
+    is_plain_absolute_path, is_uuid, item_identity, list_children, measure_all, Control, ScanResult,
 };
 use crate::trash::trash_items;
 use serde_json::Value;
@@ -264,7 +263,7 @@ fn is_digits(text: &str, count: usize) -> bool {
 }
 
 fn is_name(text: &str) -> bool {
-    !text.is_empty() && text != "." && text != ".." && !text.chars().any(char::is_control)
+    has_safe_text(text) && text != "." && text != ".."
 }
 
 fn codex_id(name: &str) -> Option<&str> {
@@ -650,7 +649,7 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
         .get(key)?
         .as_str()
         .map(str::trim)
-        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .filter(|text| has_safe_text(text))
         .map(str::to_owned)
 }
 
@@ -1129,7 +1128,7 @@ pub(crate) fn is_safe_chat_path(path: &Path, home: &Path) -> bool {
 /// must not be a symlink or sit below one, must resolve inside the real home
 /// folder, and its conversation must not be in use now.
 pub fn is_safe_chat_path_in(path: &Path, home: &Path, now: SystemTime) -> bool {
-    if !has_safe_path_text(path) || !path.is_absolute() || has_parent_component(path) {
+    if !is_plain_absolute_path(path) {
         return false;
     }
     if !fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.file_type().is_symlink()) {

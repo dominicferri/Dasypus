@@ -1,9 +1,11 @@
 //! Leftovers: startup items whose program is gone, and settings, data, or
 //! privileged helpers named after apps that are not installed.
 
+use crate::layout::app_folders;
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, list_children, plist_text, sort_largest_first, with_plist, Control, ScanResult,
+    finish_items, has_parent_component, is_plain_absolute_path, list_children, plist_text,
+    sort_largest_first, with_plist, Control, ScanResult,
 };
 use objc2::runtime::AnyObject;
 use objc2_foundation::{ns_string, NSArray, NSDictionary, NSString};
@@ -33,11 +35,10 @@ impl LeftoverRoots {
         Self {
             user_library: home.join("Library"),
             system_library: PathBuf::from("/Library"),
-            app_roots: vec![
-                PathBuf::from("/Applications"),
-                home.join("Applications"),
-                PathBuf::from("/Library/Application Support"),
-            ],
+            app_roots: app_folders(home)
+                .into_iter()
+                .chain([PathBuf::from("/Library/Application Support")])
+                .collect(),
             extra_bundles: running_bundle().into_iter().collect(),
         }
     }
@@ -308,9 +309,7 @@ fn is_plist_file(path: &Path) -> bool {
 fn missing_target(job: &LaunchJob) -> Option<&Path> {
     let target = job.target.as_deref()?;
     if !target.is_absolute()
-        || target
-            .components()
-            .any(|component| component == Component::ParentDir)
+        || has_parent_component(target)
         || is_apple(&job.label)
         || on_disconnected_volume(target)
     {
@@ -438,15 +437,7 @@ pub fn is_safe_leftover_path_in(
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|component| component == Component::ParentDir)
-        || path
-            .to_str()
-            .is_none_or(|text| text.chars().any(char::is_control))
-        || fs::symlink_metadata(path).is_err()
-    {
+    if !is_plain_absolute_path(path) || fs::symlink_metadata(path).is_err() {
         return false;
     }
     let in_folder = |folders: &[PathBuf]| {

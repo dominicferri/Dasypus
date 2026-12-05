@@ -3,8 +3,8 @@ use crate::duplicates::is_safe_duplicate;
 use crate::leftovers::is_safe_leftover_path;
 use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, OperationResult, RelatedPath};
 use crate::scanner::{
-    identity_matches, is_protected_disk_path, is_safe_app_data_path, is_safe_app_path,
-    is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
+    has_safe_path_text, identity_matches, is_protected_disk_path, is_safe_app_data_path,
+    is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
     is_safe_large_file_path,
 };
 use crate::terminal_chats::is_safe_chat_path;
@@ -177,10 +177,7 @@ pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -
             && analyzed_root.is_absolute()
             && item.path.is_absolute()
             && identity_matches(&item.path, item.identity)
-            && item
-                .path
-                .to_str()
-                .is_some_and(|path| !path.chars().any(|character| character.is_control()));
+            && has_safe_path_text(&item.path);
         if !valid {
             result.failures.push(format!(
                 "{}: path changed or is outside the analyzed folder",
