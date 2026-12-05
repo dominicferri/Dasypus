@@ -1,0 +1,103 @@
+# Views
+
+A sidebar lists the views. Lists have a details panel on the right that shows where the item lives, its size, when it last changed, what it is, and what happens when it moves to the Trash. The status bar shows the last result, a progress bar for any running scan, and a Stop button.
+
+## Each view
+
+### Overview
+
+Free space, and a storage bar. At launch the bar shows macOS (the System, Preboot, Recovery and Update volumes), Applications, Caches and logs, Swap and sleep image (the VM volume), and Purgeable space (Time Machine local snapshots and other space macOS frees by itself).
+
+**Measure your files and more** adds Your files (Desktop, Documents, Downloads, Movies, Music, Public, and Pictures without the Photos library), Developer tools (`~/Library/Developer`, `.cargo`, `.rustup`, `.npm`, and Homebrew, without the caches already listed), iPhone and iPad backups, Mail and Messages, and the Trash. The rest is System Data and other files.
+
+A part that macOS does not let Dasypus read is left out and named under the bar; Full Disk Access includes it. Below the bar, each cleanup area has its total and a button to review it.
+
+### Storage
+
+The same bar and its parts. Click a part on the bar or in the legend, here or in Overview, and its contents open under the bar. Click again or press `Esc` to close it.
+
+A part holds: the macOS volumes, the largest apps and caches, the largest folders in Your files and Developer tools (click one to open it in the disk map), each device backup, the items in the Trash, swap in use, and the Time Machine local snapshots by date. System Data has a button that opens your Library in the disk map.
+
+### Caches and logs
+
+User caches, logs, temporary files, Xcode DerivedData, Xcode device support files (iOS, watchOS, tvOS, and visionOS), CoreSimulator caches, and the npm download cache. Every item starts unselected.
+
+### Applications
+
+Apps in `/Applications` and `~/Applications`, including one nested level, with version, bundle ID, size, and last change. The details panel lists exactly what uninstall moves: the app plus its exact bundle-ID cache and log folders.
+
+A checkbox, off for every app, also moves the app's settings and data named after its exact bundle ID in `~/Library`: `Application Support/<id>`, `Preferences/<id>.plist`, `Saved Application State/<id>.savedState`, `HTTPStorages/<id>`, and `WebKit/<id>`. The panel lists each of these paths before you tick the box.
+
+Documents, containers, group containers, and folders with any other name always stay. Most browsers keep their profiles under another name, so those stay too; Opera keeps its profile in `Application Support/com.operasoftware.Opera`, so for Opera the option moves it. Containers are left out because macOS asks for permission before another app's container can be read or moved.
+
+### Installer files
+
+`.dmg`, `.pkg`, `.mpkg`, `.iso`, and `.xip` files, plus `.pkg` and `.mpkg` bundle folders, in `~/Downloads`, `~/Desktop`, `~/Documents`, `~/Public`, `~/Library/Downloads`, and iCloud Drive's Downloads folder, directly or one folder below. The scan also lists `.ipsw` restore files in the same places, and `Install macOS` apps directly inside `/Applications` and `~/Applications`. ZIP archives are not inspected.
+
+### Large old files
+
+Files that use 1 GB or more on disk and have not changed for 180 days, anywhere in the home folder except `~/Library` and the Trash.
+
+### Duplicate files
+
+Files of 1 MB or more with the same contents in Desktop, Documents and Downloads. The scan stays out of app bundles, Photos libraries, `.git` folders and build folders, and skips files kept only in iCloud. Dasypus marks the oldest copy in each group Kept, and you cannot tick it.
+
+### Build folders
+
+Cargo `target` folders that contain `CACHEDIR.TAG`, and npm `node_modules` folders next to a `package.json`, anywhere in the home folder except `~/Library` and the Trash.
+
+### Leftovers
+
+Two groups, both unselected.
+
+*Startup items, program gone* are launch agents and daemons in `~/Library/LaunchAgents`, `/Library/LaunchAgents`, and `/Library/LaunchDaemons` whose program path macOS reports as not found. A program on a disk that is not connected, or in a folder Dasypus cannot open, is not reported.
+
+*Possible leftovers* are entries named after a bundle ID that no installed app uses: in `Application Support`, `Preferences`, `HTTPStorages`, `WebKit`, and `Saved Application State` in `~/Library`, in `/Library/Application Support`, and privileged helpers in `/Library/PrivilegedHelperTools` with their launch daemons.
+
+Installed apps are found in `/Applications`, `~/Applications`, and `/Library/Application Support`, including vendor folders, helpers inside app bundles, and the helpers an app declares. A name counts as used when any installed app shares its vendor prefix. Apple names, app-group names of installed apps, and names that code libraries write under their own vendor are never listed. These are guesses from names, and a command-line tool may still use one.
+
+Items in `/Library` move through Finder, which asks for an administrator password. A moved startup item that is already running stops at the next restart or log-out.
+
+### AI leftovers
+
+Caches and temporary folders of AI command-line tools, and the data of AI apps that are not installed. Each row says what rebuilds it. Dasypus never lists settings, sign-in files, memory folders, models or tool folders.
+
+### Terminal chats
+
+One row per saved conversation, grouped by tool. The tools whose conversations can move are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. Conversations of Pi, Qwen Code, Continue CLI, GitHub Copilot CLI, OpenHands CLI, Mistral Vibe, Qoder CLI and Codebuff can move too.
+
+A conversation moves with every path that belongs to it. Tick one conversation, a whole tool, or Select all. Filter the list by text or age. You cannot tick a conversation that is in use.
+
+OpenCode, Crush, cagent, Claude Science, Cursor editor, Kilo Code, Goose, llm, Zed and ZCode keep chats in a database with their settings. Dasypus shows those as read-only rows. Dasypus does not change shared prompt-history files or a tool's own index, so a tool may still list a moved conversation.
+
+### Homebrew
+
+`brew cleanup`, taps with nothing installed, cask records whose app is gone, and formulae nothing depends on. Removal runs `brew uninstall`, `brew untap` or `brew cleanup` after a review dialog that shows the commands. It is not a move to the Trash, and you cannot put the item back. You cannot tick pinned items, items on a fixed protected list, or anything another formula needs.
+
+### Virtual machines
+
+Virtual machine bundles and simulator devices, which can move to the Trash. Dasypus also shows Docker and OrbStack data, and never moves it.
+
+### Disk map
+
+The items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. A sortable list is under the map.
+
+Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them.
+
+A folder is measured once with every folder below it, so opening anything inside it needs no new scan. **Measure again** discards the sizes, and a Trash operation takes the moved items out of them. A scan of the startup disk does not enter other disks or disk images; open one under `/Volumes` to measure it.
+
+### System
+
+Processor, macOS version, memory, startup disk use, load average, and uptime, updated every 2 seconds, plus the size of the Trash and the number of Time Machine local snapshots. If macOS does not let Dasypus read the Trash, the size shows as unavailable, not as zero.
+
+A performance check lists any app or system process that averaged 80% or more of one processor core over the last 30 seconds (a result appears after 20 seconds on the page). It only reads CPU time; it never quits or pauses anything.
+
+### Activity
+
+Every Trash operation since the app opened, with each path that moved and any failures.
+
+## When scans run
+
+Caches and Applications scan together when the app opens. Installer files, Large old files, Duplicate files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask Dasypus for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes.
+
+Lists can be filtered by name and sorted by name, size, or last change.

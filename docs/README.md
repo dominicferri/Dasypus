@@ -1,6 +1,15 @@
 # Dasypus documents
 
-This folder holds the design records and the README pictures. It is for a person who reads or changes the code.
+This folder holds the reference pages, the design records and the README pictures. It is for a person who reads or changes the code.
+
+## Reference pages
+
+| Page | What it holds |
+| --- | --- |
+| [views.md](views.md) | The full text of each view: what it reads, what it leaves out, and what moves with an item |
+| [safety.md](safety.md) | Every guard behind the safety promises in the main README |
+| [architecture.md](architecture.md) | The project map: layers, dependencies, languages, history hotspots, and files that change together |
+| [testing.md](testing.md) | The tests that do not run by default, and how to run them |
 
 ## Design records
 
