@@ -250,7 +250,7 @@ Dasypus was named MacCleanUp before version 0.8.0.
 
 [Mole](https://github.com/tw93/Mole) 1.74.0 (GPL-3.0) supplied the behavior and safety requirements reviewed for this independent implementation. No Mole code is included, and no Mole scripts or binaries are bundled or invoked.
 
-Version 0.8.0 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, Touch ID, update, or administrator-only workflows.
+Version 0.9.0 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, Touch ID, update, or administrator-only workflows.
 
 ## License
 
