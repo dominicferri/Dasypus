@@ -86,31 +86,179 @@ impl ChatTool {
 
     /// Returns the tool's display name.
     pub fn name(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "Claude Code",
-            Self::ClaudeCopy => "Claude Code copies",
-            Self::Codex => "Codex",
-            Self::Gemini => "Gemini CLI",
-            Self::Antigravity => "Antigravity",
-            Self::Cursor => "Cursor agent",
-            Self::KimiCode => "Kimi Code",
-            Self::Kimi => "Kimi",
-            Self::Reasonix => "Reasonix",
-            Self::Grok => "Grok",
-            Self::OpenCode => "OpenCode",
-            Self::Crush => "Crush",
-            Self::Cagent => "cagent",
-            Self::ClaudeScience => "Claude Science",
-            Self::CursorEditor => "Cursor editor",
-        }
+        self.spec().name
     }
 
-    fn is_folder(self) -> bool {
-        matches!(
-            self,
-            Self::Cursor | Self::KimiCode | Self::Kimi | Self::Grok
-        )
+    fn spec(self) -> &'static Spec {
+        match self {
+            Self::ClaudeCode => &Spec {
+                name: "Claude Code",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".claude/projects/*/*"],
+                    main: claude_code_main,
+                    sides: claude_code_sides,
+                },
+            },
+            Self::ClaudeCopy => &Spec {
+                name: "Claude Code copies",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[
+                        ".config/glm-claude/projects/*/*",
+                        "Library/Application Support/agent-wrangler/claude/*/projects/*/*",
+                    ],
+                    main: claude_copy_main,
+                    sides: claude_copy_sides,
+                },
+            },
+            Self::Codex => &Spec {
+                name: "Codex",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".codex/archived_sessions/*", ".codex/sessions/*/*/*/*"],
+                    main: codex_main,
+                    sides: codex_sides,
+                },
+            },
+            Self::Gemini => &Spec {
+                name: "Gemini CLI",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".gemini/tmp/*/chats/*"],
+                    main: gemini_main,
+                    sides: gemini_sides,
+                },
+            },
+            Self::Antigravity => &Spec {
+                name: "Antigravity",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".gemini/antigravity-cli/conversations/*"],
+                    main: antigravity_main,
+                    sides: antigravity_sides,
+                },
+            },
+            Self::Cursor => &Spec {
+                name: "Cursor agent",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".cursor/projects/*/agent-transcripts/*"],
+                    main: cursor_main,
+                    sides: cursor_sides,
+                },
+            },
+            Self::KimiCode => &Spec {
+                name: "Kimi Code",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".kimi-code/sessions/*/*"],
+                    main: kimi_code_main,
+                    sides: kimi_code_sides,
+                },
+            },
+            Self::Kimi => &Spec {
+                name: "Kimi",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".kimi/sessions/*/*"],
+                    main: kimi_main,
+                    sides: kimi_sides,
+                },
+            },
+            Self::Reasonix => &Spec {
+                name: "Reasonix",
+                store: Store::Conversations {
+                    folder: false,
+                    globs: &[".reasonix/projects/*/sessions/*"],
+                    main: reasonix_main,
+                    sides: reasonix_sides,
+                },
+            },
+            Self::Grok => &Spec {
+                name: "Grok",
+                store: Store::Conversations {
+                    folder: true,
+                    globs: &[".grok/sessions/*/*"],
+                    main: grok_main,
+                    sides: grok_sides,
+                },
+            },
+            Self::OpenCode => &Spec {
+                name: "OpenCode",
+                store: Store::Database {
+                    glob: ".local/share/opencode/opencode.db",
+                },
+            },
+            Self::Crush => &Spec {
+                name: "Crush",
+                store: Store::Database {
+                    glob: ".crush/crush.db",
+                },
+            },
+            Self::Cagent => &Spec {
+                name: "cagent",
+                store: Store::Database {
+                    glob: ".cagent/session.db",
+                },
+            },
+            Self::ClaudeScience => &Spec {
+                name: "Claude Science",
+                store: Store::Database {
+                    glob: ".claude-science/orgs/*/operon-cli.db",
+                },
+            },
+            Self::CursorEditor => &Spec {
+                name: "Cursor editor",
+                store: Store::Database {
+                    glob: "Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+                },
+            },
+        }
     }
+}
+
+const _: () = {
+    let mut index = 0;
+    while index < ChatTool::ALL.len() {
+        assert!(ChatTool::ALL[index] as usize == index);
+        index += 1;
+    }
+};
+
+type MainFn = fn(&[&str], &Path, &Path) -> Option<PathBuf>;
+type SidesFn = fn(Stored) -> Option<Sides>;
+
+struct Spec {
+    name: &'static str,
+    store: Store,
+}
+
+enum Store {
+    Conversations {
+        folder: bool,
+        globs: &'static [&'static str],
+        main: MainFn,
+        sides: SidesFn,
+    },
+    Database {
+        glob: &'static str,
+    },
+}
+
+struct Stored<'s, 'h> {
+    main: &'s Path,
+    folder: &'s Path,
+    metadata: &'s fs::Metadata,
+    probe: &'s mut Probe<'h>,
+    details: bool,
+}
+
+struct Sides {
+    id: String,
+    paths: Vec<PathBuf>,
+    in_use: bool,
+    details: Details,
 }
 
 /// Whether a conversation can move to Trash now.
@@ -388,115 +536,157 @@ fn find_gemini_main(chats: &Path, id: &str) -> Option<PathBuf> {
 // ADR-0007: Terminal chats
 fn main_of(path: &Path, home: &Path) -> Option<(ChatTool, PathBuf)> {
     let parts = relative_parts(path, home)?;
-    let join = |items: &[&str]| {
-        items
-            .iter()
-            .fold(home.to_path_buf(), |path, part| path.join(part))
-    };
-    let claude_root = match parts.as_slice() {
-        [".claude", ..] => Some((ChatTool::ClaudeCode, 1)),
-        [".config", "glm-claude", ..] => Some((ChatTool::ClaudeCopy, 2)),
-        ["Library", "Application Support", "agent-wrangler", "claude", id, ..] if is_uuid(id) => {
-            Some((ChatTool::ClaudeCopy, 5))
+    ChatTool::ALL
+        .into_iter()
+        .find_map(|tool| match tool.spec().store {
+            Store::Conversations { main, .. } => Some((tool, main(&parts, path, home)?)),
+            Store::Database { .. } => None,
+        })
+}
+
+fn join(home: &Path, items: &[&str]) -> PathBuf {
+    items
+        .iter()
+        .fold(home.to_path_buf(), |path, part| path.join(part))
+}
+
+fn claude_main(root: PathBuf, rest: &[&str], with_sides: bool) -> Option<PathBuf> {
+    match rest {
+        ["projects", folder, name] if is_name(folder) => {
+            let id = name.strip_suffix(".jsonl").unwrap_or(name);
+            is_uuid(id).then(|| {
+                root.join("projects")
+                    .join(folder)
+                    .join(format!("{id}.jsonl"))
+            })
+        }
+        ["file-history" | "session-env" | "tasks", id] if with_sides && is_uuid(id) => {
+            find_claude_main(&root, id)
+        }
+        ["debug", name] if with_sides => {
+            let id = name.strip_suffix(".txt").filter(|id| is_uuid(id))?;
+            find_claude_main(&root, id)
         }
         _ => None,
-    };
-    if let Some((tool, length)) = claude_root {
-        let root = join(&parts[..length]);
-        return match &parts[length..] {
-            ["projects", folder, name] if is_name(folder) => {
-                let id = name.strip_suffix(".jsonl").unwrap_or(name);
-                is_uuid(id).then(|| {
-                    (
-                        tool,
-                        root.join("projects")
-                            .join(folder)
-                            .join(format!("{id}.jsonl")),
-                    )
-                })
-            }
-            ["file-history" | "session-env" | "tasks", id]
-                if tool == ChatTool::ClaudeCode && is_uuid(id) =>
-            {
-                Some((tool, find_claude_main(&root, id)?))
-            }
-            ["debug", name] if tool == ChatTool::ClaudeCode => {
-                let id = name.strip_suffix(".txt").filter(|id| is_uuid(id))?;
-                Some((tool, find_claude_main(&root, id)?))
-            }
-            _ => None,
-        };
     }
-    let itself = |tool| Some((tool, path.to_path_buf()));
-    match parts.as_slice() {
+}
+
+fn claude_code_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
+    match parts {
+        [".claude", rest @ ..] => claude_main(join(home, &parts[..1]), rest, true),
+        _ => None,
+    }
+}
+
+fn claude_copy_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
+    let length = match parts {
+        [".config", "glm-claude", ..] => 2,
+        ["Library", "Application Support", "agent-wrangler", "claude", id, ..] if is_uuid(id) => 5,
+        _ => return None,
+    };
+    claude_main(join(home, &parts[..length]), &parts[length..], false)
+}
+
+fn codex_main(parts: &[&str], path: &Path, home: &Path) -> Option<PathBuf> {
+    match parts {
         [".codex", "sessions", year, month, day, name]
             if is_digits(year, 4)
                 && is_digits(month, 2)
                 && is_digits(day, 2)
                 && codex_id(name).is_some() =>
         {
-            itself(ChatTool::Codex)
+            Some(path.to_path_buf())
         }
         [".codex", "archived_sessions", name] if codex_id(name).is_some() => {
-            itself(ChatTool::Codex)
+            Some(path.to_path_buf())
         }
         [".codex", "generated_images" | "tui-thread-reference-capabilities", id] if is_uuid(id) => {
-            Some((ChatTool::Codex, find_codex_main(home, id)?))
+            find_codex_main(home, id)
         }
-        [".codex", "shell_snapshots", name] => Some((
-            ChatTool::Codex,
-            find_codex_main(home, shell_snapshot_id(name)?)?,
-        )),
+        [".codex", "shell_snapshots", name] => find_codex_main(home, shell_snapshot_id(name)?),
+        _ => None,
+    }
+}
+
+fn gemini_main(parts: &[&str], path: &Path, home: &Path) -> Option<PathBuf> {
+    match parts {
         [".gemini", "tmp", project, "chats", name] if is_name(project) && is_gemini_chat(name) => {
-            itself(ChatTool::Gemini)
+            Some(path.to_path_buf())
         }
         [".gemini", "tmp", project, "chats", id] if is_name(project) && is_uuid(id) => {
-            Some((ChatTool::Gemini, find_gemini_main(&join(&parts[..4]), id)?))
+            find_gemini_main(&join(home, &parts[..4]), id)
         }
         [".gemini", "tmp", project, "tool-outputs", name] if is_name(project) => {
             let id = name.strip_prefix("session-").filter(|id| is_uuid(id))?;
-            Some((
-                ChatTool::Gemini,
-                find_gemini_main(&join(&parts[..3]).join("chats"), id)?,
-            ))
+            find_gemini_main(&join(home, &parts[..3]).join("chats"), id)
         }
-        [".gemini", "antigravity-cli", kind, name] => {
-            let suffix = match *kind {
-                "conversations" => ".db",
-                "presence" => ".lock",
-                "implicit" => ".pb",
-                "annotations" => ".pbtxt",
-                "brain" => "",
-                _ => return None,
-            };
-            let id = name.strip_suffix(suffix).filter(|id| is_uuid(id))?;
-            Some((
-                ChatTool::Antigravity,
-                join(&parts[..2])
-                    .join("conversations")
-                    .join(format!("{id}.db")),
-            ))
-        }
+        _ => None,
+    }
+}
+
+fn antigravity_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
+    let [".gemini", "antigravity-cli", kind, name] = parts else {
+        return None;
+    };
+    let suffix = match *kind {
+        "conversations" => ".db",
+        "presence" => ".lock",
+        "implicit" => ".pb",
+        "annotations" => ".pbtxt",
+        "brain" => "",
+        _ => return None,
+    };
+    let id = name.strip_suffix(suffix).filter(|id| is_uuid(id))?;
+    Some(
+        join(home, &parts[..2])
+            .join("conversations")
+            .join(format!("{id}.db")),
+    )
+}
+
+fn cursor_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
         [".cursor", "projects", slug, "agent-transcripts", id] if is_name(slug) && is_uuid(id) => {
-            itself(ChatTool::Cursor)
+            Some(path.to_path_buf())
         }
+        _ => None,
+    }
+}
+
+fn kimi_code_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
         [".kimi-code", "sessions", workspace, name]
             if workspace.starts_with("wd_")
                 && is_name(workspace)
                 && name.strip_prefix("session_").is_some_and(is_uuid) =>
         {
-            itself(ChatTool::KimiCode)
+            Some(path.to_path_buf())
         }
-        [".kimi", "sessions", hash, id] if is_name(hash) && is_uuid(id) => itself(ChatTool::Kimi),
+        _ => None,
+    }
+}
+
+fn kimi_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
+        [".kimi", "sessions", hash, id] if is_name(hash) && is_uuid(id) => Some(path.to_path_buf()),
+        _ => None,
+    }
+}
+
+fn reasonix_main(parts: &[&str], _: &Path, home: &Path) -> Option<PathBuf> {
+    match parts {
         [".reasonix", "projects", folder, "sessions", name] if is_name(folder) => {
             let (prefix, _) = reasonix_prefix(name)?;
-            Some((
-                ChatTool::Reasonix,
-                join(&parts[..4]).join(format!("{prefix}.jsonl")),
-            ))
+            Some(join(home, &parts[..4]).join(format!("{prefix}.jsonl")))
         }
+        _ => None,
+    }
+}
+
+fn grok_main(parts: &[&str], path: &Path, _: &Path) -> Option<PathBuf> {
+    match parts {
         [".grok", "sessions", folder, id] if is_name(folder) && is_uuid(id) => {
-            itself(ChatTool::Grok)
+            Some(path.to_path_buf())
         }
         _ => None,
     }
@@ -808,144 +998,275 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+fn claude_sides(stored: Stored, with_sides: bool) -> Option<Sides> {
+    let Stored {
+        main,
+        folder,
+        probe,
+        details,
+        ..
+    } = stored;
+    let id = file_stem(main);
+    let mut paths = vec![folder.join(&id)];
+    let root = folder.parent()?.parent()?.to_path_buf();
+    if with_sides {
+        for kind in ["file-history", "session-env", "tasks"] {
+            paths.push(root.join(kind).join(&id));
+        }
+        paths.push(root.join("debug").join(format!("{id}.txt")));
+    }
+    let in_use = probe.is_live_claude(&root, &id);
+    let mut found = Details::default();
+    if details {
+        found = claude_details(main);
+    }
+    found.project = found.project.or_else(|| Some(file_name(folder)));
+    Some(Sides {
+        id,
+        paths,
+        in_use,
+        details: found,
+    })
+}
+
+fn claude_code_sides(stored: Stored) -> Option<Sides> {
+    claude_sides(stored, true)
+}
+
+fn claude_copy_sides(stored: Stored) -> Option<Sides> {
+    claude_sides(stored, false)
+}
+
+fn codex_sides(stored: Stored) -> Option<Sides> {
+    let Stored {
+        main,
+        metadata,
+        probe,
+        details,
+        ..
+    } = stored;
+    let id = codex_id(&file_name(main))?.to_string();
+    let codex = probe.home.join(".codex");
+    let mut paths = vec![
+        codex.join("generated_images").join(&id),
+        codex.join("tui-thread-reference-capabilities").join(&id),
+    ];
+    let snapshots = codex.join("shell_snapshots");
+    let names: Vec<String> = probe
+        .names(&snapshots)
+        .iter()
+        .filter(|name| shell_snapshot_id(name) == Some(id.as_str()))
+        .cloned()
+        .collect();
+    paths.extend(names.into_iter().map(|name| snapshots.join(name)));
+    let locked =
+        fs::symlink_metadata(codex.join("thread-writer-locks").join(format!("{id}.lock"))).is_ok();
+    let changed = metadata.modified().ok();
+    let in_use = locked && changed.is_none_or(|when| probe.recent(when, CODEX_LOCK_AGE));
+    let mut found = Details::default();
+    if details {
+        found = codex_details(main);
+    }
+    Some(Sides {
+        id,
+        paths,
+        in_use,
+        details: found,
+    })
+}
+
+fn gemini_sides(stored: Stored) -> Option<Sides> {
+    let Stored {
+        main,
+        folder,
+        details,
+        ..
+    } = stored;
+    let header = gemini_header(main);
+    let session = header.as_ref().and_then(|header| header.id.clone());
+    let project = folder.parent()?.to_path_buf();
+    let mut paths = Vec::new();
+    if let Some(session) = &session {
+        paths.push(folder.join(session));
+        paths.push(
+            project
+                .join("tool-outputs")
+                .join(format!("session-{session}")),
+        );
+    }
+    let id = session.unwrap_or_else(|| file_stem(main));
+    let mut found = Details::default();
+    if details {
+        found.started = header.and_then(|header| header.started);
+        found.project = read_head(&project.join(".project_root"), 4_096)
+            .map(|text| text.trim().to_string())
+            .filter(|text| has_safe_text(text));
+    }
+    found.project = found.project.or_else(|| Some(file_name(&project)));
+    Some(Sides {
+        id,
+        paths,
+        in_use: false,
+        details: found,
+    })
+}
+
+fn antigravity_sides(stored: Stored) -> Option<Sides> {
+    let Stored { main, folder, .. } = stored;
+    let id = file_stem(main);
+    let root = folder.parent()?.to_path_buf();
+    let paths = vec![
+        root.join("brain").join(&id),
+        root.join("presence").join(format!("{id}.lock")),
+        root.join("implicit").join(format!("{id}.pb")),
+        root.join("annotations").join(format!("{id}.pbtxt")),
+    ];
+    let in_use = ["wal", "shm"]
+        .iter()
+        .any(|suffix| fs::symlink_metadata(folder.join(format!("{id}.db-{suffix}"))).is_ok());
+    Some(Sides {
+        id,
+        paths,
+        in_use,
+        details: Details {
+            note: Some(ANTIGRAVITY_NOTE.to_string()),
+            ..Details::default()
+        },
+    })
+}
+
+fn cursor_sides(stored: Stored) -> Option<Sides> {
+    let Stored { main, folder, .. } = stored;
+    Some(Sides {
+        id: file_name(main),
+        paths: Vec::new(),
+        in_use: false,
+        details: Details {
+            project: folder.parent().map(file_name),
+            ..Details::default()
+        },
+    })
+}
+
+fn kimi_code_sides(stored: Stored) -> Option<Sides> {
+    let Stored {
+        main,
+        folder,
+        details,
+        ..
+    } = stored;
+    let id = file_name(main)
+        .strip_prefix("session_")
+        .unwrap_or_default()
+        .to_string();
+    let mut found = Details::default();
+    if details {
+        found = state_details(&main.join("state.json"), "title", Some("cwd"), "createdAt");
+    }
+    found.project = found.project.or_else(|| Some(file_name(folder)));
+    Some(Sides {
+        id,
+        paths: Vec::new(),
+        in_use: false,
+        details: found,
+    })
+}
+
+fn kimi_sides(stored: Stored) -> Option<Sides> {
+    let Stored { main, folder, .. } = stored;
+    Some(Sides {
+        id: file_name(main),
+        paths: Vec::new(),
+        in_use: false,
+        details: Details {
+            project: Some(file_name(folder)),
+            ..Details::default()
+        },
+    })
+}
+
+fn reasonix_sides(stored: Stored) -> Option<Sides> {
+    let Stored {
+        main,
+        folder,
+        details,
+        ..
+    } = stored;
+    let id = file_stem(main);
+    let paths = REASONIX_SIDES
+        .iter()
+        .map(|suffix| folder.join(format!("{id}{suffix}")))
+        .collect();
+    let mut found = Details::default();
+    if details {
+        let meta = read_json(&folder.join(format!("{id}.jsonl.meta")), STATE_BYTES);
+        found.started = meta
+            .as_ref()
+            .and_then(|meta| meta.get("created_at"))
+            .and_then(parse_time);
+        found.note = meta
+            .as_ref()
+            .and_then(|meta| text_of(meta, "model"))
+            .map(|model| format!("Model: {model}"));
+    }
+    found.project = folder.parent().map(file_name);
+    Some(Sides {
+        id,
+        paths,
+        in_use: false,
+        details: found,
+    })
+}
+
+fn grok_sides(stored: Stored) -> Option<Sides> {
+    let Stored {
+        main,
+        folder,
+        details,
+        ..
+    } = stored;
+    let mut found = Details::default();
+    if details {
+        found = state_details(
+            &main.join("summary.json"),
+            "session_summary",
+            None,
+            "created_at",
+        );
+    }
+    found.project = Some(percent_decoded(&file_name(folder)));
+    Some(Sides {
+        id: file_name(main),
+        paths: Vec::new(),
+        in_use: false,
+        details: found,
+    })
+}
+
 fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Option<Conversation> {
+    let Store::Conversations { folder, sides, .. } = tool.spec().store else {
+        return None;
+    };
     let metadata = fs::symlink_metadata(&main).ok()?;
     if metadata.file_type().is_symlink()
-        || metadata.is_dir() != tool.is_folder()
+        || metadata.is_dir() != folder
         || !(metadata.is_dir() || metadata.is_file())
     {
         return None;
     }
-    let home = probe.home;
     let folder = main.parent()?.to_path_buf();
-    let mut side = Vec::new();
-    let mut in_use = false;
-    let mut found = Details::default();
-    let id;
-    match tool {
-        ChatTool::ClaudeCode | ChatTool::ClaudeCopy => {
-            id = file_stem(&main);
-            side.push(folder.join(&id));
-            let root = folder.parent()?.parent()?.to_path_buf();
-            if tool == ChatTool::ClaudeCode {
-                for kind in ["file-history", "session-env", "tasks"] {
-                    side.push(root.join(kind).join(&id));
-                }
-                side.push(root.join("debug").join(format!("{id}.txt")));
-            }
-            in_use |= probe.is_live_claude(&root, &id);
-            if details {
-                found = claude_details(&main);
-            }
-            found.project = found.project.or_else(|| Some(file_name(&folder)));
-        }
-        ChatTool::Codex => {
-            id = codex_id(&file_name(&main))?.to_string();
-            let codex = home.join(".codex");
-            side.push(codex.join("generated_images").join(&id));
-            side.push(codex.join("tui-thread-reference-capabilities").join(&id));
-            let snapshots = codex.join("shell_snapshots");
-            let names: Vec<String> = probe
-                .names(&snapshots)
-                .iter()
-                .filter(|name| shell_snapshot_id(name) == Some(id.as_str()))
-                .cloned()
-                .collect();
-            side.extend(names.into_iter().map(|name| snapshots.join(name)));
-            let locked =
-                fs::symlink_metadata(codex.join("thread-writer-locks").join(format!("{id}.lock")))
-                    .is_ok();
-            let changed = metadata.modified().ok();
-            in_use |= locked && changed.is_none_or(|when| probe.recent(when, CODEX_LOCK_AGE));
-            if details {
-                found = codex_details(&main);
-            }
-        }
-        ChatTool::Gemini => {
-            let header = gemini_header(&main);
-            let session = header.as_ref().and_then(|header| header.id.clone());
-            let project = folder.parent()?.to_path_buf();
-            if let Some(session) = &session {
-                side.push(folder.join(session));
-                side.push(
-                    project
-                        .join("tool-outputs")
-                        .join(format!("session-{session}")),
-                );
-            }
-            id = session.unwrap_or_else(|| file_stem(&main));
-            if details {
-                found.started = header.and_then(|header| header.started);
-                found.project = read_head(&project.join(".project_root"), 4_096)
-                    .map(|text| text.trim().to_string())
-                    .filter(|text| has_safe_text(text));
-            }
-            found.project = found.project.or_else(|| Some(file_name(&project)));
-        }
-        ChatTool::Antigravity => {
-            id = file_stem(&main);
-            let root = folder.parent()?.to_path_buf();
-            side.push(root.join("brain").join(&id));
-            side.push(root.join("presence").join(format!("{id}.lock")));
-            side.push(root.join("implicit").join(format!("{id}.pb")));
-            side.push(root.join("annotations").join(format!("{id}.pbtxt")));
-            in_use |= ["wal", "shm"].iter().any(|suffix| {
-                fs::symlink_metadata(folder.join(format!("{id}.db-{suffix}"))).is_ok()
-            });
-            found.note = Some(ANTIGRAVITY_NOTE.to_string());
-        }
-        ChatTool::Cursor => {
-            id = file_name(&main);
-            found.project = folder.parent().map(file_name);
-        }
-        ChatTool::KimiCode => {
-            id = file_name(&main)
-                .strip_prefix("session_")
-                .unwrap_or_default()
-                .to_string();
-            if details {
-                found = state_details(&main.join("state.json"), "title", Some("cwd"), "createdAt");
-            }
-            found.project = found.project.or_else(|| Some(file_name(&folder)));
-        }
-        ChatTool::Kimi => {
-            id = file_name(&main);
-            found.project = Some(file_name(&folder));
-        }
-        ChatTool::Reasonix => {
-            id = file_stem(&main);
-            side.extend(
-                REASONIX_SIDES
-                    .iter()
-                    .map(|suffix| folder.join(format!("{id}{suffix}"))),
-            );
-            if details {
-                let meta = read_json(&folder.join(format!("{id}.jsonl.meta")), STATE_BYTES);
-                found.started = meta
-                    .as_ref()
-                    .and_then(|meta| meta.get("created_at"))
-                    .and_then(parse_time);
-                found.note = meta
-                    .as_ref()
-                    .and_then(|meta| text_of(meta, "model"))
-                    .map(|model| format!("Model: {model}"));
-            }
-            found.project = folder.parent().map(file_name);
-        }
-        ChatTool::Grok => {
-            id = file_name(&main);
-            if details {
-                found = state_details(
-                    &main.join("summary.json"),
-                    "session_summary",
-                    None,
-                    "created_at",
-                );
-            }
-            found.project = Some(percent_decoded(&file_name(&folder)));
-        }
-        _ => return None,
-    }
+    let Sides {
+        id,
+        paths: mut side,
+        mut in_use,
+        details: found,
+    } = sides(Stored {
+        main: &main,
+        folder: &folder,
+        metadata: &metadata,
+        probe,
+        details,
+    })?;
     side.retain(|path| {
         fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.file_type().is_symlink())
     });
@@ -977,35 +1298,6 @@ fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Opt
         selected: false,
     })
 }
-
-const CONVERSATION_GLOBS: [&str; 12] = [
-    ".claude/projects/*/*",
-    ".config/glm-claude/projects/*/*",
-    "Library/Application Support/agent-wrangler/claude/*/projects/*/*",
-    ".codex/archived_sessions/*",
-    ".codex/sessions/*/*/*/*",
-    ".gemini/tmp/*/chats/*",
-    ".gemini/antigravity-cli/conversations/*",
-    ".cursor/projects/*/agent-transcripts/*",
-    ".kimi-code/sessions/*/*",
-    ".kimi/sessions/*/*",
-    ".reasonix/projects/*/sessions/*",
-    ".grok/sessions/*/*",
-];
-
-const DATABASE_GLOBS: [(ChatTool, &str); 5] = [
-    (ChatTool::OpenCode, ".local/share/opencode/opencode.db"),
-    (ChatTool::Crush, ".crush/crush.db"),
-    (ChatTool::Cagent, ".cagent/session.db"),
-    (
-        ChatTool::ClaudeScience,
-        ".claude-science/orgs/*/operon-cli.db",
-    ),
-    (
-        ChatTool::CursorEditor,
-        "Library/Application Support/Cursor/User/globalStorage/state.vscdb",
-    ),
-];
 
 // ADR-0007: Terminal chats
 fn expand(home: &Path, glob: &str, errors: &mut Vec<String>) -> Vec<PathBuf> {
@@ -1044,7 +1336,13 @@ pub fn scan_terminal_chats_in(
 ) -> ScanResult<Conversation> {
     let mut result = ScanResult::default();
     let mut probe = Probe::new(home, now);
-    for glob in CONVERSATION_GLOBS {
+    let conversation_globs = ChatTool::ALL
+        .into_iter()
+        .flat_map(|tool| match tool.spec().store {
+            Store::Conversations { globs, .. } => globs,
+            Store::Database { .. } => &[],
+        });
+    for glob in conversation_globs {
         if control.is_stopped() {
             break;
         }
@@ -1060,7 +1358,10 @@ pub fn scan_terminal_chats_in(
             }
         }
     }
-    for (tool, glob) in DATABASE_GLOBS {
+    for tool in ChatTool::ALL {
+        let Store::Database { glob } = tool.spec().store else {
+            continue;
+        };
         for path in expand(home, glob, &mut result.errors) {
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;

@@ -9,6 +9,7 @@ pub mod duplicates;
 /// Bulk directory listing with the facts a scan needs about each entry.
 pub(crate) mod entries;
 pub mod homebrew;
+pub(crate) mod installed_apps;
 pub(crate) mod layout;
 pub mod leftovers;
 /// Data types shared by the scans, the Trash operations, and the window.

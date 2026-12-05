@@ -1,7 +1,7 @@
 //! AI leftovers: caches and temporary files of AI tools, and data of AI
 //! apps that are not installed.
 
-use crate::leftovers::{installed_owners, LeftoverRoots, Owners};
+use crate::installed_apps::{app_roots, installed_owners, running_bundle, Owners};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
     finish_items, home_relative_lowercase, is_plain_absolute_path, sort_largest_first, Control,
@@ -17,15 +17,18 @@ pub struct AiRoots {
     /// Home folder that the known cache and app data paths are relative to.
     pub home: PathBuf,
     /// Where installed apps are looked for.
-    pub apps: LeftoverRoots,
+    pub app_roots: Vec<PathBuf>,
+    /// Bundles that count as installed wherever they are.
+    pub extra_bundles: Vec<PathBuf>,
 }
 
 impl AiRoots {
-    /// Returns the production roots for `home`, with app folders from `LeftoverRoots::for_home`.
+    /// Returns the production roots for `home`, with the same app folders as `LeftoverRoots::for_home`.
     pub fn for_home(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
-            apps: LeftoverRoots::for_home(home),
+            app_roots: app_roots(home),
+            extra_bundles: running_bundle().into_iter().collect(),
         }
     }
 }
@@ -221,7 +224,7 @@ fn same(listed: &str, relative: &Path) -> bool {
     Path::new(&listed.to_lowercase()) == relative
 }
 
-fn is_installed(app: &AiApp, owners: &Owners, roots: &LeftoverRoots) -> bool {
+fn is_installed(app: &AiApp, owners: &Owners, roots: &AiRoots) -> bool {
     app.bundle_ids.iter().any(|id| owners.owns(id))
         || app.app_names.iter().any(|name| {
             roots
@@ -235,8 +238,8 @@ fn missing_app_for(relative: &Path, roots: &AiRoots, control: &Control) -> Optio
     let app = AI_APPS
         .iter()
         .find(|app| app.data.iter().any(|data| same(data, relative)))?;
-    let owners = installed_owners(&roots.apps, control);
-    (!is_installed(app, &owners, &roots.apps)).then_some(app)
+    let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
+    (!is_installed(app, &owners, roots)).then_some(app)
 }
 
 fn shown_name(path: &Path, home: &Path) -> String {
@@ -273,10 +276,10 @@ pub fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<Cl
         }
     }
 
-    let owners = installed_owners(&roots.apps, control);
+    let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
     for app in AI_APPS
         .iter()
-        .filter(|app| !is_installed(app, &owners, &roots.apps))
+        .filter(|app| !is_installed(app, &owners, roots))
     {
         for data in app.data {
             let path = home.join(data);
@@ -422,12 +425,8 @@ mod tests {
         }
         let roots = AiRoots {
             home,
-            apps: LeftoverRoots {
-                user_library: apps.join("none-user"),
-                system_library: apps.join("none-system"),
-                app_roots: vec![apps],
-                extra_bundles: Vec::new(),
-            },
+            app_roots: vec![apps],
+            extra_bundles: Vec::new(),
         };
         (fixture, roots)
     }
@@ -615,7 +614,7 @@ mod tests {
         let mut warp_installed = roots.clone();
         let other_apps = scratch("ai-leftovers-apps-warp");
         write(&other_apps.join("Warp.app/Contents/MacOS/stable"), 10);
-        warp_installed.apps.app_roots.push(other_apps);
+        warp_installed.app_roots.push(other_apps);
         assert!(!is_safe_ai_leftover_path_in(
             &warp,
             CleanCategory::AiAppData,
@@ -643,7 +642,7 @@ mod tests {
             )
             .unwrap();
             let mut installed = roots.clone();
-            installed.apps.app_roots.push(apps);
+            installed.app_roots.push(apps);
             assert!(
                 !is_safe_ai_leftover_path_in(&warp, CleanCategory::AiAppData, &installed),
                 "{bundle}"
