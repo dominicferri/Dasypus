@@ -109,8 +109,6 @@ const NOT_APP_VENDORS: [&str; 8] = [
     "com.install4j",
 ];
 
-// Startup items ----------------------------------------------------------------
-
 struct LaunchJob {
     label: String,
     /// `Program`, or else the first of `ProgramArguments`.
@@ -177,8 +175,6 @@ fn on_disconnected_volume(target: &Path) -> bool {
         _ => false,
     }
 }
-
-// Scan -------------------------------------------------------------------------
 
 /// Runs `scan_leftovers_in` with the production roots for `home`.
 pub fn scan_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
@@ -259,8 +255,6 @@ pub fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult
         .sort_by_key(|item| item.category != CleanCategory::LaunchItem);
     result
 }
-
-// Guard ------------------------------------------------------------------------
 
 pub(crate) fn is_safe_leftover_path(path: &Path, category: CleanCategory, home: &Path) -> bool {
     is_safe_leftover_path_in(path, category, &LeftoverRoots::for_home(home))
@@ -354,8 +348,6 @@ mod tests {
         }
     }
 
-    /// Builds the fixture tree under `base`. Reruns reuse it: locked folders
-    /// are opened first, and a program a test made reappear is moved aside.
     fn build(base: &Path) {
         let (user, system, apps) = (base.join("user"), base.join("system"), base.join("apps"));
         set_mode(&base.join("locked"), 0o755);
@@ -590,8 +582,6 @@ mod tests {
             );
         }
 
-        // A program that comes back between the scan and the move keeps its
-        // startup item.
         let program = base.join("missing/bin/agent");
         write(&program, "");
         assert!(!is_safe_leftover_path_in(

@@ -123,7 +123,6 @@ pub fn install(ctx: &egui::Context, surface: Surface) {
         .insert(FontFamily::Name("condensed".into()), family(condensed_face));
     ctx.set_fonts(fonts);
 
-    // The same dark style is used whatever the system appearance.
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Small, FontId::proportional(11.5)),
@@ -141,7 +140,6 @@ pub fn install(ctx: &egui::Context, surface: Surface) {
         *visuals = egui::Visuals::dark();
         visuals.panel_fill = surface.fills().content;
         visuals.window_fill = SEAM;
-        // Text fields sit a step darker than the page so they read as inputs.
         visuals.extreme_bg_color = WELL;
         visuals.text_edit_bg_color = Some(WELL);
         visuals.faint_bg_color = SEAM;

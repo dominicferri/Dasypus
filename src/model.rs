@@ -24,7 +24,6 @@ pub struct CleanItem {
     pub category: CleanCategory,
     /// Text shown for the entry in the list.
     pub name: String,
-    /// Location of the file or folder on disk.
     pub path: PathBuf,
     /// Space the item takes on disk, in bytes.
     pub bytes: u64,
@@ -34,13 +33,11 @@ pub struct CleanItem {
     pub complete: bool,
     /// Identity recorded by the scan. A move is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
-    /// Last modification time, when the file system reported one.
     pub modified: Option<SystemTime>,
     /// Why this one item was listed, when the category alone does not say.
     pub note: Option<String>,
 }
 
-/// Kind of cleanup entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CleanCategory {
     /// Copies an app keeps to open things faster.
@@ -160,7 +157,6 @@ pub struct AppItem {
     pub bundle_id: Option<String>,
     /// `CFBundleShortVersionString` from the app's Info.plist, when present.
     pub version: Option<String>,
-    /// Location of the app bundle.
     pub path: PathBuf,
     /// Space the app bundle takes on disk, in bytes.
     pub bytes: u64,
@@ -170,7 +166,6 @@ pub struct AppItem {
     pub selected: bool,
     /// Identity recorded by the scan. Uninstall is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
-    /// Last modification time of the bundle, when the file system reported one.
     pub modified: Option<SystemTime>,
     /// The app's exact bundle-ID cache and log folders, measured during the
     /// scan. Uninstall moves these with the app.
@@ -186,7 +181,6 @@ pub struct AppItem {
 /// scan recorded. The operation moves it only if the identity still matches.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RelatedPath {
-    /// Location of the related file or folder.
     pub path: PathBuf,
     /// Space it takes on disk, in bytes.
     pub bytes: u64,
@@ -199,17 +193,14 @@ pub struct RelatedPath {
 pub struct DiskItem {
     /// File or folder name of the item.
     pub name: String,
-    /// Location of the item on disk.
     pub path: PathBuf,
     /// Space the item takes on disk, in bytes.
     pub bytes: u64,
-    /// True when the item is a folder.
     pub is_directory: bool,
     /// False when part of the item could not be measured, so `bytes` is a lower bound.
     pub complete: bool,
     /// Identity recorded by the scan. A move is refused when it is missing or differs.
     pub identity: Option<ItemIdentity>,
-    /// Last modification time, when the file system reported one.
     pub modified: Option<SystemTime>,
     /// True when the item is ticked to move to Trash.
     pub selected: bool,
@@ -224,11 +215,9 @@ pub struct DiskItem {
 pub struct DiskNested {
     /// File or folder name of the item.
     pub name: String,
-    /// Location of the item on disk.
     pub path: PathBuf,
     /// Space the item takes on disk, in bytes.
     pub bytes: u64,
-    /// True when the item is a folder.
     pub is_directory: bool,
     /// The largest items inside this folder, for the map to draw inside it.
     pub nested: Vec<DiskNested>,

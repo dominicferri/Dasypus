@@ -19,7 +19,6 @@ use std::time::{Duration, SystemTime};
 /// What a scan found, and what it could not read.
 #[derive(Clone, Debug)]
 pub struct ScanResult<T> {
-    /// Entries the scan found.
     pub items: Vec<T>,
     /// Messages about paths the scan could not read.
     pub errors: Vec<String>,
@@ -105,7 +104,6 @@ impl Control {
         self.stopped.load(Ordering::Relaxed)
     }
 
-    /// Returns the current progress counts.
     pub fn progress(&self) -> Progress {
         Progress {
             done: self.done.load(Ordering::Relaxed),
@@ -123,8 +121,6 @@ impl Control {
     }
 }
 
-// Parallel walk -------------------------------------------------------------
-
 pub(crate) struct Entry<'a> {
     pub(crate) directory: &'a Path,
     pub(crate) name: &'a OsStr,
@@ -137,15 +133,12 @@ impl Entry<'_> {
     }
 }
 
-/// What the walker does with one directory entry.
 pub(crate) struct Visit {
     pub(crate) bytes: u64,
     pub(crate) descend: bool,
     pub(crate) complete: bool,
 }
 
-/// One directory the walk read: its own entries' bytes, and after
-/// `aggregate` the totals of everything below it.
 pub(crate) struct Node {
     path: PathBuf,
     parent: Option<usize>,
@@ -158,17 +151,9 @@ struct Queue {
     jobs: Vec<usize>,
     nodes: Vec<Node>,
     active: usize,
-    /// Folders still to read per root; a root is finished when it reaches 0.
     pending: Vec<usize>,
 }
 
-/// Reads every directory below `starts` on all cores. `visit` sees each entry
-/// once, with its root, the node of the directory that holds it and the
-/// facts `lstat` reports, and decides whether to descend. Returns one
-/// node per directory read, with subtree totals; the first `starts.len()`
-/// nodes are the starts themselves. Each start that finishes counts as done
-/// in `control`. A stopped `control` ends the walk and marks the unfinished
-/// nodes incomplete.
 pub(crate) fn walk(
     starts: Vec<(usize, PathBuf)>,
     control: &Control,
@@ -294,8 +279,6 @@ fn worker(
     }
 }
 
-/// Children always come after their parent, so one reverse pass adds every
-/// subtree into its parent.
 fn aggregate(nodes: &mut [Node]) {
     for index in (0..nodes.len()).rev() {
         if let Some(parent) = nodes[index].parent {
@@ -628,8 +611,6 @@ impl DiskTree {
     }
 }
 
-// Caches and logs -----------------------------------------------------------
-
 fn cleanup_groups(home: &Path) -> Vec<(PathBuf, CleanCategory)> {
     let xcode = home.join("Library/Developer/Xcode");
     vec![
@@ -676,7 +657,6 @@ pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     result
 }
 
-/// Calls `add` for each entry of `root`. A missing root is not an error.
 pub(crate) fn list_children(root: &Path, errors: &mut Vec<String>, mut add: impl FnMut(PathBuf)) {
     for_each_entry(root, errors, |entry, _| add(entry.path()));
 }
@@ -702,7 +682,6 @@ fn for_each_entry(
     }
 }
 
-/// A path a scan found, with the note and name its list entry shows.
 pub(crate) struct Found {
     pub(crate) path: PathBuf,
     pub(crate) category: CleanCategory,
@@ -738,7 +717,6 @@ impl From<(PathBuf, CleanCategory)> for Found {
     }
 }
 
-/// Measures the found paths together and turns them into unselected items.
 pub(crate) fn finish_items(
     found: Vec<impl Into<Found>>,
     mut result: ScanResult<CleanItem>,
@@ -792,8 +770,6 @@ pub(crate) fn sort_largest_first(items: &mut [CleanItem]) {
             .then_with(|| a.path.cmp(&b.path))
     });
 }
-
-// Installers ----------------------------------------------------------------
 
 const INSTALLER_EXTENSIONS: [&str; 6] = ["dmg", "pkg", "mpkg", "iso", "xip", "ipsw"];
 /// Installer packages that are often folders (bundle packages), not files.
@@ -871,8 +847,6 @@ fn has_extension(path: &Path, known: &[&str]) -> bool {
         .is_some_and(|extension| known.iter().any(|k| extension.eq_ignore_ascii_case(k)))
 }
 
-/// Installer files, bundle-style `.pkg`/`.mpkg` folders, or Install macOS
-/// app bundles.
 fn is_installer_kind(path: &Path, file_type: fs::FileType) -> bool {
     (file_type.is_file() && has_extension(path, &INSTALLER_EXTENSIONS))
         || (file_type.is_dir()
@@ -915,8 +889,6 @@ fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> b
     };
     within(&installer_roots(home), 1) || within(&installer_app_roots(home, applications), 0)
 }
-
-// Disk map protection -------------------------------------------------------
 
 fn with_resolved_parent(path: &Path) -> Option<PathBuf> {
     path.parent()
@@ -1021,8 +993,6 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
             .any(|tree| relative.starts_with(tree))
 }
 
-// Applications --------------------------------------------------------------
-
 /// Lists the apps in `/Applications` and `Applications` in `home`, one subfolder deep, sorted by name.
 /// Each app comes with its measured caches, logs, and data.
 pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
@@ -1055,8 +1025,6 @@ fn collect_apps(root: &Path, depth: usize, found: &mut Vec<PathBuf>, errors: &mu
     });
 }
 
-/// Reads each app's metadata and measures the apps and their bundle-ID
-/// caches and logs in one walk.
 fn describe_apps(paths: Vec<PathBuf>, home: &Path, control: &Control) -> Vec<AppItem> {
     let mut apps: Vec<AppItem> = paths
         .into_iter()
@@ -1183,7 +1151,6 @@ fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
     ]
 }
 
-/// Reads `CFBundleIdentifier` and `CFBundleShortVersionString` from the app's Info.plist.
 fn read_bundle_info(app_path: &Path) -> (Option<String>, Option<String>) {
     with_plist(&app_path.join("Contents/Info.plist"), |dictionary| {
         (
@@ -1194,8 +1161,6 @@ fn read_bundle_info(app_path: &Path) -> (Option<String>, Option<String>) {
     .unwrap_or((None, None))
 }
 
-/// Runs `read` on a property list file (XML or binary) whose top level is a
-/// dictionary. None when the file is missing, unreadable, or not a dictionary.
 pub(crate) fn with_plist<R>(
     file: &Path,
     read: impl FnOnce(&NSDictionary<NSString, AnyObject>) -> R,
@@ -1219,8 +1184,6 @@ pub(crate) fn plist_text(
         .map(|value| value.to_string())
 }
 
-// Large files and build folders ---------------------------------------------
-
 /// Home-folder children the searches never enter: Library holds other apps'
 /// data (reading it raises privacy prompts), and Trash is already deleted.
 const SEARCH_SKIPPED_HOME_CHILDREN: [&str; 2] = ["library", ".trash"];
@@ -1242,9 +1205,6 @@ pub(crate) fn search_enters(entry: &Entry, home: &Path, device: u64) -> bool {
             .any(|skipped| entry.name.to_string_lossy().eq_ignore_ascii_case(skipped)))
 }
 
-/// Walks the home folder, outside Library and Trash, and calls `found` for
-/// entries it wants. `found` returns true to stop descending there. Each
-/// home-folder child is its own root, so progress counts them as they finish.
 fn search_home(
     home: &Path,
     control: &Control,
@@ -1371,8 +1331,6 @@ pub(crate) fn is_build_folder(path: &Path) -> bool {
     }
 }
 
-/// True when `path` is inside the home folder, outside Library and Trash,
-/// and not a protected disk-map path.
 fn is_in_searched_home(path: &Path, home: &Path) -> bool {
     if !is_plain_absolute_path(path) {
         return false;
@@ -1398,8 +1356,6 @@ pub(crate) fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
         && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
         && is_build_folder(path)
 }
-
-// Identity and path guards --------------------------------------------------
 
 pub(crate) fn item_identity(path: &Path) -> Option<ItemIdentity> {
     let metadata = fs::symlink_metadata(path).ok()?;
@@ -1577,7 +1533,6 @@ mod tests {
         let progress = control.progress();
         assert_eq!((progress.done, progress.total), (3, 3));
         assert_eq!(progress.fraction(), Some(1.0));
-        // Library holds 5 children and 6 entries below them, so at least 11.
         assert!(progress.checked >= 11, "{progress:?}");
 
         let search = go();

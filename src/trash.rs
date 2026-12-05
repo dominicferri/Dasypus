@@ -13,8 +13,6 @@ use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::fs;
 use std::path::Path;
 
-/// The fixed-root guard each kind of list item must pass before it moves.
-/// `items` is the whole list the item came from.
 fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
     match item.category {
         CleanCategory::Cache
@@ -124,14 +122,11 @@ pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
 
 #[derive(Debug, Eq, PartialEq)]
 enum RelatedStep {
-    /// Already gone, for example cleared from the caches list since the scan.
     Gone,
     Refused,
     Move,
 }
 
-/// Decides whether one scanned cache, log, or data path moves with its app:
-/// it must still pass its guard and match the identity the scan recorded.
 fn related_step(entry: &RelatedPath, home: &Path, bundle_id: &str) -> RelatedStep {
     if fs::symlink_metadata(&entry.path).is_err() {
         return RelatedStep::Gone;
@@ -382,19 +377,16 @@ mod tests {
             related_step(&entry("Library/Caches/com.example.gone"), &home, id),
             RelatedStep::Gone
         );
-        // Another folder's identity: the path was replaced after the scan.
         let mut swapped = cache.clone();
         swapped.identity = item_identity(&home.join("Library/Caches/com.example.beta"));
         assert_eq!(related_step(&swapped, &home, id), RelatedStep::Refused);
         let mut unknown = cache;
         unknown.identity = None;
         assert_eq!(related_step(&unknown, &home, id), RelatedStep::Refused);
-        // Outside every guarded root, even with a matching identity.
         assert_eq!(
             related_step(&entry("Downloads/Setup.dmg"), &home, id),
             RelatedStep::Refused
         );
-        // App data under a different bundle ID than the app's.
         assert_eq!(
             related_step(&prefs, &home, "com.example.beta"),
             RelatedStep::Refused

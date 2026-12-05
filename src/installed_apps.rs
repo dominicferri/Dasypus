@@ -22,9 +22,6 @@ pub(crate) fn running_bundle() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-// Who owns a name --------------------------------------------------------------
-
-/// Bundle IDs of installed apps and the helpers inside them, lowercased.
 #[derive(Debug, Default)]
 pub(crate) struct Owners {
     ids: HashSet<String>,
@@ -56,7 +53,6 @@ pub(crate) fn vendor(id: &str) -> String {
 }
 
 const BUNDLE_EXTENSIONS: [&str; 5] = ["app", "appex", "xpc", "bundle", "systemextension"];
-/// Where apps keep the login items, helpers, and extensions they register.
 const EMBEDDED_FOLDERS: [&str; 6] = [
     "Contents/Library/LoginItems",
     "Contents/Library/LaunchServices",
@@ -68,7 +64,6 @@ const EMBEDDED_FOLDERS: [&str; 6] = [
 /// Deep enough for vendor folders such as
 /// `/Applications/Utilities/Adobe Creative Cloud/ACC/Creative Cloud.app`.
 const FOLDER_DEPTH: usize = 4;
-/// Bundles inside bundles inside an app.
 const EMBED_DEPTH: usize = 2;
 
 pub(crate) fn installed_owners(
@@ -92,8 +87,6 @@ fn is_bundle(path: &Path) -> bool {
         .is_some_and(|extension| BUNDLE_EXTENSIONS.contains(&extension))
 }
 
-/// Reads bundles in `folder` and up to `depth` folder levels below it,
-/// without following symlinks.
 fn find_bundles(folder: &Path, depth: usize, embed: usize, owners: &mut Owners, control: &Control) {
     if control.is_stopped() {
         return;
@@ -153,7 +146,6 @@ fn add_bundle(bundle: &Path, embed: usize, owners: &mut Owners, control: &Contro
     }
 }
 
-/// The helper labels an app declares in `SMPrivilegedExecutables`.
 fn privileged_helpers(dictionary: &NSDictionary<NSString, AnyObject>) -> Vec<String> {
     dictionary
         .objectForKey(ns_string!("SMPrivilegedExecutables"))

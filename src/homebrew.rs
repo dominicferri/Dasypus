@@ -14,9 +14,7 @@ use std::process::{Command, Stdio};
 /// Where `brew` is looked for, in order.
 pub const BREW_PATHS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 
-/// Set for every `brew` run: no self-update, no analytics, no automatic
-/// cleanup after an uninstall, and no automatic removal of formulae that
-/// were installed only as dependencies.
+// ADR-0005: Homebrew uninstall
 const BREW_ENV: [(&str, &str); 4] = [
     ("HOMEBREW_NO_AUTO_UPDATE", "1"),
     ("HOMEBREW_NO_ANALYTICS", "1"),
@@ -24,17 +22,13 @@ const BREW_ENV: [(&str, &str); 4] = [
     ("HOMEBREW_NO_AUTOREMOVE", "1"),
 ];
 
-/// Removed from the environment of every `brew` run. With it set,
-/// `brew untap` removes a tap that installed items still come from.
+// ADR-0005: Homebrew uninstall
 const BREW_ENV_REMOVED: [&str; 1] = ["HOMEBREW_DEVELOPER"];
 
 const FALSY_VALUES: [&str; 5] = ["false", "no", "off", "nil", "0"];
 
-/// A leaf formula is listed when its keg takes at least this much space.
 const LARGE_FORMULA_BYTES: u64 = 200_000_000;
 
-/// Formulae, casks and taps that are never offered for removal. A trailing
-/// `*` matches any name with that start; entries with a `/` are taps.
 // ADR-0005: Homebrew uninstall
 const PROTECTED: [&str; 30] = [
     "gnupg",
@@ -226,7 +220,6 @@ impl SystemBrew {
     }
 }
 
-/// The first of `paths` that is a file.
 fn find_brew_in(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|path| path.is_file()).cloned()
 }
@@ -346,10 +339,7 @@ fn is_valid_part(part: &str) -> bool {
         && !part.contains("..")
 }
 
-/// True for a name Dasypus passes to brew for `kind`. A formula or cask
-/// is a bare name: lowercase letters, digits and `@+._-`, starting with a
-/// letter or digit, with no `..` and no `.rb` ending. A tap is exactly
-/// `user/repository`, each part following the same rule.
+// ADR-0005: Homebrew uninstall
 fn is_valid_name(kind: Kind, name: &str) -> bool {
     match kind {
         Kind::Formula | Kind::Cask => is_valid_part(name) && !name.ends_with(".rb"),
@@ -360,9 +350,7 @@ fn is_valid_name(kind: Kind, name: &str) -> bool {
     }
 }
 
-/// The name brew resolves a tap name to: lowercase, without a `homebrew-`
-/// or `linuxbrew-` start on the repository, with `homebrew/homebrew` and
-/// `linuxbrew/core` meaning `homebrew/core`.
+// ADR-0005: Homebrew uninstall
 fn normalized_tap(name: &str) -> String {
     let name = name.to_ascii_lowercase();
     let Some((user, repository)) = name.split_once('/') else {
@@ -378,8 +366,6 @@ fn normalized_tap(name: &str) -> String {
     }
 }
 
-/// True when `name` is on [`PROTECTED`] for its kind. A tap name is
-/// normalized and a formula or cask name loses any tap before the check.
 fn is_on_protected_list(kind: Kind, name: &str) -> bool {
     let name = match kind {
         Kind::Tap => normalized_tap(name),

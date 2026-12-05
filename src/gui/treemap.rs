@@ -43,7 +43,6 @@ fn worst(row: &[f64], side: f64) -> f64 {
     (side2 * max / sum2).max(sum2 / (side2 * min))
 }
 
-/// Lays `row` along the shorter side of `free` and returns the space left.
 fn place_row(row: &[f64], free: Rect, out: &mut [Rect]) -> Rect {
     let sum: f64 = row.iter().sum();
     if free.width() >= free.height() {

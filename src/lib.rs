@@ -6,7 +6,6 @@
 pub mod ai_leftovers;
 /// Groups of identical files in Desktop, Documents, and Downloads, with the oldest copy kept.
 pub mod duplicates;
-/// Bulk directory listing with the facts a scan needs about each entry.
 pub(crate) mod entries;
 pub mod homebrew;
 pub(crate) mod installed_apps;

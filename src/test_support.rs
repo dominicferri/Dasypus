@@ -29,7 +29,6 @@ pub(crate) fn du_bytes(path: &Path) -> u64 {
         * 1024
 }
 
-/// A scratch folder under target/ with fixed names, so reruns reuse it.
 pub(crate) fn scratch(name: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/test-scratch")
@@ -55,8 +54,6 @@ pub(crate) fn unique_scratch(name: &str) -> PathBuf {
     path
 }
 
-/// A new, empty folder under target/test-scratch that no other test or
-/// run uses.
 pub(crate) fn fresh_scratch(name: &str) -> PathBuf {
     fs::canonicalize(unique_scratch(name)).unwrap()
 }

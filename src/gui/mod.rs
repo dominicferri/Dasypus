@@ -29,13 +29,9 @@ fn silt(ui: &Ui) -> Color32 {
 
 pub struct Dasypus {
     state: State,
-    /// Set when a dialog opens so Cancel receives keyboard focus once.
     focus_cancel: bool,
     initialized: bool,
-    /// The current list's filtered, sorted row order, computed once per
-    /// frame after anything that can change the section.
     order: Vec<usize>,
-    /// The part of the startup disk opened under the storage bar.
     storage_focus: Option<Part>,
     surface: Surface,
 }
@@ -129,7 +125,6 @@ impl Dasypus {
             )
             .show(ui, |ui| match self.state.section {
                 Section::Overview => {
-                    // The review rows outgrow short windows.
                     egui::ScrollArea::vertical().show(ui, |ui| self.overview(ui));
                 }
                 Section::Storage => self.storage_page(ui),
@@ -233,8 +228,6 @@ impl Dasypus {
         }
     }
 
-    // Navigation ------------------------------------------------------------
-
     fn navigation(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Dasypus").font(condensed(24.0)).color(CHALK));
         ui.label(
@@ -316,8 +309,6 @@ impl Dasypus {
             _ => String::new(),
         }
     }
-
-    // Overview --------------------------------------------------------------
 
     fn overview(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Overview);
@@ -509,8 +500,6 @@ impl Dasypus {
         }
     }
 
-    // Lists: caches, installers, applications --------------------------------
-
     fn visible_order(&self) -> Vec<usize> {
         let state = &self.state;
         let section = state.section;
@@ -553,7 +542,6 @@ impl Dasypus {
             .items(section)
             .filter(|_| section == Section::Leftovers)
         {
-            // Certain finds stay above the guesses whatever the sort.
             rows.sort_by_key(|row| items[row.0].category != CleanCategory::LaunchItem);
         }
         rows.into_iter().map(|row| row.0).collect()
@@ -568,7 +556,6 @@ impl Dasypus {
         let loaded = self.state.is_loaded(section);
         let busy = !self.state.can_start();
 
-        // Toolbar: filter on the left, scan and the Trash action on the right.
         ui.horizontal(|ui| {
             let filter = &mut self.state.filter[section.index()];
             ui.add(
@@ -818,8 +805,6 @@ impl Dasypus {
             .and_then(|items| items.get(index))
             .and_then(|item| item.note.clone())
     }
-
-    // Disk map --------------------------------------------------------------
 
     fn disk_page(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Disk);
@@ -1349,8 +1334,6 @@ impl Dasypus {
         }
     }
 
-    // System status ---------------------------------------------------------
-
     fn status_page(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Status);
         let Some(status) = self.state.status.clone() else {
@@ -1454,8 +1437,6 @@ impl Dasypus {
         self.performance_check(ui);
     }
 
-    /// Apps that kept the processor busy for the last half minute. It reads
-    /// CPU time only and never quits or signals a process.
     fn performance_check(&self, ui: &mut Ui) {
         ui.label(
             RichText::new("Performance check")
@@ -1512,8 +1493,6 @@ impl Dasypus {
                 .color(silt(ui)),
         );
     }
-
-    // Activity --------------------------------------------------------------
 
     fn activity_page(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Activity);
@@ -2114,8 +2093,6 @@ impl Dasypus {
         }
     }
 
-    // Storage ---------------------------------------------------------------
-
     fn storage_page(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Storage);
         let mut measure = false;
@@ -2285,7 +2262,6 @@ impl Dasypus {
                 .map(|entry| (entry.path.clone(), entry.size.bytes))
                 .collect()
         };
-        // A path and its size; a click opens it.
         let path_rows = |ui: &mut Ui, rows: &[(PathBuf, u64)], reveal: bool| -> Option<Act> {
             let mut clicked = None;
             for (path, bytes) in rows {
@@ -2483,10 +2459,7 @@ impl Dasypus {
         act
     }
 
-    // Inspector -------------------------------------------------------------
-
     fn inspector(&mut self, ui: &mut Ui) {
-        // A focused item hidden by the filter is not shown.
         let visible = !self.state.section.spec().list
             || self
                 .state
@@ -2726,7 +2699,6 @@ impl Dasypus {
             }
             _ => {}
         });
-        // Buttons that change state are handled after the immutable borrow.
         if toggle_data {
             self.state.toggle_app_data(index);
         }
@@ -2759,8 +2731,6 @@ impl Dasypus {
             reveal_in_finder(&path);
         }
     }
-
-    // Footer and dialogs ----------------------------------------------------
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
@@ -2917,7 +2887,6 @@ impl Dasypus {
                         });
                     });
                 });
-            // Return and Esc both cancel; only a click on the Trash button proceeds.
             let keyed =
                 ctx.input(|input| input.key_pressed(Key::Escape) || input.key_pressed(Key::Enter));
             if cancel || keyed || modal.should_close() {
@@ -2971,9 +2940,6 @@ impl eframe::App for Dasypus {
     }
 }
 
-// Small drawing helpers ------------------------------------------------------
-
-/// One part of the startup disk in the storage bar and the Storage view.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Part {
     MacOs,
@@ -3006,8 +2972,6 @@ struct Stratum {
     color: Color32,
 }
 
-/// Bytes of the caches list that sit inside the developer folders, such as
-/// DerivedData, simulator caches and the npm cache.
 fn developer_caches(state: &State, roots: &[PathBuf]) -> u64 {
     state
         .clean_items
@@ -3017,9 +2981,6 @@ fn developer_caches(state: &State, roots: &[PathBuf]) -> u64 {
         .sum()
 }
 
-/// The storage bar's parts, in a fixed order with a fixed color each, then
-/// what is left and the free space. Parts the app has not measured are left
-/// out, and the remainder's label says what it still holds.
 fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
     let total = |items: &[CleanItem]| items.iter().map(|item| item.bytes).sum::<u64>();
     let mut parts: Vec<(Part, &str, u64, usize)> = Vec::new();
@@ -3033,7 +2994,6 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
     match &state.breakdown {
         Some(breakdown) => {
             parts.push((Part::Files, "Your files", breakdown.files.bytes, 2));
-            // Counted once, under Caches and logs.
             let listed = developer_caches(state, &breakdown.developer_roots);
             parts.push((
                 Part::Developer,
@@ -3111,7 +3071,6 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
     strata
 }
 
-/// An Overview row for a search that waits for a click.
 fn search_row(
     state: &State,
     section: Section,
@@ -3153,10 +3112,6 @@ fn clean_rows(
         .collect()
 }
 
-/// Turns a folder named after a bundle ID into a name people recognise:
-/// the installed app's name when one matches, otherwise a tidied form of
-/// the ID ("com.google.Chrome" becomes "Google Chrome"). Other names pass
-/// through unchanged. `app_names` is keyed by lowercased bundle ID.
 fn friendly_name(folder: &str, app_names: &HashMap<String, String>) -> String {
     if let Some(name) = app_names.get(&folder.to_lowercase()) {
         return name.clone();
@@ -3187,8 +3142,6 @@ fn friendly_name(folder: &str, app_names: &HashMap<String, String>) -> String {
     }
 }
 
-/// Plain definitions for people who have never heard the words "cache" or
-/// "log", shown above the list they describe.
 fn cache_explainer(ui: &mut Ui) {
     egui::Frame::new()
         .fill(SEAM)
@@ -3548,8 +3501,6 @@ fn fact(ui: &mut Ui, label: &str, value: &str) {
     ui.add_space(6.0);
 }
 
-/// A scan's progress: the share of items finished, and how many files and
-/// folders it has read. Before the scan knows its total, the bar animates.
 fn scan_bar(ui: &mut Ui, progress: state::ScanProgress, width: f32) {
     let checked = format!("{} checked", grouped(progress.checked));
     let text = match progress.fraction {
@@ -3566,7 +3517,6 @@ fn scan_bar(ui: &mut Ui, progress: state::ScanProgress, width: f32) {
     );
 }
 
-/// 1234567 becomes "1,234,567".
 fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::new();
@@ -3607,7 +3557,6 @@ fn percent(part: u64, total: u64) -> String {
     }
 }
 
-/// Shortens `text` with an ellipsis to roughly fit `width` points.
 fn elide(text: &str, width: f32, char_width: f32) -> String {
     let max = (width / char_width).floor() as usize;
     if text.chars().count() <= max || max < 2 {
@@ -3628,7 +3577,6 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-/// Local time of day, for the activity log.
 fn clock(when: SystemTime) -> String {
     let seconds = when
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -3644,9 +3592,6 @@ fn clock(when: SystemTime) -> String {
     format!("{:02}:{:02}", parts.tm_hour, parts.tm_min)
 }
 
-/// Selects the item in Finder. Runs only on an explicit button press.
-/// "com.apple.TimeMachine.2026-11-23-092637.local" becomes
-/// "2026-11-23 09:26:37". Other names pass through unchanged.
 fn snapshot_label(name: &str) -> String {
     let stamp = name
         .strip_prefix("com.apple.TimeMachine.")
@@ -3664,7 +3609,6 @@ fn snapshot_label(name: &str) -> String {
     }
 }
 
-/// A name and its size on one line.
 fn fact_row(ui: &mut Ui, name: &str, bytes: u64) {
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(name).color(CHALK)).truncate());
@@ -3704,7 +3648,6 @@ fn selection_action(section: Section, count: usize) -> String {
     }
 }
 
-/// Opens a folder in Finder. Runs only on an explicit button press.
 fn open_in_finder(path: &Path) {
     if let Ok(mut child) = std::process::Command::new("/usr/bin/open")
         .arg(path)
@@ -3746,7 +3689,6 @@ mod tests {
             )
     }
 
-    /// Steps frames until background jobs finish.
     fn settle(harness: &mut Harness<'static, Dasypus>) {
         for _ in 0..4_000 {
             harness.step();
@@ -3759,8 +3701,6 @@ mod tests {
         panic!("background job did not finish");
     }
 
-    /// Clicks a sidebar entry. Overview rows reuse the titles as plain labels,
-    /// so the query names the button role.
     fn nav(harness: &mut Harness<'static, Dasypus>, title: &str) {
         harness
             .get_by_role_and_label(egui::Role::Button, title)
@@ -3768,7 +3708,6 @@ mod tests {
         harness.run_steps(2);
     }
 
-    /// Saves a PNG of the current frame when DASYPUS_SHOTS names a folder.
     fn shot(harness: &mut Harness<'static, Dasypus>, name: &str) {
         let Some(folder) = std::env::var_os("DASYPUS_SHOTS") else {
             return;
@@ -3817,7 +3756,6 @@ mod tests {
         harness.get_by_label("Show in Finder");
         shot(&mut harness, "caches");
 
-        // The row shows the tidied name, not the raw folder name.
         harness.get_by_label("Select Example Beta").click();
         harness.run_steps(2);
         harness.get_by_label("Move 1 item to Trash…").click();
@@ -3826,20 +3764,17 @@ mod tests {
         harness.get_by_label("Cancel");
         shot(&mut harness, "confirm");
 
-        // Return cancels.
         harness.key_press(Key::Enter);
         harness.run_steps(2);
         assert!(harness.state().state.confirmation.is_none());
         assert!(harness.state().state.busy.is_none());
 
-        // Esc cancels.
         harness.get_by_label("Move 1 item to Trash…").click();
         harness.run_steps(2);
         harness.key_press(Key::Escape);
         harness.run_steps(2);
         assert!(harness.state().state.confirmation.is_none());
 
-        // The Cancel button cancels.
         harness.get_by_label("Move 1 item to Trash…").click();
         harness.run_steps(2);
         harness.get_by_label("Cancel").click();
@@ -3926,7 +3861,6 @@ mod tests {
         harness.get_by_label_contains("Preferences/com.example.alpha.plist");
         shot(&mut harness, "applications");
 
-        // App data starts unticked; the checkbox ticks it.
         assert!(!harness.state().state.app_items[0].include_data);
         harness
             .get_by_label_contains("Also move settings and app data")
@@ -4017,7 +3951,6 @@ mod tests {
         assert_eq!(part("Trash"), Some(10));
         assert_eq!(part("Swap and sleep image"), Some(50));
         assert_eq!(part("Purgeable"), Some(25));
-        // 1000 used - (100 + 300 + 100 + 60 + 40 + 10 + 50 + 25) = 315.
         assert_eq!(part("System Data and other files"), Some(315));
         assert_eq!(part("Free"), Some(500));
     }
@@ -4134,7 +4067,6 @@ mod tests {
         harness.get_by_label("Measure again");
         shot(&mut harness, "overview-breakdown");
 
-        // A legend row opens that part in place; the link opens the Storage tab.
         harness.get_by_label("Your files").click();
         harness.run_steps(3);
         assert_eq!(harness.state().state.section, Section::Overview);
@@ -4178,7 +4110,6 @@ mod tests {
         }
         harness.run_steps(3);
         shot(&mut harness, "progress");
-        // One bar above the list, one in the status bar.
         assert_eq!(
             harness.query_all_by_label("42%   123,456 checked").count(),
             2
@@ -4199,7 +4130,6 @@ mod tests {
         harness.get_by_label("Not scanned yet");
         harness.get_by_label("Scan").click();
         settle(&mut harness);
-        // The focused row's name also titles the details panel.
         assert!(harness.query_all_by_label("target").count() >= 1);
         assert!(harness.query_all_by_label("node_modules").count() >= 1);
         harness.get_by_label("~/Documents/proj");
@@ -4225,7 +4155,6 @@ mod tests {
             .leftover_items
             .iter()
             .all(|item| !item.selected));
-        // Fixed rows, so the picture does not depend on this Mac's Library.
         let item = |path: &str, category, bytes, note: &str| CleanItem {
             id: path.to_string(),
             category,
@@ -4266,8 +4195,6 @@ mod tests {
         state.set_focus(0);
         state.message = "Found 3 items.".to_string();
         harness.run_steps(3);
-        // The smallest item is a certain find, so it stays first under the
-        // size sort.
         assert_eq!(harness.state().visible_order(), [0, 2, 1]);
         assert!(
             harness
@@ -4902,7 +4829,6 @@ mod tests {
         harness.state_mut().state.cpu_samples.clear();
         harness.run_steps(1);
         harness.get_by_label_contains("Watching CPU use");
-        // Two samples 30 s apart: one process used 36 s of CPU (120%).
         let now = std::time::Instant::now();
         let sample = |ago: u64, ms: u64| dasypus::system::CpuSample {
             at: now - Duration::from_secs(ago),

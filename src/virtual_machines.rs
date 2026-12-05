@@ -15,7 +15,6 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Mutex;
 
-/// How many levels below the home folder the bundle search reads.
 const VM_SEARCH_DEPTH: usize = 4;
 
 const VM_EXTENSIONS: [&str; 3] = ["utm", "pvm", "vmwarevm"];

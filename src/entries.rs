@@ -13,19 +13,12 @@ use std::time::{Duration, SystemTime};
 /// `modified` can be those of a system volume placeholder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EntryFacts {
-    /// True when the entry is a folder.
     pub is_dir: bool,
-    /// True when the entry is a regular file.
     pub is_file: bool,
-    /// Device number of the volume the entry is on.
     pub device: u64,
-    /// File ID of the entry on its volume.
     pub inode: u64,
-    /// Number of hard links to the entry.
     pub links: u64,
-    /// Space allocated to the entry, in bytes.
     pub allocated: u64,
-    /// Last modification time, when it could be read.
     pub modified: Option<SystemTime>,
 }
 
@@ -66,11 +59,6 @@ const COMMON_FACTS: u32 =
 const DIRECTORY: u32 = libc::ATTR_DIR_MOUNTSTATUS | libc::ATTR_DIR_ALLOCSIZE;
 const FILE: u32 = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE;
 
-/// Calls `each` for every entry of `directory` with its name and facts,
-/// reading many entries per system call. An entry whose facts cannot be read
-/// gets `None`. `each` returns false to stop the listing early. Fails when
-/// the directory itself cannot be opened or listed; entries already passed
-/// to `each` stay valid.
 pub fn read_directory(
     directory: &Path,
     buffer: &mut [u8],

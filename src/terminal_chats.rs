@@ -12,10 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// A conversation with any file changed this recently is in use.
+// ADR-0007: Terminal chats
 const IN_USE_AGE: Duration = Duration::from_secs(10 * 60);
-/// A Codex conversation with a writer lock is in use while its transcript
-/// changed this recently.
 const CODEX_LOCK_AGE: Duration = Duration::from_secs(24 * 3_600);
 
 /// Note shown on a row for a tool that keeps its conversations in a database.
@@ -364,7 +362,6 @@ impl ChatTool {
     }
 }
 
-/// The fixed start of every store's path pattern, relative to the home folder, up to its first wildcard.
 pub(crate) fn chat_store_roots() -> impl Iterator<Item = &'static str> {
     ChatTool::ALL
         .into_iter()
@@ -452,7 +449,6 @@ pub struct Conversation {
     pub main: PathBuf,
     /// Every path that moves with the conversation, the main path last.
     pub paths: Vec<CleanItem>,
-    /// Whether the conversation can move now.
     pub state: ChatState,
     /// Extra text shown with the row, such as `DATABASE_REASON`.
     pub note: Option<String>,
@@ -461,7 +457,6 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// True when the state is `ChatState::Movable`.
     pub fn can_move(&self) -> bool {
         self.state == ChatState::Movable
     }

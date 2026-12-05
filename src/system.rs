@@ -209,8 +209,6 @@ pub fn volume_usage() -> Option<VolumeUsage> {
     Some(usage)
 }
 
-/// The APFS container of the startup volume, such as `disk3` for
-/// `/dev/disk3s1s1`.
 fn root_container() -> Option<String> {
     let stats = root_statfs()?;
     let device = unsafe { std::ffi::CStr::from_ptr(stats.f_mntfromname.as_ptr()) };
@@ -238,8 +236,6 @@ fn instance_of<T: ClassType>(object: &AnyObject) -> Option<&T> {
 type PlistDictionary = NSDictionary<NSString, AnyObject>;
 type PlistArray = NSArray<AnyObject>;
 
-/// Sums `CapacityInUse` by volume role for one container in the XML plist
-/// that `diskutil apfs list -plist` prints.
 fn container_usage(plist: &[u8], container: &str) -> Option<VolumeUsage> {
     objc2::rc::autoreleasepool(|_| {
         let data = NSData::with_bytes(plist);
@@ -381,13 +377,11 @@ pub enum StoragePart {
 pub struct StorageEntry {
     /// Part of the breakdown this path counts toward.
     pub part: StoragePart,
-    /// Location of the measured folder or file.
     pub path: PathBuf,
     /// Space the path takes on disk.
     pub size: Size,
 }
 
-/// The children of `folder`, or None when it cannot be read.
 fn children(folder: &Path) -> Option<Vec<PathBuf>> {
     let listing = std::fs::read_dir(folder).ok()?;
     Some(listing.flatten().map(|entry| entry.path()).collect())
@@ -739,8 +733,6 @@ mod tests {
                 (13, "two", 0),
             ],
         );
-        // Over 30 s: busy used 45 s of CPU (150%), idle 3 s (10%), two 27 s
-        // (90%); pid 12 now belongs to another program; pid 14 is new.
         let last = sample(
             30,
             &[
@@ -813,7 +805,6 @@ mod tests {
 </array></dict></plist>"#;
         let usage = container_usage(plist, "disk3").unwrap();
         assert_eq!((usage.macos, usage.data, usage.vm), (120, 5000, 300));
-        // Unnamed volumes fall back to their role.
         assert_eq!(
             usage.macos_volumes,
             [("System".to_string(), 100), ("Preboot".to_string(), 20)]

@@ -88,7 +88,6 @@ impl Section {
         self as usize
     }
 
-    /// The fixed facts about this section.
     pub fn spec(self) -> &'static SectionSpec {
         match self {
             Self::Overview => &SectionSpec {
@@ -382,14 +381,12 @@ pub struct State {
     /// The folders the disk map already measured, shared with workers.
     pub disk_tree: Option<Arc<DiskTree>>,
     loaded: [bool; Section::COUNT],
-    /// Set when the person stops a scan, so it does not restart by itself.
     stopped: [bool; Section::COUNT],
     status_read_at: Option<Instant>,
     operation_summary: Option<String>,
     sender: Sender<(u64, WorkerMessage)>,
     receiver: Receiver<(u64, WorkerMessage)>,
     generation: u64,
-    /// The running job's stop flag and progress counts.
     control: Arc<Control>,
     /// The running scan's progress, refreshed every frame. It never moves
     /// backward, even when a later phase adds items to measure.
@@ -516,7 +513,6 @@ impl State {
     pub fn update(&mut self) -> Option<Duration> {
         self.poll_worker();
         let now = self.control.progress();
-        // Until the job reports a count, keep what is shown.
         if self.busy.as_ref().is_some_and(|busy| !busy.mutating) && now != Default::default() {
             self.progress = ScanProgress {
                 fraction: now
@@ -611,7 +607,6 @@ impl State {
         }
         self.stopped[section.index()] = false;
         if section == Section::Disk {
-            // "Measure again" means fresh numbers, not remembered ones.
             self.disk_tree = None;
         }
         self.start_scan(section);
@@ -681,8 +676,6 @@ impl State {
         }
     }
 
-    /// Scans caches and apps at the same time, and reads how the startup
-    /// disk's volumes are used.
     fn scan_overview(&mut self) {
         let home = self.home.clone();
         self.loaded[Section::Clean.index()] = true;
@@ -840,7 +833,6 @@ impl State {
                 continue;
             }
             self.busy = None;
-            // The finished job's counts must not show under the next one.
             self.control = Arc::default();
             let mut refresh_failed = false;
             let message = match message {
@@ -891,8 +883,6 @@ impl State {
                     continue;
                 }
             };
-            // A rescan after a Trash operation keeps the operation's outcome
-            // visible instead of replacing it with the scan count.
             self.message = match self.operation_summary.take() {
                 Some(summary) if refresh_failed => format!("{summary} {message}"),
                 Some(summary) => format!("{summary} List refreshed."),
@@ -901,7 +891,6 @@ impl State {
         }
     }
 
-    /// A failed read keeps the last good volume figures.
     fn keep_volumes(&mut self, volumes: Option<VolumeUsage>) {
         if volumes.is_some() {
             self.volumes = volumes;
@@ -965,9 +954,6 @@ impl State {
         text
     }
 
-    /// Takes the moved paths out of the measured disk map folders and the
-    /// app lists. When the map cannot be corrected, it is measured again
-    /// the next time a folder opens.
     fn invalidate(&mut self, moved: &[PathBuf]) {
         if moved.is_empty() {
             return;
@@ -1032,13 +1018,10 @@ impl State {
         );
         self.invalidate(&result.moved_paths);
         if result.moved > 0 {
-            // Moved items changed the totals, so measure again before showing them.
             self.breakdown = None;
         }
         self.message = summary.clone();
         if section == Section::Disk {
-            // Only the moved item changed, so drop it instead of measuring
-            // the whole folder again.
             self.disk_items
                 .retain(|item| !result.moved_paths.contains(&item.path));
             let index = Section::Disk.index();
@@ -1046,8 +1029,6 @@ impl State {
             return;
         }
         self.operation_summary = Some(summary);
-        // Rescan the list the operation changed, even if the person switched
-        // sections while it ran.
         self.scan(section);
     }
 
@@ -1883,7 +1864,6 @@ mod tests {
         };
         state.cpu_samples = [sample(10, 0), sample(0, 10_000)].into_iter().collect();
         assert_eq!(state.cpu_check(), None, "10 s is not enough");
-        // 30 s window: Indexer used 27 s of CPU (90%), Quiet 0.27 s.
         state.cpu_samples = [sample(30, 0), sample(0, 27_000)].into_iter().collect();
         let (busy, window) = state.cpu_check().unwrap();
         assert_eq!(window, Duration::from_secs(30));

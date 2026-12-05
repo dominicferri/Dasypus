@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // Handle flags before any window exists, so scripts can query the binary.
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--version" | "-V") if args.next().is_none() => {

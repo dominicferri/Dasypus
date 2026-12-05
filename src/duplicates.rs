@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// Files smaller than this are not compared.
 const DUPLICATE_MIN_BYTES: u64 = 1_000_000;
 const PREFIX_BYTES: u64 = 64 * 1024;
 const READ_BUFFER_BYTES: usize = 1 << 20;
@@ -21,7 +20,6 @@ const GIT_FOLDER: &str = ".git";
 // ADR-0008: Duplicate files
 const SF_DATALESS: u32 = 0x4000_0000;
 
-/// The folders the duplicate search reads.
 fn duplicate_roots(home: &Path) -> [PathBuf; 3] {
     ["Desktop", "Documents", "Downloads"].map(|name| home.join(name))
 }
@@ -193,8 +191,6 @@ fn unique_files(paths: Vec<PathBuf>, errors: &mut Vec<String>) -> Vec<Candidate>
     by_inode.into_values().collect()
 }
 
-/// Hashes the first `limit` bytes of each file and returns the sets of two
-/// or more files with equal hashes. None when the scan was stopped.
 fn split_by_hash(
     files: Vec<Candidate>,
     limit: u64,
