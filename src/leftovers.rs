@@ -23,12 +23,12 @@ pub struct LeftoverRoots {
     /// Folders searched for installed apps and the helpers inside them.
     pub app_roots: Vec<PathBuf>,
     /// Bundles that count as installed wherever they are, such as the
-    /// running copy of MacCleanUp.
+    /// running copy of Dasypus.
     pub extra_bundles: Vec<PathBuf>,
 }
 
 impl LeftoverRoots {
-    /// Returns the production roots for `home`, with the running MacCleanUp bundle, when found, as an extra bundle.
+    /// Returns the production roots for `home`, with the running Dasypus bundle, when found, as an extra bundle.
     pub fn for_home(home: &Path) -> Self {
         Self {
             user_library: home.join("Library"),
@@ -399,7 +399,7 @@ mod tests {
             &agents.join("com.volume.agent.plist"),
             &job(
                 "com.volume.agent",
-                Path::new("/Volumes/NoSuchDisk-MacCleanUpTest/bin/agent"),
+                Path::new("/Volumes/NoSuchDisk-DasypusTest/bin/agent"),
             ),
         );
         write(

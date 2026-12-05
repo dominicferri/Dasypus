@@ -1,11 +1,11 @@
 [package]
-name = "maccleanup"
-version = "0.7.0"
+name = "dasypus"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.85"
 description = "A standalone native macOS cleanup utility"
 license = "MIT"
-repository = "https://github.com/dominicferri/MacCleanUp"
+repository = "https://github.com/dominicferri/Dasypus"
 readme = "README.md"
 keywords = ["macos", "cleanup", "disk-usage", "treemap", "egui"]
 categories = ["gui", "filesystem", "os::macos-apis"]
@@ -26,11 +26,11 @@ egui_kittest = { version = "0.37", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [lib]
-name = "maccleanup"
+name = "dasypus"
 path = "src/lib.rs"
 
 [[bin]]
-name = "MacCleanUp"
+name = "Dasypus"
 path = "src/main.rs"
 
 [profile.release]

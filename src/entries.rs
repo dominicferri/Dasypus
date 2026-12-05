@@ -361,7 +361,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_bulk_listing_matches_lstat_and_moves_nothing() {
-        let roots = std::env::var_os("MACCLEANUP_BENCH_ROOTS").unwrap();
+        let roots = std::env::var_os("DASYPUS_BENCH_ROOTS").unwrap();
         for root in std::env::split_paths(&roots) {
             let mut entries = 0;
             let differences = differences(&root, &mut entries);

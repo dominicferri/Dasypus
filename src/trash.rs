@@ -72,7 +72,7 @@ pub fn trash_conversations(conversations: &[Conversation], home: &Path) -> Opera
 }
 
 /// Moves the selected apps to Trash, each with the paths `related_app_data` lists for it.
-/// An app that changed since the scan, or MacCleanUp itself, stays.
+/// An app that changed since the scan, or Dasypus itself, stays.
 pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
     let mut result = OperationResult::default();
     let current_executable = std::env::current_exe().ok();
@@ -90,7 +90,7 @@ pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
         {
             result
                 .failures
-                .push(format!("{}: MacCleanUp cannot uninstall itself", app.name));
+                .push(format!("{}: Dasypus cannot uninstall itself", app.name));
             continue;
         }
 
@@ -182,7 +182,7 @@ pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -
     for item in items {
         if is_protected_disk_path(&item.path, home) {
             result.failures.push(format!(
-                "{}: protected; MacCleanUp does not move it",
+                "{}: protected; Dasypus does not move it",
                 item.path.display()
             ));
             continue;
@@ -248,11 +248,11 @@ fn trash_path(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Finder can move some items that macOS refuses MacCleanUp, such as files
+/// Finder can move some items that macOS refuses Dasypus, such as files
 /// in a folder that cloud sync manages, and it may ask for an administrator
 /// password for items you do not own. Put Back still works. The path is an
 /// argument to the script, never part of its text. macOS asks once whether
-/// MacCleanUp may control Finder.
+/// Dasypus may control Finder.
 fn trash_with_finder(path: &Path) -> Result<(), String> {
     let output = std::process::Command::new("/usr/bin/osascript")
         .args([

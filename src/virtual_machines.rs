@@ -176,7 +176,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
     for path in unreadable {
         result.items.push(CleanItem {
             note: Some(format!(
-                "{CONTAINER_NOTE} macOS did not let MacCleanUp read its size."
+                "{CONTAINER_NOTE} macOS did not let Dasypus read its size."
             )),
             ..CleanItem::unselected(path, CleanCategory::ContainerData, "Docker.raw".to_string())
         });

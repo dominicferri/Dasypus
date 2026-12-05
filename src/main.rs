@@ -1,4 +1,4 @@
-//! MacCleanUp app: opens the cleanup window, or prints the version or usage for `--version` and `--help`.
+//! Dasypus app: opens the cleanup window, or prints the version or usage for `--version` and `--help`.
 
 mod gui;
 
@@ -11,12 +11,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--version" | "-V") if args.next().is_none() => {
-            println!("MacCleanUp {}", env!("CARGO_PKG_VERSION"));
+            println!("Dasypus {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("--help" | "-h") if args.next().is_none() => {
             println!(
-                "MacCleanUp {}\n\nReviewed cleanup for macOS. Open MacCleanUp.app to use it.\n\nUsage: MacCleanUp\n       MacCleanUp --version",
+                "Dasypus {}\n\nReviewed cleanup for macOS. Open Dasypus.app to use it.\n\nUsage: Dasypus\n       Dasypus --version",
                 env!("CARGO_PKG_VERSION")
             );
             return Ok(());
@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("MacCleanUp")
+            .with_title("Dasypus")
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([980.0, 620.0])
             .with_transparent(true)
@@ -42,11 +42,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "MacCleanUp",
+        "Dasypus",
         options,
         Box::new(move |creation| {
             let surface = gui::vibrancy::install(creation);
-            Ok(Box::new(gui::MacCleanUp::new(home, surface)))
+            Ok(Box::new(gui::Dasypus::new(home, surface)))
         }),
     )?;
     Ok(())

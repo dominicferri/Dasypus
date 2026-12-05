@@ -24,8 +24,8 @@ pub struct CpuSample {
 }
 
 /// Reads the CPU time of every process with `ps -A -o pid=,time=,comm=`.
-/// `/bin/ps` can read system processes that MacCleanUp itself cannot. It
-/// only reads: nothing is signalled, suspended or quit. MacCleanUp itself
+/// `/bin/ps` can read system processes that Dasypus itself cannot. It
+/// only reads: nothing is signalled, suspended or quit. Dasypus itself
 /// is left out. An empty sample means `ps` could not run.
 pub fn sample_processes() -> CpuSample {
     let at = Instant::now();
@@ -126,7 +126,7 @@ pub fn sustained_high_cpu(first: &CpuSample, last: &CpuSample, threshold: f64) -
 /// Read-only storage figures that take longer than the 2-second metrics.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StorageExtras {
-    /// None when macOS does not let MacCleanUp read the Trash.
+    /// None when macOS does not let Dasypus read the Trash.
     pub trash: Option<Size>,
     /// Names of the Time Machine local snapshots on the startup disk. None
     /// when `tmutil` cannot list them.
@@ -339,7 +339,7 @@ fn purgeable_bytes() -> Option<u64> {
 }
 
 /// Sizes of the parts of the Data volume that a list does not already
-/// cover. Folders macOS does not let MacCleanUp read are None, never zero.
+/// cover. Folders macOS does not let Dasypus read are None, never zero.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Breakdown {
     /// Desktop, Documents, Downloads, Movies, Music, Public, and Pictures

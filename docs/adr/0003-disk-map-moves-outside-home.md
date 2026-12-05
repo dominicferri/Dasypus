@@ -16,7 +16,7 @@ The comments this record replaces, on `scanner::MOVABLE_SHARED_AREAS`, `scanner:
 
 > Parts of the shared areas that macOS, sign-in or startup depend on.
 
-> True for an item outside the home folder that the disk map may move: one deep enough inside a shared area, outside the protected trees, and not the running MacCleanUp. Anything else outside home stays where it is.
+> True for an item outside the home folder that the disk map may move: one deep enough inside a shared area, outside the protected trees, and not the running Dasypus. Anything else outside home stays where it is.
 
 | Area | Movable | Protected |
 |---|---|---|
@@ -26,7 +26,7 @@ The comments this record replaces, on `scanner::MOVABLE_SHARED_AREAS`, `scanner:
 | `/Users/Shared` | items inside it | the folder |
 | `/Volumes` | items inside a disk | each disk's top folder |
 
-The item's parent folder is resolved first, so a link cannot carry an item into an area. A folder that holds the running MacCleanUp is protected.
+The item's parent folder is resolved first, so a link cannot carry an item into an area. A folder that holds the running Dasypus is protected.
 
 ## Consequences
 

@@ -1,26 +1,26 @@
 //! Application state and background jobs, independent of drawing.
 
-use maccleanup::ai_leftovers::scan_ai_leftovers;
-use maccleanup::duplicates::scan_duplicates;
-use maccleanup::homebrew::{
+use dasypus::ai_leftovers::scan_ai_leftovers;
+use dasypus::duplicates::scan_duplicates;
+use dasypus::homebrew::{
     command_line, run_uninstall, scan_homebrew, uninstall_commands, BrewItem, BrewRunner,
     HomebrewRoots, HomebrewScan, Refusal, SystemBrew, UninstallReport,
 };
-use maccleanup::leftovers::scan_leftovers;
-use maccleanup::model::{format_bytes, AppItem, CleanItem, DiskItem, OperationResult};
-use maccleanup::scanner::Control;
-use maccleanup::scanner::{
+use dasypus::leftovers::scan_leftovers;
+use dasypus::model::{format_bytes, AppItem, CleanItem, DiskItem, OperationResult};
+use dasypus::scanner::Control;
+use dasypus::scanner::{
     is_protected_disk_path, measure_tree, scan_apps, scan_build_folders, scan_cleanup,
     scan_installers, scan_large_files, DiskTree, ScanResult, LARGE_FILE_AGE, LARGE_FILE_BYTES,
 };
-use maccleanup::system::{
+use dasypus::system::{
     self, Breakdown, CpuSample, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
 };
-use maccleanup::terminal_chats::{scan_terminal_chats, Conversation};
-use maccleanup::trash::{
+use dasypus::terminal_chats::{scan_terminal_chats, Conversation};
+use dasypus::trash::{
     related_app_data, trash_apps, trash_conversations, trash_disk_items, trash_items,
 };
-use maccleanup::virtual_machines::scan_virtual_machines;
+use dasypus::virtual_machines::scan_virtual_machines;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -122,7 +122,7 @@ impl Section {
             Self::Homebrew => "Old versions and downloads, unused taps, cask records whose app is gone, and large formulae nothing depends on. Removing one runs brew uninstall; it does not go to the Trash.",
             Self::Disk => "A folder drawn to scale, with the largest items inside each folder. Double-click to open one. Tick items, or Command-click them, to move them to Trash.",
             Self::Status => "Memory, storage, and load. Updates every 2 seconds.",
-            Self::Activity => "Everything MacCleanUp moved to Trash or uninstalled since it opened.",
+            Self::Activity => "Everything Dasypus moved to Trash or uninstalled since it opened.",
         }
     }
 
@@ -1108,7 +1108,7 @@ impl State {
         }
     }
 
-    /// False for a list item MacCleanUp shows but never moves.
+    /// False for a list item Dasypus shows but never moves.
     pub fn can_tick(&self, index: usize) -> bool {
         match self.section {
             Section::Homebrew => self
@@ -1359,10 +1359,10 @@ impl State {
                 }
                 let note = match section {
                     Section::Installers => "Installed apps keep working without their installers.",
-                    Section::LargeFiles => "Check each file before you move it. MacCleanUp cannot tell whether you still need it.",
-                    Section::Duplicates => "The oldest copy of each group stays. Before each move, MacCleanUp checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
+                    Section::LargeFiles => "Check each file before you move it. Dasypus cannot tell whether you still need it.",
+                    Section::Duplicates => "The oldest copy of each group stays. Before each move, Dasypus checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
                     Section::BuildFolders => "The projects' source code stays. Build again to make these folders again.",
-                    Section::Leftovers => "MacCleanUp guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
+                    Section::Leftovers => "Dasypus guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
                     Section::AiLeftovers => "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
                     Section::VirtualMachines => "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
                     _ => "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
@@ -1428,7 +1428,7 @@ impl State {
             .find(|item| is_protected_disk_path(&item.path, &self.home))
         {
             self.message = format!(
-                "{} is protected. MacCleanUp does not move it to Trash.",
+                "{} is protected. Dasypus does not move it to Trash.",
                 item.name
             );
             return None;
@@ -1526,7 +1526,7 @@ impl State {
 
 #[cfg(test)]
 pub mod fake_brew {
-    use maccleanup::homebrew::{BrewItem, BrewRunner, CommandOutput, Group, HomebrewScan, Kind};
+    use dasypus::homebrew::{BrewItem, BrewRunner, CommandOutput, Group, HomebrewScan, Kind};
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -1534,7 +1534,7 @@ pub mod fake_brew {
         {"name":"ghidra","full_name":"ghidra","tap":"homebrew/core","pinned":false,"dependencies":[],"installed":[{"version":"12.0","poured_from_bottle":true,"runtime_dependencies":[]}]},
         {"name":"gnupg","full_name":"gnupg","tap":"homebrew/core","pinned":false,"dependencies":[],"installed":[{"version":"2.5.24","poured_from_bottle":true,"runtime_dependencies":[]}]}
     ],"casks":[
-        {"token":"obsidian","full_token":"obsidian","tap":"homebrew/cask","pinned":false,"url":"https://example.invalid/obsidian.zip","artifacts":[{"app":["MacCleanUp Test Missing Obsidian.app"]}],"depends_on":{}}
+        {"token":"obsidian","full_token":"obsidian","tap":"homebrew/cask","pinned":false,"url":"https://example.invalid/obsidian.zip","artifacts":[{"app":["Dasypus Test Missing Obsidian.app"]}],"depends_on":{}}
     ]}"#;
 
     #[derive(Default)]
@@ -1714,7 +1714,7 @@ pub fn age(modified: Option<SystemTime>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maccleanup::model::RelatedPath;
+    use dasypus::model::RelatedPath;
 
     fn fixture_home() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
@@ -2105,7 +2105,7 @@ mod tests {
 
     #[test]
     fn leftover_review_warns_about_running_and_system_items_only_when_selected() {
-        use maccleanup::model::{CleanCategory, CleanItem};
+        use dasypus::model::{CleanCategory, CleanItem};
         let home = fixture_home();
         let mut state = State::new(home.clone());
         state.section = Section::Leftovers;

@@ -2074,7 +2074,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_tree_prints_sizes_and_moves_nothing() {
-        let roots = std::env::var_os("MACCLEANUP_BENCH_ROOTS").unwrap();
+        let roots = std::env::var_os("DASYPUS_BENCH_ROOTS").unwrap();
         for root in std::env::split_paths(&roots) {
             let control = go();
             let started = std::time::Instant::now();
@@ -2098,7 +2098,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_measure_prints_timing_and_moves_nothing() {
-        let roots: Vec<PathBuf> = match std::env::var_os("MACCLEANUP_BENCH_ROOTS") {
+        let roots: Vec<PathBuf> = match std::env::var_os("DASYPUS_BENCH_ROOTS") {
             Some(list) => std::env::split_paths(&list).collect(),
             None => vec![PathBuf::from(std::env::var("HOME").unwrap())],
         };

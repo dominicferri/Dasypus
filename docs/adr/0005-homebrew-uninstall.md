@@ -44,7 +44,7 @@ A formula that another installed formula or cask depends on also stays. Homebrew
   - `$HOMEBREW_XDG_CONFIG_HOME/homebrew/brew.env`
   - `~/.homebrew/brew.env`
 
-  Their values replace the environment MacCleanUp sets. `brew` is not run at all when one of them does any of these:
+  Their values replace the environment Dasypus sets. `brew` is not run at all when one of them does any of these:
   - turns `HOMEBREW_NO_AUTOREMOVE` off (empty, `false`, `no`, `off`, `nil` or `0`)
   - sets `HOMEBREW_DEVELOPER`
   - cannot be read

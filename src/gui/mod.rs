@@ -3,16 +3,16 @@ pub mod theme;
 mod treemap;
 pub mod vibrancy;
 
+use dasypus::homebrew::Group;
+use dasypus::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
+use dasypus::system::StoragePart;
+use dasypus::terminal_chats::{ChatState, ChatTool, DATABASE_REASON};
+use dasypus::trash::related_app_data;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Margin, Modifiers, Pos2, Rect,
     RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
 };
 use egui_extras::{Column, TableBuilder};
-use maccleanup::homebrew::Group;
-use maccleanup::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
-use maccleanup::system::StoragePart;
-use maccleanup::terminal_chats::{ChatState, ChatTool, DATABASE_REASON};
-use maccleanup::trash::related_app_data;
 use state::{age, local_date, plural, tilde_path, Section, SortKey, State};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn silt(ui: &Ui) -> Color32 {
     ui.visuals().weak_text_color()
 }
 
-pub struct MacCleanUp {
+pub struct Dasypus {
     state: State,
     /// Set when a dialog opens so Cancel receives keyboard focus once.
     focus_cancel: bool,
@@ -40,7 +40,7 @@ pub struct MacCleanUp {
     surface: Surface,
 }
 
-impl MacCleanUp {
+impl Dasypus {
     pub fn new(home: PathBuf, surface: Surface) -> Self {
         Self {
             state: State::new(home),
@@ -236,11 +236,7 @@ impl MacCleanUp {
     // Navigation ------------------------------------------------------------
 
     fn navigation(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("MacCleanUp")
-                .font(condensed(24.0))
-                .color(CHALK),
-        );
+        ui.label(RichText::new("Dasypus").font(condensed(24.0)).color(CHALK));
         ui.label(
             RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
                 .small()
@@ -369,7 +365,7 @@ impl MacCleanUp {
                 if !unread.is_empty() {
                     ui.label(
                         RichText::new(format!(
-                            "macOS did not let MacCleanUp read {}, or they are not on this Mac. To include them, add MacCleanUp under Full Disk Access in System Settings, Privacy & Security.",
+                            "macOS did not let Dasypus read {}, or they are not on this Mac. To include them, add Dasypus under Full Disk Access in System Settings, Privacy & Security.",
                             unread.join(", ")
                         ))
                         .small()
@@ -611,8 +607,8 @@ impl MacCleanUp {
                 ui,
                 "Not scanned yet",
                 match section {
-                    Section::Installers => "Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask MacCleanUp for access to those folders the first time.",
-                    Section::LargeFiles | Section::BuildFolders => "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask MacCleanUp for access to Desktop, Documents, and Downloads the first time.",
+                    Section::Installers => "Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask Dasypus for access to those folders the first time.",
+                    Section::LargeFiles | Section::BuildFolders => "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time.",
                     Section::Leftovers => "Scan reads the startup items in LaunchAgents and LaunchDaemons, the helpers in PrivilegedHelperTools, and the folders in Application Support, Preferences, and other parts of Library, and compares them with the apps installed in the Applications folders.",
                     Section::AiLeftovers => "Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders.",
                     Section::VirtualMachines => "Scan looks for virtual machines in your home folder, four folders deep at most, outside Library and hidden folders, and reads the Docker, OrbStack, UTM, and Xcode simulator folders.",
@@ -727,7 +723,7 @@ impl MacCleanUp {
                             if ui
                                 .add_enabled(tickable, egui::Checkbox::without_text(&mut selected))
                                 .on_hover_text(format!("Select {name}"))
-                                .on_disabled_hover_text(format!("MacCleanUp never moves {name}"))
+                                .on_disabled_hover_text(format!("Dasypus never moves {name}"))
                                 .clicked()
                             {
                                 toggle = Some(index);
@@ -758,7 +754,7 @@ impl MacCleanUp {
                             ui.label(text).on_hover_text(if complete {
                                 "Measured in full"
                             } else if unavailable {
-                                "macOS did not let MacCleanUp read the size"
+                                "macOS did not let Dasypus read the size"
                             } else {
                                 "Some files could not be read, so the size may be larger"
                             });
@@ -1117,7 +1113,7 @@ impl MacCleanUp {
                         let mut all = all_selected;
                         if ui
                             .add_enabled(!selectable.is_empty(), egui::Checkbox::new(&mut all, ""))
-                            .on_hover_text("Select or clear every item MacCleanUp may move")
+                            .on_hover_text("Select or clear every item Dasypus may move")
                             .clicked()
                         {
                             toggle_all = true;
@@ -1454,11 +1450,11 @@ impl MacCleanUp {
                 None => (pending.to_string(), String::new()),
                 Some(None) => (
                     "Unavailable".to_string(),
-                    "macOS does not let MacCleanUp read the Trash. Open the Trash in Finder to see it.".to_string(),
+                    "macOS does not let Dasypus read the Trash. Open the Trash in Finder to see it.".to_string(),
                 ),
                 Some(Some(size)) => (
                     size_text(size.bytes, size.complete),
-                    "Space comes back only when you empty the Trash. MacCleanUp never empties it.".to_string(),
+                    "Space comes back only when you empty the Trash. Dasypus never empties it.".to_string(),
                 ),
             };
             figure(&mut columns[0], "In the Trash", &trash, &detail);
@@ -1531,7 +1527,7 @@ impl MacCleanUp {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new("MacCleanUp never quits apps. If one should not be this busy, quit it from the app itself or from Activity Monitor.")
+            RichText::new("Dasypus never quits apps. If one should not be this busy, quit it from the app itself or from Activity Monitor.")
                 .small()
                 .color(silt(ui)),
         );
@@ -1579,7 +1575,7 @@ impl MacCleanUp {
             empty_state(
                 ui,
                 "Homebrew is not installed on this Mac.",
-                "MacCleanUp looks for brew in /opt/homebrew/bin and /usr/local/bin.",
+                "Dasypus looks for brew in /opt/homebrew/bin and /usr/local/bin.",
             );
             return;
         }
@@ -2012,7 +2008,7 @@ impl MacCleanUp {
             let text = if self.state.is_stopped(section) {
                 "The scan was stopped. Scan to see what is here."
             } else {
-                "Scan reads every file of 1 MB or more in Desktop, Documents, and Downloads, outside app bundles and Photos libraries, and compares the contents of files of the same size. Files kept only in iCloud are skipped, so nothing downloads. macOS may ask MacCleanUp for access to those folders the first time."
+                "Scan reads every file of 1 MB or more in Desktop, Documents, and Downloads, outside app bundles and Photos libraries, and compares the contents of files of the same size. Files kept only in iCloud are skipped, so nothing downloads. macOS may ask Dasypus for access to those folders the first time."
             };
             empty_state(ui, "Not scanned yet", text);
             return;
@@ -2434,7 +2430,7 @@ impl MacCleanUp {
             }
             Part::Trash => {
                 inspector_title(ui, "Trash", "Largest items first");
-                ui.label("Items in the Trash still use space until you empty it. MacCleanUp never empties the Trash.");
+                ui.label("Items in the Trash still use space until you empty it. Dasypus never empties the Trash.");
                 ui.add_space(10.0);
                 act = path_rows(ui, &entries(StoragePart::Trash), true);
                 ui.add_space(8.0);
@@ -2460,7 +2456,7 @@ impl MacCleanUp {
             }
             Part::Purgeable => {
                 inspector_title(ui, "Purgeable", "macOS frees this by itself");
-                ui.label("Space macOS gives back when it needs room. Most of it is Time Machine local snapshots: copies of the startup disk that macOS keeps between backups. MacCleanUp does not delete them.");
+                ui.label("Space macOS gives back when it needs room. Most of it is Time Machine local snapshots: copies of the startup disk that macOS keeps between backups. Dasypus does not delete them.");
                 ui.add_space(10.0);
                 match state
                     .extras
@@ -2490,7 +2486,7 @@ impl MacCleanUp {
             Part::Rest => {
                 if state.breakdown.is_none() {
                     inspector_title(ui, "Not measured yet", "Your files and the rest");
-                    ui.label("This holds your own files and everything else MacCleanUp has not measured yet.");
+                    ui.label("This holds your own files and everything else Dasypus has not measured yet.");
                     ui.add_space(10.0);
                     if ui
                         .add_enabled(
@@ -2503,7 +2499,7 @@ impl MacCleanUp {
                     }
                 } else {
                     inspector_title(ui, "System Data and other files", "What is left");
-                    ui.label("Mostly app data and containers in your Library, the Photos library, iCloud files kept on this Mac, and logs and caches not in the list. MacCleanUp cannot read all of it without Full Disk Access.");
+                    ui.label("Mostly app data and containers in your Library, the Photos library, iCloud files kept on this Mac, and logs and caches not in the list. Dasypus cannot read all of it without Full Disk Access.");
                     ui.add_space(10.0);
                     if ui.button("Open your Library in the disk map").clicked() {
                         act = Some(Act::Disk(home.join("Library")));
@@ -2560,7 +2556,7 @@ impl MacCleanUp {
                 }
                 ui.add_space(12.0);
                 let size = if !item.complete && item.bytes == 0 {
-                    "Unavailable: macOS did not let MacCleanUp read it".to_string()
+                    "Unavailable: macOS did not let Dasypus read it".to_string()
                 } else {
                     size_text(item.bytes, item.complete)
                 };
@@ -2663,7 +2659,7 @@ impl MacCleanUp {
                 ui.add_space(12.0);
                 if item.protected {
                     ui.label(
-                        RichText::new("Protected. MacCleanUp does not move this item, because macOS or your own files depend on it.")
+                        RichText::new("Protected. Dasypus does not move this item, because macOS or your own files depend on it.")
                             .color(silt(ui)),
                     );
                 }
@@ -2681,12 +2677,12 @@ impl MacCleanUp {
                     ui.label(RichText::new("Protected").font(medium(13.0)).color(silt(ui)));
                     ui.label(reason);
                     ui.label(
-                        RichText::new("MacCleanUp never uninstalls this item.").color(silt(ui)),
+                        RichText::new("Dasypus never uninstalls this item.").color(silt(ui)),
                     );
                 } else {
                     ui.label(RichText::new("Removal runs").font(medium(13.0)).color(silt(ui)));
                     ui.label(
-                        RichText::new(maccleanup::homebrew::command_line(&item.command()))
+                        RichText::new(dasypus::homebrew::command_line(&item.command()))
                             .monospace(),
                     );
                     ui.label(
@@ -2997,13 +2993,12 @@ impl MacCleanUp {
     }
 }
 
-impl eframe::App for MacCleanUp {
+impl eframe::App for Dasypus {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|input| input.viewport().close_requested()) && !self.state.can_quit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.message =
-                "MacCleanUp closes after the Trash operation finishes.".to_string();
+            self.state.message = "Dasypus closes after the Trash operation finishes.".to_string();
         }
         self.show(ui);
     }
@@ -3786,18 +3781,18 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
     }
 
-    fn harness(home: PathBuf) -> Harness<'static, MacCleanUp> {
+    fn harness(home: PathBuf) -> Harness<'static, Dasypus> {
         Harness::builder()
             .with_size(Vec2::new(1240.0, 800.0))
             .with_accessibility_check(false)
             .build_ui_state(
-                |ui, app: &mut MacCleanUp| app.show(ui),
-                MacCleanUp::new(home, Surface::Frosted),
+                |ui, app: &mut Dasypus| app.show(ui),
+                Dasypus::new(home, Surface::Frosted),
             )
     }
 
     /// Steps frames until background jobs finish.
-    fn settle(harness: &mut Harness<'static, MacCleanUp>) {
+    fn settle(harness: &mut Harness<'static, Dasypus>) {
         for _ in 0..4_000 {
             harness.step();
             if harness.state().state.busy.is_none() {
@@ -3811,16 +3806,16 @@ mod tests {
 
     /// Clicks a sidebar entry. Overview rows reuse the titles as plain labels,
     /// so the query names the button role.
-    fn nav(harness: &mut Harness<'static, MacCleanUp>, title: &str) {
+    fn nav(harness: &mut Harness<'static, Dasypus>, title: &str) {
         harness
             .get_by_role_and_label(egui::Role::Button, title)
             .click();
         harness.run_steps(2);
     }
 
-    /// Saves a PNG of the current frame when MACCLEANUP_SHOTS names a folder.
-    fn shot(harness: &mut Harness<'static, MacCleanUp>, name: &str) {
-        let Some(folder) = std::env::var_os("MACCLEANUP_SHOTS") else {
+    /// Saves a PNG of the current frame when DASYPUS_SHOTS names a folder.
+    fn shot(harness: &mut Harness<'static, Dasypus>, name: &str) {
+        let Some(folder) = std::env::var_os("DASYPUS_SHOTS") else {
             return;
         };
         // Without this the last click leaves a pointer and a hover highlight.
@@ -3948,12 +3943,12 @@ mod tests {
         harness.run_steps(2);
         {
             let app = &mut harness.state_mut().state;
-            let related = |path: &str, bytes| maccleanup::model::RelatedPath {
+            let related = |path: &str, bytes| dasypus::model::RelatedPath {
                 path: home.join(path),
                 bytes,
                 identity: None,
             };
-            app.app_items = vec![maccleanup::model::AppItem {
+            app.app_items = vec![dasypus::model::AppItem {
                 name: "Example".to_string(),
                 bundle_id: Some("com.example.alpha".to_string()),
                 version: Some("2.4".to_string()),
@@ -3987,9 +3982,9 @@ mod tests {
 
     #[test]
     fn storage_bar_names_each_part_and_counts_developer_caches_once() {
-        use maccleanup::model::CleanCategory;
-        use maccleanup::scanner::Size;
-        use maccleanup::system::{Breakdown, VolumeUsage};
+        use dasypus::model::CleanCategory;
+        use dasypus::scanner::Size;
+        use dasypus::system::{Breakdown, VolumeUsage};
         let home = fixture_home();
         let mut state = State::new(home.clone());
         let before = storage_strata(&state, 1_000, 500);
@@ -4073,8 +4068,8 @@ mod tests {
     }
 
     fn fill_storage_fixture(state: &mut State) {
-        use maccleanup::scanner::Size;
-        use maccleanup::system::{Breakdown, VolumeUsage};
+        use dasypus::scanner::Size;
+        use dasypus::system::{Breakdown, VolumeUsage};
         state.hold_status_refresh();
         let disk = state.status.as_mut().unwrap().disk.as_mut().unwrap();
         let total = disk.total;
@@ -4110,7 +4105,7 @@ mod tests {
                 bytes: share(1),
                 complete: true,
             }),
-            entries: vec![maccleanup::system::StorageEntry {
+            entries: vec![dasypus::system::StorageEntry {
                 part: StoragePart::Files,
                 path: documents,
                 size: Size {
@@ -4119,7 +4114,7 @@ mod tests {
                 },
             }],
         });
-        state.extras = Some(maccleanup::system::StorageExtras {
+        state.extras = Some(dasypus::system::StorageExtras {
             trash: None,
             snapshots: Some(vec![
                 "com.apple.TimeMachine.2026-11-23-092637.local".to_string()
@@ -4481,7 +4476,7 @@ mod tests {
         home
     }
 
-    fn scanned_chats(home: &Path) -> Harness<'static, MacCleanUp> {
+    fn scanned_chats(home: &Path) -> Harness<'static, Dasypus> {
         let mut harness = harness(home.to_path_buf());
         settle(&mut harness);
         nav(&mut harness, "Terminal chats");
@@ -4492,7 +4487,7 @@ mod tests {
         harness
     }
 
-    fn chat_index(harness: &Harness<'static, MacCleanUp>, id: &str) -> usize {
+    fn chat_index(harness: &Harness<'static, Dasypus>, id: &str) -> usize {
         harness
             .state()
             .state
@@ -4954,7 +4949,7 @@ mod tests {
         harness.get_by_label_contains("Watching CPU use");
         // Two samples 30 s apart: one process used 36 s of CPU (120%).
         let now = std::time::Instant::now();
-        let sample = |ago: u64, ms: u64| maccleanup::system::CpuSample {
+        let sample = |ago: u64, ms: u64| dasypus::system::CpuSample {
             at: now - Duration::from_secs(ago),
             processes: [(4242, ("mds_stores".to_string(), Duration::from_millis(ms)))]
                 .into_iter()
@@ -4965,7 +4960,7 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("mds_stores");
         harness.get_by_label("120% of a core");
-        harness.get_by_label_contains("MacCleanUp never quits apps");
+        harness.get_by_label_contains("Dasypus never quits apps");
         shot(&mut harness, "system");
         nav(&mut harness, "Activity");
         harness.run_steps(2);
@@ -5019,7 +5014,7 @@ mod tests {
                 == 2
         );
 
-        let index = |harness: &Harness<'static, MacCleanUp>, name: &str| {
+        let index = |harness: &Harness<'static, Dasypus>, name: &str| {
             harness
                 .state()
                 .state
@@ -5096,10 +5091,10 @@ mod tests {
             fail: vec!["info --json=v2 --installed".to_string()],
             ..Default::default()
         });
-        harness.state_mut().state.inject_homebrew(
-            failing.clone(),
-            maccleanup::homebrew::HomebrewScan::default(),
-        );
+        harness
+            .state_mut()
+            .state
+            .inject_homebrew(failing.clone(), dasypus::homebrew::HomebrewScan::default());
         nav(&mut harness, "Homebrew");
         harness
             .get_by_role_and_label(egui::accesskit::Role::Button, "Scan again")
@@ -5114,10 +5109,10 @@ mod tests {
         assert!(failing.changes().is_empty());
 
         let working = Arc::new(state::fake_brew::FakeBrew::default());
-        harness.state_mut().state.inject_homebrew(
-            working.clone(),
-            maccleanup::homebrew::HomebrewScan::default(),
-        );
+        harness
+            .state_mut()
+            .state
+            .inject_homebrew(working.clone(), dasypus::homebrew::HomebrewScan::default());
         harness
             .get_by_role_and_label(egui::accesskit::Role::Button, "Scan again")
             .click();
@@ -5145,7 +5140,7 @@ mod tests {
 
     #[test]
     fn cache_folders_show_names_people_recognise() {
-        let apps = state::app_names(&[maccleanup::model::AppItem {
+        let apps = state::app_names(&[dasypus::model::AppItem {
             name: "Brave Browser".to_string(),
             bundle_id: Some("com.brave.Browser".to_string()),
             path: PathBuf::from("/Applications/Brave Browser.app"),

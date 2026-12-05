@@ -72,7 +72,7 @@ const PROTECTED: [&str; 30] = [
 const LIST_REASON: &str =
     "On the protected list: signing, access tools and shared runtimes stay installed.";
 const INCOMPLETE_REASON: &str =
-    "Some installed items could not be read, so MacCleanUp cannot tell what depends on this.";
+    "Some installed items could not be read, so Dasypus cannot tell what depends on this.";
 const OUTPUT_LINES: usize = 12;
 const OUTPUT_LINE_CHARS: usize = 300;
 
@@ -277,7 +277,7 @@ fn env_file_problem(files: &[PathBuf]) -> Option<String> {
             Ok(text) => {
                 if let Some(key) = env_file_override(&text) {
                     return Some(format!(
-                        "{} sets {key}, which brew would use in place of MacCleanUp's setting.",
+                        "{} sets {key}, which brew would use in place of Dasypus's setting.",
                         file.display()
                     ));
                 }
@@ -346,7 +346,7 @@ fn is_valid_part(part: &str) -> bool {
         && !part.contains("..")
 }
 
-/// True for a name MacCleanUp passes to brew for `kind`. A formula or cask
+/// True for a name Dasypus passes to brew for `kind`. A formula or cask
 /// is a bare name: lowercase letters, digits and `@+._-`, starting with a
 /// letter or digit, with no `..` and no `.rb` ending. A tap is exactly
 /// `user/repository`, each part following the same rule.
@@ -482,7 +482,7 @@ impl Inventory {
             return None;
         }
         if !is_valid_name(kind, name) {
-            return Some("The name has characters MacCleanUp does not pass to brew.".to_string());
+            return Some("The name has characters Dasypus does not pass to brew.".to_string());
         }
         let names = self.names(kind, name);
         if names.iter().any(|name| is_on_protected_list(kind, name)) {
@@ -1195,7 +1195,7 @@ fn checked_items<'a>(
     for item in chosen {
         if !is_valid_name(item.kind, &item.name) {
             return Err(Refusal(format!(
-                "\"{}\" is not a Homebrew name MacCleanUp passes to brew. Nothing ran.",
+                "\"{}\" is not a Homebrew name Dasypus passes to brew. Nothing ran.",
                 item.name
             )));
         }
@@ -1344,7 +1344,7 @@ pub fn run_uninstall(
                 }
                 None => {
                     success = false;
-                    status.push_str(", but MacCleanUp could not check that it is gone");
+                    status.push_str(", but Dasypus could not check that it is gone");
                 }
             }
         }
