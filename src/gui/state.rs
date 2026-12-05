@@ -314,25 +314,23 @@ type ItemScan = fn(&Path, &Control) -> ScanResult<CleanItem>;
 
 #[derive(Debug)]
 enum WorkerMessage {
-    Items(u64, Section, ScanResult<CleanItem>),
-    Chats(u64, ScanResult<Conversation>),
-    Applications(u64, ScanResult<AppItem>),
+    Items(Section, ScanResult<CleanItem>),
+    Chats(ScanResult<Conversation>),
+    Applications(ScanResult<AppItem>),
     Overview(
-        u64,
         ScanResult<CleanItem>,
         ScanResult<AppItem>,
         Option<VolumeUsage>,
     ),
-    Breakdown(u64, Option<VolumeUsage>, Breakdown),
+    Breakdown(Option<VolumeUsage>, Breakdown),
     Disk(
-        u64,
         PathBuf,
         std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
     ),
-    Storage(u64, StorageExtras, Option<VolumeUsage>),
-    Operation(u64, Section, Vec<(String, u64)>, OperationResult),
-    Homebrew(u64, HomebrewScan),
-    BrewRun(u64, UninstallReport),
+    Storage(StorageExtras, Option<VolumeUsage>),
+    Operation(Section, Vec<(String, u64)>, OperationResult),
+    Homebrew(HomebrewScan),
+    BrewRun(UninstallReport),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -388,8 +386,8 @@ pub struct State {
     stopped: [bool; Section::COUNT],
     status_read_at: Option<Instant>,
     operation_summary: Option<String>,
-    sender: Sender<WorkerMessage>,
-    receiver: Receiver<WorkerMessage>,
+    sender: Sender<(u64, WorkerMessage)>,
+    receiver: Receiver<(u64, WorkerMessage)>,
     generation: u64,
     /// The running job's stop flag and progress counts.
     control: Arc<Control>,
@@ -645,40 +643,29 @@ impl State {
             _ => None,
         };
         if let Some((label, scan)) = list {
-            self.spawn(label, vec![section], move |generation, cancel| {
-                WorkerMessage::Items(generation, section, scan(&home, cancel))
+            self.spawn(label, vec![section], move |cancel| {
+                WorkerMessage::Items(section, scan(&home, cancel))
             });
             return;
         }
         match section {
-            Section::TerminalChats => self.spawn(
-                "Looking for terminal chats",
-                vec![section],
-                move |generation, cancel| {
-                    WorkerMessage::Chats(generation, scan_terminal_chats(&home, cancel))
-                },
-            ),
-            Section::Applications => self.spawn(
-                "Measuring installed apps",
-                vec![section],
-                move |generation, cancel| {
-                    WorkerMessage::Applications(generation, scan_apps(&home, cancel))
-                },
-            ),
+            Section::TerminalChats => {
+                self.spawn("Looking for terminal chats", vec![section], move |cancel| {
+                    WorkerMessage::Chats(scan_terminal_chats(&home, cancel))
+                })
+            }
+            Section::Applications => {
+                self.spawn("Measuring installed apps", vec![section], move |cancel| {
+                    WorkerMessage::Applications(scan_apps(&home, cancel))
+                })
+            }
             Section::Disk => self.open_folder(self.disk_root.clone()),
             Section::Homebrew => {
                 if let Some(brew) = self.brew.clone() {
-                    self.spawn(
-                        "Reading Homebrew",
-                        vec![section],
-                        move |generation, cancel| {
-                            let roots = HomebrewRoots::for_home(&home);
-                            WorkerMessage::Homebrew(
-                                generation,
-                                scan_homebrew(brew.as_ref(), &roots, cancel),
-                            )
-                        },
-                    );
+                    self.spawn("Reading Homebrew", vec![section], move |cancel| {
+                        let roots = HomebrewRoots::for_home(&home);
+                        WorkerMessage::Homebrew(scan_homebrew(brew.as_ref(), &roots, cancel))
+                    });
                 }
             }
             Section::Status | Section::Storage => {
@@ -686,9 +673,8 @@ impl State {
                 self.spawn(
                     "Reading Trash and snapshots",
                     vec![section],
-                    move |generation, cancel| {
+                    move |cancel| {
                         WorkerMessage::Storage(
-                            generation,
                             system::storage_extras(&home, cancel),
                             system::volume_usage(),
                         )
@@ -708,7 +694,7 @@ impl State {
         self.spawn(
             "Scanning caches and apps",
             vec![Section::Clean, Section::Applications],
-            move |generation, cancel| {
+            move |cancel| {
                 let (clean, apps, volumes) = std::thread::scope(|scope| {
                     let apps = scope.spawn(|| scan_apps(&home, cancel));
                     let volumes = scope.spawn(system::volume_usage);
@@ -719,7 +705,7 @@ impl State {
                         volumes.join().ok().flatten(),
                     )
                 });
-                WorkerMessage::Overview(generation, clean, apps, volumes)
+                WorkerMessage::Overview(clean, apps, volumes)
             },
         );
     }
@@ -735,13 +721,9 @@ impl State {
         self.spawn(
             "Measuring storage",
             vec![Section::Overview],
-            move |generation, control| {
+            move |control| {
                 let volumes = system::volume_usage();
-                WorkerMessage::Breakdown(
-                    generation,
-                    volumes,
-                    system::storage_breakdown(&home, control),
-                )
+                WorkerMessage::Breakdown(volumes, system::storage_breakdown(&home, control))
             },
         );
     }
@@ -761,13 +743,13 @@ impl State {
         let label = format!("Measuring {}", tilde_path(&root, &self.home));
         let measured = self.disk_tree.clone().filter(|tree| tree.covers(&root));
         let home = self.home.clone();
-        self.spawn(label, vec![Section::Disk], move |generation, cancel| {
+        self.spawn(label, vec![Section::Disk], move |cancel| {
             let tree = match measured {
                 Some(tree) => Ok(tree),
                 None => measure_tree(&root, cancel).map(Arc::new),
             };
             let result = tree.and_then(|tree| Ok((tree.list(&root, &home)?, tree)));
-            WorkerMessage::Disk(generation, root, result)
+            WorkerMessage::Disk(root, result)
         });
     }
 
@@ -827,14 +809,14 @@ impl State {
 
     fn spawn<F>(&mut self, label: impl Into<String>, sections: Vec<Section>, work: F)
     where
-        F: FnOnce(u64, &Control) -> WorkerMessage + Send + 'static,
+        F: FnOnce(&Control) -> WorkerMessage + Send + 'static,
     {
         self.start_job(label.into(), false, sections, work);
     }
 
     fn start_job<F>(&mut self, label: String, mutating: bool, sections: Vec<Section>, work: F)
     where
-        F: FnOnce(u64, &Control) -> WorkerMessage + Send + 'static,
+        F: FnOnce(&Control) -> WorkerMessage + Send + 'static,
     {
         self.generation += 1;
         let generation = self.generation;
@@ -849,7 +831,7 @@ impl State {
             sections,
         });
         std::thread::spawn(move || {
-            let _ = sender.send(work(generation, &control));
+            let _ = sender.send((generation, work(&control)));
             if let Some(waker) = waker {
                 waker();
             }
@@ -857,19 +839,7 @@ impl State {
     }
 
     pub fn poll_worker(&mut self) {
-        while let Ok(message) = self.receiver.try_recv() {
-            let generation = match &message {
-                WorkerMessage::Items(generation, ..)
-                | WorkerMessage::Chats(generation, _)
-                | WorkerMessage::Applications(generation, _)
-                | WorkerMessage::Overview(generation, ..)
-                | WorkerMessage::Breakdown(generation, ..)
-                | WorkerMessage::Disk(generation, ..)
-                | WorkerMessage::Storage(generation, ..)
-                | WorkerMessage::Operation(generation, ..)
-                | WorkerMessage::Homebrew(generation, _)
-                | WorkerMessage::BrewRun(generation, _) => *generation,
-            };
+        while let Ok((generation, message)) = self.receiver.try_recv() {
             if generation != self.generation {
                 continue;
             }
@@ -878,20 +848,20 @@ impl State {
             self.control = Arc::default();
             let mut refresh_failed = false;
             let message = match message {
-                WorkerMessage::Items(_, section, result) => {
+                WorkerMessage::Items(section, result) => {
                     let count = result.items.len();
                     if let Some(items) = self.items_mut(section) {
                         *items = result.items;
                     }
                     self.finish_scan(section, count, result.errors)
                 }
-                WorkerMessage::Chats(_, result) => {
+                WorkerMessage::Chats(result) => {
                     let count = result.items.len();
                     self.chats = result.items;
                     self.finish_scan(Section::TerminalChats, count, result.errors)
                 }
-                WorkerMessage::Applications(_, result) => self.finish_apps(result),
-                WorkerMessage::Overview(_, clean, apps, volumes) => {
+                WorkerMessage::Applications(result) => self.finish_apps(result),
+                WorkerMessage::Overview(clean, apps, volumes) => {
                     let count = clean.items.len();
                     self.clean_items = clean.items;
                     let clean = self.finish_scan(Section::Clean, count, clean.errors);
@@ -899,28 +869,28 @@ impl State {
                     self.keep_volumes(volumes);
                     format!("Caches: {clean} Apps: {apps}")
                 }
-                WorkerMessage::Breakdown(_, volumes, breakdown) => {
+                WorkerMessage::Breakdown(volumes, breakdown) => {
                     self.keep_volumes(volumes);
                     self.breakdown = Some(breakdown);
                     "Storage measured.".to_string()
                 }
-                WorkerMessage::Disk(_, root, result) => self.finish_disk(&root, result),
-                WorkerMessage::Storage(_, extras, volumes) => {
+                WorkerMessage::Disk(root, result) => self.finish_disk(&root, result),
+                WorkerMessage::Storage(extras, volumes) => {
                     self.extras = Some(extras);
                     self.keep_volumes(volumes);
                     "Storage and system metrics refreshed.".to_string()
                 }
-                WorkerMessage::Operation(_, section, moves, result) => {
+                WorkerMessage::Operation(section, moves, result) => {
                     self.finish_operation(section, moves, result);
                     continue;
                 }
-                WorkerMessage::Homebrew(_, scan) => {
+                WorkerMessage::Homebrew(scan) => {
                     let count = scan.items.len();
                     refresh_failed = !scan.errors.is_empty();
                     self.homebrew.items = scan.items;
                     self.finish_scan(Section::Homebrew, count, scan.errors)
                 }
-                WorkerMessage::BrewRun(_, report) => {
+                WorkerMessage::BrewRun(report) => {
                     self.finish_brew_run(report);
                     continue;
                 }
@@ -1524,7 +1494,7 @@ impl State {
         let brew = self.brew.clone();
         let scan = self.homebrew.clone();
         let action = confirmation.action;
-        self.start_job(label.to_string(), true, Vec::new(), move |generation, _| {
+        self.start_job(label.to_string(), true, Vec::new(), move |_| {
             let result = match action {
                 PendingAction::Items(_) => trash_items(&items, &home),
                 PendingAction::Applications => trash_apps(&apps, &home),
@@ -1543,10 +1513,10 @@ impl State {
                             ..UninstallReport::default()
                         },
                     };
-                    return WorkerMessage::BrewRun(generation, report);
+                    return WorkerMessage::BrewRun(report);
                 }
             };
-            WorkerMessage::Operation(generation, section, moves, result)
+            WorkerMessage::Operation(section, moves, result)
         });
     }
 
