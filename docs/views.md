@@ -66,6 +66,8 @@ Caches and temporary folders of AI command-line tools, and the data of AI apps t
 
 A cache whose tool is running shows In use and cannot be ticked, because moving it can break the tool while it works. The uv cache also has Prune, which runs `uv cache prune` after a review. uv removes the entries itself, so they do not go to the Trash.
 
+The details panel of an in-use cache lists what uses it, one line for each process with its PID and a short command. Each line has Quit, and Quit all appears when there is more than one. Quit asks twice before it stops anything, because the process may be an agent or a server in the middle of its work. A process that does not stop within 5 seconds gets Force quit. After a quit, the list is scanned again, and a cache that nothing uses anymore can be ticked.
+
 ### Terminal chats
 
 One row per saved conversation, grouped by tool. The tools whose conversations can move are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. Conversations of Pi, Qwen Code, Continue CLI, GitHub Copilot CLI, OpenHands CLI, Mistral Vibe, Qoder CLI and Codebuff can move too.

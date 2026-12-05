@@ -83,7 +83,7 @@ The app is built for Apple silicon only.
 
 - **Every item is checked again right before it moves.** Its path must still match the place and shape the scan found, and the file must be the same one. Dasypus skips and reports any item that changed.
 
-- **It never runs as root and never quits other apps.** It runs no privileged commands, and it never signals, pauses or quits another process. Close an app before removing its caches or uninstalling it.
+- **It never runs as root and never quits an app on its own.** It runs no privileged commands. The only processes it stops are the ones you pick with Quit in AI leftovers, after two confirmations. Close an app before removing its caches or uninstalling it.
 
 [docs/safety.md](docs/safety.md) lists every guard behind these promises, for each kind of item.
 
@@ -100,7 +100,7 @@ A sidebar lists the views. Lists have a details panel on the right that shows wh
 - **Duplicate files:** files of 1 MB or more with the same contents. Every copy except the oldest can move to the Trash.
 - **Build folders:** Cargo `target` and npm `node_modules` folders, which can move to the Trash.
 - **Leftovers:** startup items whose program is gone, and data named after apps that are not installed, which can move to the Trash.
-- **AI leftovers:** caches of AI command-line tools and data of AI apps that are not installed, which can move to the Trash. A cache whose tool is running stays put, and the uv cache can be pruned with uv's own command.
+- **AI leftovers:** caches of AI command-line tools and data of AI apps that are not installed, which can move to the Trash. A cache whose tool is running stays put and shows the PIDs that use it, which you can quit after two confirmations. The uv cache can be pruned with uv's own command.
 - **Terminal chats:** saved conversations, one row each. A conversation that is not in use can move to the Trash.
 - **Homebrew:** old versions, unused taps, cask records whose app is gone and formulae nothing depends on, which `brew` uninstalls or cleans up.
 - **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash, and Docker and OrbStack data, which is only shown.
