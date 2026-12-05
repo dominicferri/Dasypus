@@ -1137,14 +1137,30 @@ impl State {
         self.scan(Section::Homebrew);
     }
 
+    fn rows(&self, section: Section) -> Option<&dyn Rows> {
+        match section {
+            Section::Applications => Some(&self.app_items),
+            Section::Homebrew => Some(&self.homebrew.items),
+            Section::TerminalChats => Some(&self.chats),
+            Section::Disk => Some(&self.disk_items),
+            section => self.items(section).map(|items| items as &dyn Rows),
+        }
+    }
+
+    fn rows_mut(&mut self, section: Section) -> Option<&mut dyn Rows> {
+        match section {
+            Section::Applications => Some(&mut self.app_items),
+            Section::Homebrew => Some(&mut self.homebrew.items),
+            Section::TerminalChats => Some(&mut self.chats),
+            Section::Disk => Some(&mut self.disk_items),
+            section => self.items_mut(section).map(|items| items as &mut dyn Rows),
+        }
+    }
+
     pub fn len(&self, section: Section) -> usize {
         match section {
-            Section::Applications => self.app_items.len(),
-            Section::Homebrew => self.homebrew.items.len(),
-            Section::TerminalChats => self.chats.len(),
-            Section::Disk => self.disk_items.len(),
             Section::Activity => self.activity.len(),
-            section => self.items(section).map_or(0, Vec::len),
+            section => self.rows(section).map_or(0, |rows| rows.len()),
         }
     }
 
@@ -1157,75 +1173,42 @@ impl State {
     }
 
     pub fn is_selected(&self, index: usize) -> bool {
-        match self.section {
-            Section::Applications => self.app_items.get(index).is_some_and(|app| app.selected),
-            Section::Disk => self.disk_items.get(index).is_some_and(|item| item.selected),
-            Section::Homebrew => self
-                .homebrew
-                .items
-                .get(index)
-                .is_some_and(|item| item.selected),
-            Section::TerminalChats => self.chats.get(index).is_some_and(|chat| chat.selected),
-            section => self
-                .items(section)
-                .and_then(|items| items.get(index))
-                .is_some_and(|item| item.selected),
-        }
+        self.rows(self.section)
+            .is_some_and(|rows| rows.is_selected(index))
     }
 
     /// Ticks or clears one item of the current section. A protected disk
     /// or Homebrew item stays clear.
     pub fn toggle(&mut self, index: usize) {
-        match self.section {
-            Section::Disk => {
-                if let Some(item) = self.disk_items.get_mut(index) {
-                    item.selected = !item.selected && !item.protected;
-                }
-            }
-            Section::Homebrew => {
-                if let Some(item) = self.homebrew.items.get_mut(index) {
-                    item.selected = !item.selected && item.protected.is_none();
-                }
-            }
-            Section::Applications => {
-                if let Some(app) = self.app_items.get_mut(index) {
-                    app.selected = !app.selected;
-                }
-            }
-            Section::TerminalChats => {
-                if let Some(chat) = self.chats.get_mut(index) {
-                    chat.selected = !chat.selected && chat.can_move();
-                }
-            }
-            section => {
-                if let Some(item) = self
-                    .items_mut(section)
-                    .and_then(|items| items.get_mut(index))
-                {
-                    item.selected = !item.selected && item.category.can_move();
-                }
-            }
+        if let Some(rows) = self.rows_mut(self.section) {
+            rows.toggle(index);
         }
     }
 
     /// False for a list item Dasypus shows but never moves.
     pub fn can_tick(&self, index: usize) -> bool {
+        let tickable = self
+            .rows(self.section)
+            .and_then(|rows| rows.can_tick(index));
         match self.section {
-            Section::Homebrew => self
-                .homebrew
-                .items
-                .get(index)
-                .is_some_and(|item| item.protected.is_none()),
-            Section::Disk => self
-                .disk_items
-                .get(index)
-                .is_some_and(|item| !item.protected),
-            Section::TerminalChats => self.chats.get(index).is_some_and(Conversation::can_move),
-            section => self
-                .items(section)
-                .and_then(|items| items.get(index))
-                .is_none_or(|item| item.category.can_move()),
+            Section::Homebrew | Section::Disk | Section::TerminalChats => tickable.unwrap_or(false),
+            _ => tickable.unwrap_or(true),
         }
+    }
+
+    /// The rows of `indices` the person may tick.
+    pub fn tickable(&self, indices: &[usize]) -> Vec<usize> {
+        indices
+            .iter()
+            .copied()
+            .filter(|&index| self.can_tick(index))
+            .collect()
+    }
+
+    /// True when some of `indices` can be ticked and every one of those is.
+    pub fn all_ticked(&self, indices: &[usize]) -> bool {
+        let tickable = self.tickable(indices);
+        !tickable.is_empty() && tickable.iter().all(|&index| self.is_selected(index))
     }
 
     /// The Terminal chats rows the filter and the "Older than" choice let
@@ -1259,11 +1242,7 @@ impl State {
     /// Selects every item in `indices` unless all are already selected, in
     /// which case it clears them.
     pub fn toggle_all(&mut self, indices: &[usize]) {
-        let indices: Vec<usize> = indices
-            .iter()
-            .copied()
-            .filter(|&index| self.can_tick(index))
-            .collect();
+        let indices = self.tickable(indices);
         let select = indices.iter().any(|&index| !self.is_selected(index));
         for &index in &indices {
             if self.is_selected(index) != select {
@@ -1273,38 +1252,8 @@ impl State {
     }
 
     pub fn selected_total(&self, section: Section) -> (usize, u64) {
-        let sum = |items: &mut dyn Iterator<Item = u64>| {
-            items.fold((0, 0), |(count, bytes), item| (count + 1, bytes + item))
-        };
-        match section {
-            Section::Applications => sum(&mut self
-                .app_items
-                .iter()
-                .filter(|item| item.selected)
-                .map(|item| item.bytes)),
-            Section::Disk => sum(&mut self
-                .disk_items
-                .iter()
-                .filter(|item| item.selected)
-                .map(|item| item.bytes)),
-            Section::Homebrew => sum(&mut self
-                .homebrew
-                .items
-                .iter()
-                .filter(|item| item.selected)
-                .map(|item| item.bytes)),
-            Section::TerminalChats => sum(&mut self
-                .chats
-                .iter()
-                .filter(|chat| chat.selected)
-                .map(|chat| chat.bytes)),
-            section => self.items(section).map_or((0, 0), |items| {
-                sum(&mut items
-                    .iter()
-                    .filter(|item| item.selected)
-                    .map(|item| item.bytes))
-            }),
-        }
+        self.rows(section)
+            .map_or((0, 0), |rows| rows.selected_total())
     }
 
     /// Opens the review dialog for the current section's selection.
@@ -1736,6 +1685,76 @@ pub mod fake_brew {
             ],
             errors: Vec::new(),
         }
+    }
+}
+
+trait Row {
+    fn selected(&self) -> bool;
+    fn set_selected(&mut self, selected: bool);
+    fn can_tick(&self) -> bool;
+    fn bytes(&self) -> u64;
+}
+
+macro_rules! row {
+    ($type:ty, $row:ident => $can_tick:expr) => {
+        impl Row for $type {
+            fn selected(&self) -> bool {
+                self.selected
+            }
+            fn set_selected(&mut self, selected: bool) {
+                self.selected = selected;
+            }
+            fn can_tick(&self) -> bool {
+                let $row = self;
+                $can_tick
+            }
+            fn bytes(&self) -> u64 {
+                self.bytes
+            }
+        }
+    };
+}
+
+row!(CleanItem, item => item.category.can_move());
+row!(AppItem, _app => true);
+row!(DiskItem, item => !item.protected);
+row!(BrewItem, item => item.protected.is_none());
+row!(Conversation, chat => chat.can_move());
+
+trait Rows {
+    fn len(&self) -> usize;
+    fn is_selected(&self, index: usize) -> bool;
+    fn can_tick(&self, index: usize) -> Option<bool>;
+    fn toggle(&mut self, index: usize);
+    fn selected_total(&self) -> (usize, u64);
+}
+
+impl<T: Row> Rows for Vec<T> {
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    fn is_selected(&self, index: usize) -> bool {
+        self.get(index).is_some_and(Row::selected)
+    }
+
+    fn can_tick(&self, index: usize) -> Option<bool> {
+        self.get(index).map(Row::can_tick)
+    }
+
+    fn toggle(&mut self, index: usize) {
+        if let Some(row) = self.get_mut(index) {
+            let selected = !row.selected() && row.can_tick();
+            row.set_selected(selected);
+        }
+    }
+
+    fn selected_total(&self) -> (usize, u64) {
+        self.iter()
+            .filter(|row| row.selected())
+            .fold((0, 0), |(count, bytes), row| {
+                (count + 1, bytes + row.bytes())
+            })
     }
 }
 

@@ -638,9 +638,10 @@ impl Dasypus {
         let mut toggle_all = false;
         let mut sort = None;
         let focused = self.state.focus_index();
-        let all_selected = order
+        let all_selected = self
+            .state
+            .tickable(&order)
             .iter()
-            .filter(|&&index| self.state.can_tick(index))
             .all(|&index| self.is_selected(index));
         let third = section.spec().third_column;
         let row_height = 30.0;
@@ -1069,11 +1070,10 @@ impl Dasypus {
         ui.add_space(12.0);
         let total: u64 = self.state.disk_items.iter().map(|item| item.bytes).sum();
         let focused = self.state.focus_index();
-        let selectable: Vec<usize> = (0..self.state.disk_items.len())
-            .filter(|&index| !self.state.disk_items[index].protected)
-            .collect();
-        let all_selected =
-            !selectable.is_empty() && selectable.iter().all(|&index| self.is_selected(index));
+        let selectable = self
+            .state
+            .tickable(&(0..self.state.disk_items.len()).collect::<Vec<_>>());
+        let all_selected = self.state.all_ticked(&selectable);
         let mut clicked = None;
         let mut opened = None;
         let mut toggled = None;
@@ -1112,18 +1112,16 @@ impl Dasypus {
                         let index = row.index();
                         let item = &self.state.disk_items[index];
                         row.set_selected(focused == Some(index));
+                        let tickable = self.state.can_tick(index);
                         row.col(|ui| {
                             let mut selected = item.selected;
-                            let hint = if item.protected {
-                                format!("{} is protected", item.name)
-                            } else {
+                            let hint = if tickable {
                                 format!("Select {}", item.name)
+                            } else {
+                                format!("{} is protected", item.name)
                             };
                             if ui
-                                .add_enabled(
-                                    !item.protected,
-                                    egui::Checkbox::new(&mut selected, ""),
-                                )
+                                .add_enabled(tickable, egui::Checkbox::new(&mut selected, ""))
                                 .on_hover_text(hint.clone())
                                 .on_disabled_hover_text(hint)
                                 .clicked()
@@ -1659,7 +1657,7 @@ impl Dasypus {
                                 let index = indices[row.index()];
                                 let item = &items[index];
                                 row.set_selected(focused == Some(index));
-                                let tickable = item.protected.is_none();
+                                let tickable = self.state.can_tick(index);
                                 row.col(|ui| {
                                     let mut selected = item.selected;
                                     let check = ui
@@ -1787,17 +1785,8 @@ impl Dasypus {
         }
 
         let chats = &self.state.chats;
-        let movable = |indices: &[usize]| -> Vec<usize> {
-            indices
-                .iter()
-                .copied()
-                .filter(|&index| chats[index].can_move())
-                .collect()
-        };
-        let ticked = |indices: &[usize]| {
-            let movable = movable(indices);
-            !movable.is_empty() && movable.iter().all(|&index| chats[index].selected)
-        };
+        let movable = |indices: &[usize]| self.state.tickable(indices);
+        let ticked = |indices: &[usize]| self.state.all_ticked(indices);
         let mut toggle = None;
         let mut toggle_group: Option<Vec<usize>> = None;
         let mut focus = None;
@@ -1862,7 +1851,7 @@ impl Dasypus {
                                 let index = indices[row.index()];
                                 let chat = &chats[index];
                                 row.set_selected(focused == Some(index));
-                                let tickable = chat.can_move();
+                                let tickable = self.state.can_tick(index);
                                 let name = chat.name();
                                 let shade = |ui: &Ui| if tickable { CHALK } else { silt(ui) };
                                 row.col(|ui| {
@@ -2014,12 +2003,8 @@ impl Dasypus {
                 _ => groups.push(index..index + 1),
             }
         }
-        let movable: Vec<usize> = order
-            .iter()
-            .copied()
-            .filter(|&index| items[index].category.can_move())
-            .collect();
-        let mut all = !movable.is_empty() && movable.iter().all(|&index| items[index].selected);
+        let movable = self.state.tickable(&order);
+        let mut all = self.state.all_ticked(&movable);
         let mut toggle = None;
         let mut toggle_all = false;
         let mut focus = None;
@@ -2076,7 +2061,7 @@ impl Dasypus {
                                 let index = indices[row.index()];
                                 let item = &items[index];
                                 row.set_selected(focused == Some(index));
-                                let tickable = item.category.can_move();
+                                let tickable = self.state.can_tick(index);
                                 let path = tilde_path(&item.path, home);
                                 row.col(|ui| {
                                     let mut selected = item.selected;
