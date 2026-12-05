@@ -275,14 +275,17 @@ impl Dasypus {
         let state = &self.state;
         let total = |items: &[CleanItem]| format_bytes(items.iter().map(|item| item.bytes).sum());
         match section {
-            Section::Duplicates if state.is_loaded(section) => format_bytes(
-                state
-                    .duplicate_items
-                    .iter()
-                    .filter(|item| item.category.can_move())
-                    .map(|item| item.bytes)
-                    .sum(),
-            ),
+            Section::Duplicates | Section::VirtualMachines if state.is_loaded(section) => {
+                format_bytes(
+                    state
+                        .items(section)
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| item.category.can_move())
+                        .map(|item| item.bytes)
+                        .sum(),
+                )
+            }
             section if section.spec().clean_items && state.is_loaded(section) => state
                 .items(section)
                 .map(|items| total(items))
@@ -356,7 +359,11 @@ impl Dasypus {
                 if breakdown.mail.is_none() {
                     unread.push("Mail and Messages");
                 }
-                if breakdown.trash.is_none() {
+                if state
+                    .extras
+                    .as_ref()
+                    .is_some_and(|extras| extras.trash.is_none())
+                {
                     unread.push("the Trash");
                 }
                 if !unread.is_empty() {
@@ -2254,6 +2261,7 @@ impl Dasypus {
                 .breakdown
                 .iter()
                 .flat_map(|breakdown| &breakdown.entries)
+                .chain(state.extras.iter().flat_map(|extras| &extras.trash_entries))
                 .filter(|entry| entry.part == wanted)
                 .take(15)
                 .map(|entry| (entry.path.clone(), entry.size.bytes))
@@ -3039,11 +3047,7 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
             1,
         ));
     }
-    if let Some(trash) = state
-        .breakdown
-        .as_ref()
-        .and_then(|breakdown| breakdown.trash)
-    {
+    if let Some(trash) = state.extras.as_ref().and_then(|extras| extras.trash) {
         parts.push((Part::Trash, "Trash", trash.bytes, trash.items, 6));
     }
     if let Some(volumes) = &state.volumes {
@@ -3997,6 +4001,9 @@ mod tests {
                 items: None,
             }),
             mail: None,
+            ..Default::default()
+        });
+        state.extras = Some(dasypus::system::StorageExtras {
             trash: Some(Size {
                 bytes: 10,
                 complete: true,
@@ -4069,11 +4076,6 @@ mod tests {
                 items: None,
             }),
             mail: None,
-            trash: Some(Size {
-                bytes: share(1),
-                complete: true,
-                items: None,
-            }),
             entries: vec![dasypus::system::StorageEntry {
                 part: StoragePart::Files,
                 path: documents,
@@ -4085,7 +4087,12 @@ mod tests {
             }],
         });
         state.extras = Some(dasypus::system::StorageExtras {
-            trash: None,
+            trash: Some(Size {
+                bytes: share(1),
+                complete: true,
+                items: None,
+            }),
+            trash_entries: Vec::new(),
             snapshots: Some(vec![
                 "com.apple.TimeMachine.2026-11-23-092637.local".to_string()
             ]),
@@ -4789,6 +4796,39 @@ mod tests {
         assert_eq!(
             harness.state().state.selected_total(Section::Duplicates).0,
             0
+        );
+    }
+
+    #[test]
+    fn virtual_machines_hint_counts_only_rows_that_can_move() {
+        let home =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-vm-hint-home");
+        plant(
+            &home,
+            &[
+                (
+                    "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+                    4_000_000,
+                ),
+                ("VMs/Ubuntu.utm/Data/disk.qcow2", 2_500_000),
+            ],
+        );
+        let mut harness = harness(home);
+        settle(&mut harness);
+        harness.state_mut().state.scan(Section::VirtualMachines);
+        settle(&mut harness);
+        let items = &harness.state().state.vm_items;
+        assert_eq!(items.len(), 2);
+        let all: u64 = items.iter().map(|item| item.bytes).sum();
+        let movable: u64 = items
+            .iter()
+            .filter(|item| item.category.can_move())
+            .map(|item| item.bytes)
+            .sum();
+        assert!(movable > 0 && movable < all);
+        assert_eq!(
+            harness.state().nav_hint(Section::VirtualMachines),
+            format_bytes(movable)
         );
     }
 

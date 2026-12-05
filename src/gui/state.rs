@@ -396,7 +396,7 @@ enum WorkerMessage {
         ScanResult<AppItem>,
         Option<VolumeUsage>,
     ),
-    Breakdown(Option<VolumeUsage>, Breakdown),
+    Breakdown(Option<VolumeUsage>, Breakdown, StorageExtras),
     Disk(
         PathBuf,
         std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
@@ -781,7 +781,8 @@ impl State {
             vec![Section::Overview],
             move |control| {
                 let volumes = system::volume_usage();
-                WorkerMessage::Breakdown(volumes, system::storage_breakdown(&home, control))
+                let extras = system::storage_extras(&home, control);
+                WorkerMessage::Breakdown(volumes, system::storage_breakdown(&home, control), extras)
             },
         );
     }
@@ -937,9 +938,10 @@ impl State {
                     self.keep_volumes(volumes);
                     format!("Caches: {clean} Apps: {apps}")
                 }
-                WorkerMessage::Breakdown(volumes, breakdown) => {
+                WorkerMessage::Breakdown(volumes, breakdown, extras) => {
                     self.keep_volumes(volumes);
                     self.breakdown = Some(breakdown);
+                    self.extras = Some(extras);
                     "Storage measured.".to_string()
                 }
                 WorkerMessage::Disk(root, result) => {
@@ -1067,9 +1069,25 @@ impl State {
             }
             _ => self.disk_tree = None,
         }
+        let gone = |path: &Path| moved.iter().any(|moved| path.starts_with(moved));
+        for section in Section::ALL {
+            let changed = match section {
+                Section::Applications => drop_rows(&mut self.app_items, |app| gone(&app.path)),
+                Section::TerminalChats => drop_rows(&mut self.chats, |chat| {
+                    chat.paths.iter().any(|item| gone(&item.path))
+                }),
+                Section::Disk => drop_rows(&mut self.disk_items, |item| gone(&item.path)),
+                _ => self
+                    .items_mut(section)
+                    .is_some_and(|items| drop_rows(items, |item| gone(&item.path))),
+            };
+            if changed {
+                self.focus[section.index()] = None;
+            }
+        }
         for app in &mut self.app_items {
-            app.related.retain(|related| !moved.contains(&related.path));
-            app.data.retain(|data| !moved.contains(&data.path));
+            app.related.retain(|related| !gone(&related.path));
+            app.data.retain(|data| !gone(&data.path));
         }
     }
 
@@ -1113,6 +1131,9 @@ impl State {
         self.invalidate(&result.moved_paths);
         if result.moved > 0 {
             self.breakdown = None;
+            self.extras = None;
+            self.loaded[Section::Status.index()] = false;
+            self.loaded[Section::Storage.index()] = false;
         }
         self.set_message(
             MessageKind::Result {
@@ -1121,10 +1142,6 @@ impl State {
             summary,
         );
         if section == Section::Disk {
-            self.disk_items
-                .retain(|item| !result.moved_paths.contains(&item.path));
-            let index = Section::Disk.index();
-            self.focus[index] = self.focus[index].filter(|focus| *focus < self.disk_items.len());
             return;
         }
         self.operation_summary = Some(self.message.clone());
@@ -1800,6 +1817,12 @@ impl<T: Row> Rows for Vec<T> {
     }
 }
 
+fn drop_rows<T>(rows: &mut Vec<T>, gone: impl Fn(&T) -> bool) -> bool {
+    let count = rows.len();
+    rows.retain(|row| !gone(row));
+    rows.len() != count
+}
+
 /// Installed app names by lowercased bundle ID.
 pub fn app_names(apps: &[AppItem]) -> HashMap<String, String> {
     apps.iter()
@@ -2375,6 +2398,66 @@ mod tests {
         wait_idle(&mut state);
         let extras = state.extras.expect("extras");
         assert_eq!(extras.trash, None, "the fixture has no readable Trash");
+    }
+
+    #[test]
+    fn a_move_drops_rows_at_or_under_the_moved_paths_from_every_list() {
+        use dasypus::model::CleanCategory;
+        let home = fixture_home();
+        let mut state = State::new(home.clone(), None);
+        let folder = home.join("Downloads/sub");
+        let row =
+            |path: PathBuf| CleanItem::unselected(path, CleanCategory::LargeFile, "row".into());
+        state.large_items = vec![
+            row(folder.join("big.iso")),
+            row(home.join("Downloads/subway.iso")),
+        ];
+        state.installer_items = vec![row(folder.clone())];
+        state.focus[Section::LargeFiles.index()] = Some(1);
+        state.inject_operation(
+            Section::Disk,
+            OperationResult {
+                moved: 1,
+                moved_paths: vec![folder],
+                ..OperationResult::default()
+            },
+        );
+        assert_eq!(state.large_items.len(), 1);
+        assert_eq!(state.large_items[0].path, home.join("Downloads/subway.iso"));
+        assert!(state.installer_items.is_empty());
+        assert_eq!(state.focus[Section::LargeFiles.index()], None);
+    }
+
+    #[test]
+    fn a_move_forgets_the_trash_size_and_reads_it_again() {
+        let mut state = State::new(fixture_home(), None);
+        state.select_section(Section::Status);
+        state.update();
+        wait_idle(&mut state);
+        state.extras = Some(StorageExtras {
+            trash: Some(dasypus::scanner::Size {
+                bytes: 5,
+                complete: true,
+                items: None,
+            }),
+            ..StorageExtras::default()
+        });
+        state.inject_operation(
+            Section::Disk,
+            OperationResult {
+                moved: 1,
+                moved_paths: vec![fixture_home().join("Downloads/gone.dmg")],
+                ..OperationResult::default()
+            },
+        );
+        assert_eq!(state.extras, None);
+        state.update();
+        assert_eq!(
+            state.busy.as_ref().unwrap().label,
+            "Reading Trash and snapshots"
+        );
+        wait_idle(&mut state);
+        assert_eq!(state.extras.expect("extras").trash, None);
     }
 
     #[test]

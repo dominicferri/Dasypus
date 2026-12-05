@@ -882,6 +882,7 @@ fn is_macos_installer_name(path: &Path) -> bool {
 
 pub(crate) fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
     is_safe_installer_path_in(path, home, Path::new(SYSTEM_APPLICATIONS))
+        && !is_protected_disk_path(path, home)
 }
 
 fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> bool {
@@ -1812,6 +1813,24 @@ mod tests {
                 "{rejected}"
             );
         }
+    }
+
+    #[test]
+    fn installer_guard_refuses_a_protected_folder_reached_through_a_symlinked_root() {
+        let home = fresh_scratch("installers-protected");
+        fs::create_dir_all(home.join("Desktop")).unwrap();
+        fs::write(home.join("Desktop/Setup.dmg"), b"image").unwrap();
+        assert!(is_safe_installer_path(
+            &home.join("Desktop/Setup.dmg"),
+            &home
+        ));
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        fs::write(home.join(".ssh/Keys.dmg"), b"image").unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("Downloads")).unwrap();
+        assert!(!is_safe_installer_path(
+            &home.join("Downloads/Keys.dmg"),
+            &home
+        ));
     }
 
     #[test]

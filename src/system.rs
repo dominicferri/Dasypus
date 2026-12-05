@@ -128,6 +128,8 @@ pub fn sustained_high_cpu(first: &CpuSample, last: &CpuSample, threshold: f64) -
 pub struct StorageExtras {
     /// None when macOS does not let Dasypus read the Trash.
     pub trash: Option<Size>,
+    /// Each item in the Trash with its size, largest first.
+    pub trash_entries: Vec<StorageEntry>,
     /// Names of the Time Machine local snapshots on the startup disk. None
     /// when `tmutil` cannot list them.
     pub snapshots: Option<Vec<String>>,
@@ -135,24 +137,46 @@ pub struct StorageExtras {
 
 /// Measures the Trash in `home` and lists the startup disk's local snapshots.
 pub fn storage_extras(home: &Path, control: &Control) -> StorageExtras {
+    let trash = trash_size(&home.join(".Trash"), control);
     StorageExtras {
-        trash: trash_size(&home.join(".Trash"), control),
+        trash: trash.as_ref().map(|(size, _)| *size),
+        trash_entries: trash.map(|(_, entries)| entries).unwrap_or_default(),
         snapshots: local_snapshots(),
     }
 }
 
-fn trash_size(trash: &Path, control: &Control) -> Option<Size> {
+fn trash_size(trash: &Path, control: &Control) -> Option<(Size, Vec<StorageEntry>)> {
     let children: Vec<PathBuf> = std::fs::read_dir(trash)
         .ok()?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()
         .ok()?;
     let sizes = measure_all(&children, control);
-    Some(Size {
+    let size = Size {
         bytes: sizes.iter().map(|size| size.bytes).sum(),
         complete: sizes.iter().all(|size| size.complete),
         items: sizes.iter().map(|size| size.items).sum(),
-    })
+    };
+    let mut entries: Vec<StorageEntry> = children
+        .into_iter()
+        .zip(sizes)
+        .map(|(path, size)| StorageEntry {
+            part: StoragePart::Trash,
+            path,
+            size,
+        })
+        .collect();
+    largest_first(&mut entries);
+    Some((size, entries))
+}
+
+fn largest_first(entries: &mut [StorageEntry]) {
+    entries.sort_by(|a, b| {
+        b.size
+            .bytes
+            .cmp(&a.size.bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
 }
 
 /// Lists snapshots with `tmutil listlocalsnapshots /`, which needs no
@@ -351,8 +375,6 @@ pub struct Breakdown {
     pub backups: Option<Size>,
     /// Mail and Messages data. None when neither folder can be read.
     pub mail: Option<Size>,
-    /// Items in the Trash. None when the Trash cannot be read.
-    pub trash: Option<Size>,
     /// Every folder or file measured, with its part, so the Storage view can
     /// show what each part holds. Backups list one folder per device.
     pub entries: Vec<StorageEntry>,
@@ -444,9 +466,6 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
         .collect();
     let has_mail = !mail.is_empty();
     parts.extend(mail.into_iter().map(|path| (Part::Mail, path)));
-    let trash = children(&home.join(".Trash"));
-    let has_trash = trash.is_some();
-    parts.extend(trash.into_iter().flatten().map(|path| (Part::Trash, path)));
     parts.retain(|(_, path)| exists(path));
 
     let paths: Vec<PathBuf> = parts.iter().map(|(_, path)| path.clone()).collect();
@@ -456,12 +475,7 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
         .zip(sizes)
         .map(|((part, path), size)| StorageEntry { part, path, size })
         .collect();
-    entries.sort_by(|a, b| {
-        b.size
-            .bytes
-            .cmp(&a.size.bytes)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    largest_first(&mut entries);
     let total = |wanted: Part| {
         entries.iter().filter(|entry| entry.part == wanted).fold(
             Size {
@@ -482,7 +496,6 @@ pub fn storage_breakdown(home: &Path, control: &Control) -> Breakdown {
         developer_roots,
         backups: has_backups.then(|| total(Part::Backups)),
         mail: has_mail.then(|| total(Part::Mail)),
-        trash: has_trash.then(|| total(Part::Trash)),
         entries,
     }
 }
@@ -884,7 +897,7 @@ mod tests {
             .all(|pair| pair[0].size.bytes >= pair[1].size.bytes));
         assert_eq!(breakdown.backups, None, "no backup folder in the fixture");
         assert_eq!(breakdown.mail, None);
-        assert_eq!(breakdown.trash, None);
+        assert_eq!(trash_size(&home.join(".Trash"), &Control::default()), None);
     }
 
     #[test]
@@ -905,7 +918,7 @@ mod tests {
         let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home/.Trash");
         assert_eq!(trash_size(&missing, &Control::default()), None);
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home/Library/Logs");
-        let size = trash_size(&folder, &Control::default()).unwrap();
+        let (size, _) = trash_size(&folder, &Control::default()).unwrap();
         assert!(size.complete && size.bytes > 0);
     }
 }

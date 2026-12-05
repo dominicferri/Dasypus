@@ -1,7 +1,7 @@
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    identity_matches, into_inner, is_build_folder, is_plain_absolute_path, item_identity, lock,
-    search_enters, walk, Control, Entry, ScanResult, Visit,
+    identity_matches, into_inner, is_build_folder, is_plain_absolute_path, is_protected_disk_path,
+    item_identity, lock, search_enters, walk, Control, Entry, ScanResult, Visit,
 };
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -277,6 +277,7 @@ pub fn is_safe_duplicate(item: &CleanItem, items: &[CleanItem], home: &Path) -> 
     if item.category != CleanCategory::Duplicate
         || item.modified.is_none()
         || !is_in_duplicate_roots(&item.path, home)
+        || is_protected_disk_path(&item.path, home)
         || !identity_matches(&item.path, item.identity)
     {
         return false;
