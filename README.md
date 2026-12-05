@@ -14,7 +14,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/dominicferri/Dasypus/releases/latest"><img src="https://img.shields.io/github/v/release/dominicferri/Dasypus?label=release" alt="Latest release"></a>
   <a href="https://github.com/dominicferri/Dasypus/actions/workflows/ci.yml"><img src="https://github.com/dominicferri/Dasypus/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 ![The Overview with the storage bar: the Your files part is open under the bar and shows its largest folder](docs/images/storage.png)
@@ -35,7 +37,7 @@
 
 - **Spots runaway processes.** The System view names any app or system process that kept a processor core busy for the last half minute. It only looks; it never quits anything.
 
-- **Uses the Trash, with one exception.** Files go to the Trash after a review dialog that lists every path, so you can restore anything until you empty the Trash. Homebrew items are the one exception: `brew` uninstalls them, after their own review dialog.
+- **Uses the Trash, with two exceptions.** Files go to the Trash after a review dialog that lists every path, so you can restore anything until you empty the Trash. Homebrew items are one exception: `brew` uninstalls them, after their own review dialog. The uv cache is the other, because Prune runs uv's own command.
 
 | Overview | Review before anything moves |
 | --- | --- |
@@ -79,7 +81,7 @@ The app is built for Apple silicon only.
 
 - **Files go to the Trash, and you can put them back.** Dasypus never deletes a file, empties the Trash, or falls back to a permanent delete. Put Back works until you empty the Trash.
 
-- **Homebrew is the one exception, and the dialog says so.** Removal runs `brew uninstall`, `brew untap` or `brew cleanup`, and you cannot put the item back. The review dialog shows the commands first.
+- **Homebrew and Prune are the two exceptions, and each dialog says so.** Removal runs `brew uninstall`, `brew untap` or `brew cleanup`, and Prune runs `uv cache prune`. You cannot put those items back. The review dialog shows the command first.
 
 - **Every item is checked again right before it moves.** Its path must still match the place and shape the scan found, and the file must be the same one. Dasypus skips and reports any item that changed.
 
@@ -106,7 +108,7 @@ A sidebar lists the views. Lists have a details panel on the right that shows wh
 - **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash, and Docker and OrbStack data, which is only shown.
 - **Disk map:** any folder drawn to scale. Ticked items that are not protected can move to the Trash.
 - **System:** processor, memory, disk use, uptime, and a check for busy processes. It only reads.
-- **Activity:** every Trash operation since the app opened, with any failures.
+- **Activity:** every move, uninstall, prune and quit since the app opened, with any failures.
 
 Caches and Applications scan together when the app opens. The other scans wait for a click, because macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time. Lists can be filtered by name and sorted by name, size, or last change.
 
@@ -149,28 +151,17 @@ Ten tests do not run by default, because they read real folders on the Mac or mo
 
 ## Source layout
 
-- `src/entries.rs`: bulk directory reads with an `lstat` fallback
-- `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, the item builder that most list scans share, containment, the path check that the move guards share, and identity checks
-- `src/layout.rs`: the fixed locations that several scans share, such as `/Applications` and `~/Applications`
-- `src/installed_apps.rs`: the installed apps and the bundle IDs they own, for Leftovers and AI leftovers
-- `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, including the moves of terminal chats, the Finder fallback, and the shared uninstall preview
-- `src/leftovers.rs`: startup items whose program is gone, and settings, data, or privileged helpers named after apps that are not installed
-- `src/duplicates.rs`: files with the same contents, found by length, a hash of the first 64 KB, then a full hash
-- `src/homebrew.rs`: what Homebrew can remove, the protected list, and the reviewed `brew` runs
-- `src/ai_leftovers.rs`: caches of AI command-line tools and data of AI apps that are not installed
-- `src/terminal_chats.rs`: saved conversations of command-line AI assistants, one description for each tool with the exact path shapes that may move, and the in-use checks
-- `src/virtual_machines.rs`: virtual machine bundles, simulator devices, and Docker and OrbStack data
-- `src/system.rs`: macOS system metrics, volume use, the storage breakdown, Trash size, and local snapshots
-- `src/model.rs`: the item types that the library and the window share, and size formatting
-- `src/lib.rs`: the library's module list
-- `src/test_support.rs`: the fixture home folder, scratch folders, and the `du` size check that the tests share, in a file that only test builds include
-- `src/gui/state.rs`: views, background jobs, selection, review dialogs, and the activity log, independent of drawing
-- `src/gui/mod.rs`: window layout, views, dialogs, and headless interface tests
-- `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
-- `src/gui/vibrancy.rs`: the blurred backdrop behind the window
-- `src/gui/treemap.rs`: squarified treemap layout for the disk map
-- `src/main.rs`: command-line flags and window setup
-- `docs/adr/`: one record for each design decision. [docs/README.md](docs/README.md) lists them and the other documents.
+| Path | Job |
+| --- | --- |
+| `src/scanner.rs`, `src/entries.rs` | Read-only scans, on-disk sizes, the disk map tree, and the path and identity checks that every move uses |
+| `src/trash.rs` | The only code that moves anything to the Trash, with the Finder fallback |
+| `src/leftovers.rs`, `src/duplicates.rs`, `src/ai_leftovers.rs`, `src/terminal_chats.rs`, `src/virtual_machines.rs`, `src/homebrew.rs` | One file for each of the newer views: what it lists and the exact shapes that may move |
+| `src/system.rs` | System status, the storage breakdown, and the list of running processes |
+| `src/gui/` | The window: state and background jobs, layout, theme, and the disk map drawing |
+| `scripts/` | The app and disk image builds |
+| `docs/adr/` | One record for each design decision |
+
+[docs/architecture.md](docs/architecture.md#source-files) lists every source file and its job.
 
 ## Design
 
@@ -202,11 +193,13 @@ flowchart TD
   L4 -->|1| L0
 ```
 
+The number on an arrow is the number of links that go from one layer to the other.
+
 ### Dependencies
 
 `src/scanner.rs` is the file that most others depend on. `src/trash.rs` calls the guard and identity functions in `src/scanner.rs` before each move.
 
-11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 49 links between them.
+11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 50 links between them.
 
 ```mermaid
 flowchart LR
@@ -215,20 +208,20 @@ flowchart LR
     N0["scanner.rs"]
     N1["trash.rs"]
     N2["lib.rs"]
-    N3["mod.rs"]
-    N4["state.rs"]
-    N7["ai_leftovers.rs"]
+    N3["ai_leftovers.rs"]
+    N4["mod.rs"]
+    N5["state.rs"]
     N8["terminal_chats.rs"]
-    N9["leftovers.rs"]
-    N10["duplicates.rs"]
-    N11["homebrew.rs"]
-    N12["virtual_machines.rs"]
+    N9["homebrew.rs"]
+    N10["leftovers.rs"]
+    N11["duplicates.rs"]
+    N12["system.rs"]
   end
   N1 --> N0
   N2 --> N0
   N3 --> N0
   N4 --> N0
-  N7 --> N0
+  N5 --> N0
   N8 --> N0
   N9 --> N0
   N10 --> N0
@@ -240,9 +233,9 @@ flowchart LR
 
 ## Troubleshooting
 
-To carry it on a thumb drive, copy the `.dmg` to the drive and open it on any Apple silicon Mac. A drive formatted as exFAT or FAT32 adds hidden `._` files to an app copied onto it directly; that copy still opens, but the disk image keeps the app exactly as it was signed.
-
-In an iCloud-synced Desktop or Documents folder, macOS can attach `FinderInfo`, `macl`, or provenance attributes after packaging or first launch. A later strict signature check can then report `resource fork, Finder information, or similar detritus not allowed`, while the non-strict check passes.
+- **macOS says it cannot verify the developer.** Open System Settings, then Privacy & Security, and click Open Anyway. Dasypus is ad-hoc signed, not notarized.
+- **Carrying it on a thumb drive.** Copy the `.dmg` to the drive and open it on any Apple silicon Mac. A drive formatted as exFAT or FAT32 adds hidden `._` files to an app copied onto it directly; that copy still opens, but the disk image keeps the app exactly as it was signed.
+- **A strict signature check fails.** In an iCloud-synced Desktop or Documents folder, macOS can attach `FinderInfo`, `macl`, or provenance attributes after packaging or first launch. A later strict signature check can then report `resource fork, Finder information, or similar detritus not allowed`, while the non-strict check passes.
 
 ## Name and prior work
 
