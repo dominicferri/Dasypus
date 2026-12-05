@@ -546,6 +546,13 @@ pub struct DiskStatus {
     pub available: u64,
 }
 
+impl DiskStatus {
+    /// Bytes in use: the volume size minus the space available.
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.available)
+    }
+}
+
 /// Reads the current system status. Values macOS does not report are None.
 pub fn collect() -> SystemStatus {
     let version = NSProcessInfo::processInfo().operatingSystemVersion();
@@ -702,6 +709,15 @@ mod tests {
         assert!(status.load_average.is_some());
         let swap = status.swap.expect("swap metrics");
         assert!(swap.used <= swap.total);
+    }
+
+    #[test]
+    fn disk_used_is_total_minus_available() {
+        let disk = DiskStatus {
+            total: 1_000,
+            available: 300,
+        };
+        assert_eq!(disk.used(), 700);
     }
 
     #[test]

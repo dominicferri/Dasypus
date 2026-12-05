@@ -329,7 +329,7 @@ impl Dasypus {
         let mut explore = None;
 
         if let Some(disk) = state.status.as_ref().and_then(|status| status.disk) {
-            let used = disk.total.saturating_sub(disk.available);
+            let used = disk.used();
             let strata = storage_strata(state, used, disk.available);
 
             ui.add_space(8.0);
@@ -1377,7 +1377,7 @@ impl Dasypus {
             );
         }
         if let Some(disk) = status.disk {
-            let used = disk.total.saturating_sub(disk.available);
+            let used = disk.used();
             metric(
                 ui,
                 "Startup disk in use",
