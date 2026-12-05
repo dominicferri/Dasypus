@@ -11,7 +11,7 @@ use crate::terminal_chats::{is_safe_chat_path, Conversation};
 use crate::virtual_machines::is_safe_vm_path;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
     match item.category {
@@ -40,17 +40,39 @@ fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
 /// Moves the selected list items to Trash. Each item must still pass its
 /// category's guard and match the identity recorded by the scan.
 pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
+    trash_items_with(items, home, &mut MacOs)
+}
+
+fn trash_items_with(items: &[CleanItem], home: &Path, mover: &mut impl Mover) -> OperationResult {
+    let admitted = |item: &CleanItem| {
+        passes_guard(item, items, home) && identity_matches(&item.path, item.identity)
+    };
+    let changed =
+        |item: &CleanItem| format!("{}: path changed or failed protection", item.path.display());
     let mut result = OperationResult::default();
+    let mut held = Vec::new();
     for item in items.iter().filter(|item| item.selected) {
-        if !passes_guard(item, items, home) || !identity_matches(&item.path, item.identity) {
-            result.failures.push(format!(
-                "{}: path changed or failed protection",
-                item.path.display()
-            ));
+        if !admitted(item) {
+            result.failures.push(changed(item));
             continue;
         }
-        move_one(&item.path, item.bytes, &mut result);
+        if let Direct::Refused(refusal) = move_directly(&item.path, item.bytes, mover, &mut result)
+        {
+            held.push(Held::of(item, &item.path, item.bytes, refusal));
+        }
     }
+    send_to_finder(
+        held,
+        |item, result| {
+            let again = admitted(item);
+            if !again {
+                result.failures.push(changed(item));
+            }
+            again
+        },
+        mover,
+        &mut result,
+    );
     result
 }
 
@@ -72,14 +94,26 @@ pub fn trash_conversations(conversations: &[Conversation], home: &Path) -> Opera
 /// Moves the selected apps to Trash, each with the paths `related_app_data` lists for it.
 /// An app that changed since the scan, or Dasypus itself, stays.
 pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
+    trash_apps_with(apps, home, std::env::current_exe().ok(), &mut MacOs)
+}
+
+fn trash_apps_with(
+    apps: &[AppItem],
+    home: &Path,
+    current_executable: Option<PathBuf>,
+    mover: &mut impl Mover,
+) -> OperationResult {
+    let admitted = |app: &AppItem| {
+        is_safe_app_path(&app.path, home) && identity_matches(&app.path, app.identity)
+    };
+    let changed =
+        |app: &AppItem| format!("{}: path changed or failed protection", app.path.display());
     let mut result = OperationResult::default();
-    let current_executable = std::env::current_exe().ok();
+    let mut held_apps = Vec::new();
+    let mut held_related = Vec::new();
     for app in apps.iter().filter(|app| app.selected) {
-        if !is_safe_app_path(&app.path, home) || !identity_matches(&app.path, app.identity) {
-            result.failures.push(format!(
-                "{}: path changed or failed protection",
-                app.path.display()
-            ));
+        if !admitted(app) {
+            result.failures.push(changed(app));
             continue;
         }
         if current_executable
@@ -92,32 +126,89 @@ pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
             continue;
         }
 
-        if !move_one(&app.path, app.bytes, &mut result) {
-            continue;
-        }
-        let related = related_app_data(apps, app);
-        if related.kept_shared {
-            if let Some(bundle_id) = &app.bundle_id {
-                result.notes.push(format!(
-                    "Kept caches and app data for {bundle_id}: another installed copy uses them."
-                ));
+        match move_directly(&app.path, app.bytes, mover, &mut result) {
+            Direct::Moved => {
+                move_related(apps, app, home, mover, &mut result, &mut held_related);
             }
+            Direct::Refused(refusal) => {
+                held_apps.push(Held::of(app, &app.path, app.bytes, refusal));
+            }
+            Direct::Failed => {}
         }
-        let bundle_id = app.bundle_id.as_deref().unwrap_or_default();
-        for entry in &related.paths {
-            match related_step(entry, home, bundle_id) {
-                RelatedStep::Gone => {}
-                RelatedStep::Refused => result.failures.push(format!(
-                    "{}: changed since the scan, so it stays",
-                    entry.path.display()
-                )),
-                RelatedStep::Move => {
-                    move_one(&entry.path, entry.bytes, &mut result);
+    }
+    let moved_by_finder = send_to_finder(
+        held_apps,
+        |app, result| {
+            let again = admitted(app);
+            if !again {
+                result.failures.push(changed(app));
+            }
+            again
+        },
+        mover,
+        &mut result,
+    );
+    for app in moved_by_finder {
+        move_related(apps, app, home, mover, &mut result, &mut held_related);
+    }
+    send_to_finder(
+        held_related,
+        |(entry, bundle_id), result| match related_step(entry, home, bundle_id) {
+            RelatedStep::Gone => false,
+            RelatedStep::Refused => {
+                result.failures.push(related_changed(entry));
+                false
+            }
+            RelatedStep::Move => true,
+        },
+        mover,
+        &mut result,
+    );
+    result
+}
+
+fn move_related<'a>(
+    apps: &[AppItem],
+    app: &'a AppItem,
+    home: &Path,
+    mover: &mut impl Mover,
+    result: &mut OperationResult,
+    held: &mut Vec<Held<(RelatedPath, &'a str)>>,
+) {
+    let related = related_app_data(apps, app);
+    if related.kept_shared {
+        if let Some(bundle_id) = &app.bundle_id {
+            result.notes.push(format!(
+                "Kept caches and app data for {bundle_id}: another installed copy uses them."
+            ));
+        }
+    }
+    let bundle_id = app.bundle_id.as_deref().unwrap_or_default();
+    for entry in related.paths {
+        match related_step(&entry, home, bundle_id) {
+            RelatedStep::Gone => {}
+            RelatedStep::Refused => result.failures.push(related_changed(&entry)),
+            RelatedStep::Move => {
+                if let Direct::Refused(refusal) =
+                    move_directly(&entry.path, entry.bytes, mover, result)
+                {
+                    held.push(Held {
+                        path: entry.path.clone(),
+                        bytes: entry.bytes,
+                        refusal,
+                        key: (entry, bundle_id),
+                    });
                 }
             }
         }
     }
-    result
+}
+
+fn related_changed(entry: &RelatedPath) -> String {
+    format!(
+        "{}: changed since the scan, so it stays",
+        entry.path.display()
+    )
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -173,31 +264,62 @@ pub fn related_app_data(apps: &[AppItem], app: &AppItem) -> RelatedData {
 
 /// Moves each of `items` to Trash. An item must sit directly in `analyzed_root`, not be protected, and match its scanned identity.
 pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -> OperationResult {
+    trash_disk_items_with(items, analyzed_root, home, &mut MacOs)
+}
+
+fn trash_disk_items_with(
+    items: &[DiskItem],
+    analyzed_root: &Path,
+    home: &Path,
+    mover: &mut impl Mover,
+) -> OperationResult {
     let mut result = OperationResult::default();
+    let mut held = Vec::new();
     for item in items {
-        if is_protected_disk_path(&item.path, home) {
-            result.failures.push(format!(
-                "{}: protected; Dasypus does not move it",
-                item.path.display()
-            ));
+        if let Some(refusal) = disk_refusal(item, analyzed_root, home) {
+            result.failures.push(refusal);
             continue;
         }
-        let valid = item.path.parent() == Some(analyzed_root)
-            && item.path.file_name().is_some()
-            && analyzed_root.is_absolute()
-            && item.path.is_absolute()
-            && identity_matches(&item.path, item.identity)
-            && has_safe_path_text(&item.path);
-        if !valid {
-            result.failures.push(format!(
-                "{}: path changed or is outside the analyzed folder",
-                item.path.display()
-            ));
-            continue;
+        if let Direct::Refused(refusal) = move_directly(&item.path, item.bytes, mover, &mut result)
+        {
+            held.push(Held::of(item, &item.path, item.bytes, refusal));
         }
-        move_one(&item.path, item.bytes, &mut result);
     }
+    send_to_finder(
+        held,
+        |item, result| match disk_refusal(item, analyzed_root, home) {
+            Some(refusal) => {
+                result.failures.push(refusal);
+                false
+            }
+            None => true,
+        },
+        mover,
+        &mut result,
+    );
     result
+}
+
+fn disk_refusal(item: &DiskItem, analyzed_root: &Path, home: &Path) -> Option<String> {
+    if is_protected_disk_path(&item.path, home) {
+        return Some(format!(
+            "{}: protected; Dasypus does not move it",
+            item.path.display()
+        ));
+    }
+    let valid = item.path.parent() == Some(analyzed_root)
+        && item.path.file_name().is_some()
+        && analyzed_root.is_absolute()
+        && item.path.is_absolute()
+        && identity_matches(&item.path, item.identity)
+        && has_safe_path_text(&item.path);
+    if !valid {
+        return Some(format!(
+            "{}: path changed or is outside the analyzed folder",
+            item.path.display()
+        ));
+    }
+    None
 }
 
 fn has_unselected_sibling(apps: &[AppItem], app: &AppItem) -> bool {
@@ -205,19 +327,108 @@ fn has_unselected_sibling(apps: &[AppItem], app: &AppItem) -> bool {
         .any(|other| !other.selected && other.path != app.path && other.bundle_id == app.bundle_id)
 }
 
-fn move_one(path: &Path, bytes: u64, result: &mut OperationResult) -> bool {
-    match trash_path(path) {
-        Ok(()) => {
-            result.moved += 1;
-            result.moved_paths.push(path.to_path_buf());
-            result.bytes = result.bytes.saturating_add(bytes);
-            true
-        }
-        Err(error) => {
-            result.failures.push(format!("{}: {error}", path.display()));
-            false
+trait Mover {
+    fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)>;
+    fn ask_finder(&mut self, paths: &[PathBuf]) -> String;
+}
+
+struct MacOs;
+
+impl Mover for MacOs {
+    fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)> {
+        trash_directly(path)
+    }
+
+    fn ask_finder(&mut self, paths: &[PathBuf]) -> String {
+        trash_with_finder(paths)
+    }
+}
+
+enum Direct {
+    Moved,
+    Refused(String),
+    Failed,
+}
+
+struct Held<T> {
+    key: T,
+    path: PathBuf,
+    bytes: u64,
+    refusal: String,
+}
+
+impl<T> Held<T> {
+    fn of(key: T, path: &Path, bytes: u64, refusal: String) -> Self {
+        Held {
+            key,
+            path: path.to_path_buf(),
+            bytes,
+            refusal,
         }
     }
+}
+
+fn record_moved(path: &Path, bytes: u64, result: &mut OperationResult) {
+    result.moved += 1;
+    result.moved_paths.push(path.to_path_buf());
+    result.bytes = result.bytes.saturating_add(bytes);
+}
+
+fn move_directly(
+    path: &Path,
+    bytes: u64,
+    mover: &mut impl Mover,
+    result: &mut OperationResult,
+) -> Direct {
+    match mover.trash_directly(path) {
+        Ok(()) => {
+            record_moved(path, bytes, result);
+            Direct::Moved
+        }
+        Err((NO_PERMISSION, message)) => Direct::Refused(message),
+        Err((_, message)) => {
+            result
+                .failures
+                .push(format!("{}: {message}", path.display()));
+            Direct::Failed
+        }
+    }
+}
+
+fn send_to_finder<T>(
+    held: Vec<Held<T>>,
+    mut admitted_again: impl FnMut(&T, &mut OperationResult) -> bool,
+    mover: &mut impl Mover,
+    result: &mut OperationResult,
+) -> Vec<T> {
+    let held: Vec<Held<T>> = held
+        .into_iter()
+        .filter(|entry| admitted_again(&entry.key, result))
+        .collect();
+    if held.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<PathBuf> = held.iter().map(|entry| entry.path.clone()).collect();
+    let reason = mover.ask_finder(&paths);
+    let reason = if reason.is_empty() {
+        "the item is still in place".to_string()
+    } else {
+        reason
+    };
+    let mut moved = Vec::new();
+    for entry in held {
+        if fs::symlink_metadata(&entry.path).is_err() {
+            record_moved(&entry.path, entry.bytes, result);
+            moved.push(entry.key);
+        } else {
+            result.failures.push(format!(
+                "{}: {} Finder could not move it either: {reason}",
+                entry.path.display(),
+                entry.refusal
+            ));
+        }
+    }
+    moved
 }
 
 /// `NSFileWriteNoPermissionError`: macOS refused this app the move.
@@ -234,54 +445,320 @@ fn trash_directly(path: &Path) -> Result<(), (isize, String)> {
     })
 }
 
-fn trash_path(path: &Path) -> Result<(), String> {
-    match trash_directly(path) {
-        Ok(()) => Ok(()),
-        Err((NO_PERMISSION, message)) => trash_with_finder(path)
-            .map_err(|finder| format!("{message} Finder could not move it either: {finder}")),
-        Err((_, message)) => Err(message),
-    }
-}
-
 /// Finder can move some items that macOS refuses Dasypus, such as files
 /// in a folder that cloud sync manages, and it may ask for an administrator
-/// password for items you do not own. Put Back still works. The path is an
-/// argument to the script, never part of its text. macOS asks once whether
-/// Dasypus may control Finder.
-fn trash_with_finder(path: &Path) -> Result<(), String> {
+/// password for items you do not own. All the items of one request go to
+/// Finder in one `delete`, so that password is asked for once. Put Back still
+/// works. The paths are arguments to the script, never part of its text. A
+/// path that is already gone is skipped. macOS asks once whether Dasypus may
+/// control Finder. Returns what the script wrote to standard error, or why
+/// it could not start.
+fn trash_with_finder(paths: &[PathBuf]) -> String {
+    const SCRIPT: [&str; 9] = [
+        "on run argv",
+        // Not "target": inside a Finder tell block that word is Finder's
+        // own property, and the delete fails with -1728.
+        "set reviewedItems to {}",
+        "repeat with argumentIndex from 1 to count of argv",
+        "try",
+        "set end of reviewedItems to (POSIX file (item argumentIndex of argv) as alias)",
+        "end try",
+        "end repeat",
+        "if reviewedItems is not {} then tell application \"Finder\" to delete reviewedItems",
+        "end run",
+    ];
     let output = std::process::Command::new("/usr/bin/osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            // Not "target": inside a Finder tell block that word is Finder's
-            // own property, and the delete fails with -1728.
-            "set reviewedItem to POSIX file (item 1 of argv) as alias",
-            "-e",
-            "tell application \"Finder\" to delete reviewedItem",
-            "-e",
-            "end run",
-        ])
-        .arg(path)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if output.status.success() && fs::symlink_metadata(path).is_err() {
-        return Ok(());
+        .args(SCRIPT.iter().flat_map(|line| ["-e", line]))
+        .args(paths)
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        Err(error) => error.to_string(),
     }
-    let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(if reason.is_empty() {
-        "the item is still in place".to_string()
-    } else {
-        reason
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scanner::item_identity;
-    use crate::test_support::fixture_home;
+    use crate::test_support::{fixture_home, fresh_scratch};
     use std::path::PathBuf;
+
+    const REFUSAL: &str = "You don't have permission.";
+
+    #[derive(Default)]
+    struct FakeMover {
+        trash: PathBuf,
+        refused: Vec<PathBuf>,
+        replaced_when_refused: Vec<PathBuf>,
+        finder_moves: Vec<PathBuf>,
+        finder_reason: String,
+        requests: Vec<Vec<PathBuf>>,
+        thrown: usize,
+    }
+
+    impl FakeMover {
+        fn new(home: &Path) -> Self {
+            let trash = home.join("FakeTrash");
+            fs::create_dir_all(&trash).unwrap();
+            FakeMover {
+                trash,
+                ..FakeMover::default()
+            }
+        }
+
+        fn throw_away(&mut self, path: &Path) {
+            self.thrown += 1;
+            fs::rename(path, self.trash.join(self.thrown.to_string())).unwrap();
+        }
+    }
+
+    impl Mover for FakeMover {
+        fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)> {
+            if self.refused.iter().any(|refused| refused == path) {
+                if self.replaced_when_refused.iter().any(|item| item == path) {
+                    let replacement = path.with_extension("replacement");
+                    fs::write(&replacement, "new").unwrap();
+                    fs::rename(&replacement, path).unwrap();
+                }
+                return Err((NO_PERMISSION, REFUSAL.to_string()));
+            }
+            self.throw_away(path);
+            Ok(())
+        }
+
+        fn ask_finder(&mut self, paths: &[PathBuf]) -> String {
+            self.requests.push(paths.to_vec());
+            for path in paths {
+                if self.finder_moves.contains(path) {
+                    self.throw_away(path);
+                }
+            }
+            self.finder_reason.clone()
+        }
+    }
+
+    fn cache_items(home: &Path, names: &[&str]) -> Vec<CleanItem> {
+        let caches = home.join("Library/Caches");
+        fs::create_dir_all(&caches).unwrap();
+        names
+            .iter()
+            .map(|name| {
+                let path = caches.join(name);
+                fs::write(&path, name).unwrap();
+                item(path, CleanCategory::Cache, true)
+            })
+            .collect()
+    }
+
+    fn paths(items: &[CleanItem]) -> Vec<PathBuf> {
+        items.iter().map(|item| item.path.clone()).collect()
+    }
+
+    #[test]
+    fn refused_items_go_to_finder_in_one_request() {
+        let home = fresh_scratch("finder-one-request");
+        let items = cache_items(&home, &["a", "b", "c"]);
+        let mut mover = FakeMover::new(&home);
+        mover.refused = paths(&items);
+        mover.finder_moves = paths(&items);
+        let result = trash_items_with(&items, &home, &mut mover);
+        assert_eq!(mover.requests, vec![paths(&items)]);
+        assert_eq!(result.moved, 3, "{:?}", result.failures);
+        assert_eq!(result.moved_paths, paths(&items));
+        assert_eq!(result.bytes, 30);
+        assert!(result.failures.is_empty());
+    }
+
+    #[test]
+    fn finder_results_follow_direct_moves_and_each_path_is_read_from_disk() {
+        let home = fresh_scratch("finder-mixed");
+        let items = cache_items(&home, &["direct1", "refused1", "direct2", "refused2"]);
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![items[1].path.clone(), items[3].path.clone()];
+        mover.finder_moves = vec![items[1].path.clone()];
+        mover.finder_reason = "Finder got an error.".to_string();
+        let result = trash_items_with(&items, &home, &mut mover);
+        assert_eq!(mover.requests, vec![mover.refused.clone()]);
+        assert_eq!(result.moved, 3);
+        assert_eq!(
+            result.moved_paths,
+            vec![
+                items[0].path.clone(),
+                items[2].path.clone(),
+                items[1].path.clone()
+            ]
+        );
+        assert_eq!(result.bytes, 30);
+        assert_eq!(
+            result.failures,
+            vec![format!(
+                "{}: {REFUSAL} Finder could not move it either: Finder got an error.",
+                items[3].path.display()
+            )]
+        );
+        assert!(items[3].path.exists());
+    }
+
+    #[test]
+    fn a_held_item_that_changed_is_not_sent_to_finder() {
+        let home = fresh_scratch("finder-changed");
+        let items = cache_items(&home, &["replaced", "kept"]);
+        let mut mover = FakeMover::new(&home);
+        mover.refused = paths(&items);
+        mover.replaced_when_refused = vec![items[0].path.clone()];
+        mover.finder_moves = paths(&items);
+        let result = trash_items_with(&items, &home, &mut mover);
+        assert_eq!(mover.requests, vec![vec![items[1].path.clone()]]);
+        assert_eq!(result.moved_paths, vec![items[1].path.clone()]);
+        assert_eq!(
+            result.failures,
+            vec![format!(
+                "{}: path changed or failed protection",
+                items[0].path.display()
+            )]
+        );
+        assert_eq!(fs::read_to_string(&items[0].path).unwrap(), "new");
+    }
+
+    #[test]
+    fn no_refusal_means_no_finder_request() {
+        let home = fresh_scratch("finder-none");
+        let items = cache_items(&home, &["a", "b"]);
+        let mut mover = FakeMover::new(&home);
+        let result = trash_items_with(&items, &home, &mut mover);
+        assert!(mover.requests.is_empty());
+        assert_eq!(result.moved_paths, paths(&items));
+        assert!(result.failures.is_empty());
+    }
+
+    #[test]
+    fn a_single_refused_item_keeps_the_old_result_shape() {
+        let home = fresh_scratch("finder-single");
+        let items = cache_items(&home, &["stuck", "moved"]);
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![items[0].path.clone()];
+        let result = trash_items_with(&items[..1], &home, &mut mover);
+        assert_eq!(mover.requests, vec![vec![items[0].path.clone()]]);
+        assert_eq!(result.moved, 0);
+        assert_eq!(
+            result.failures,
+            vec![format!(
+                "{}: {REFUSAL} Finder could not move it either: the item is still in place",
+                items[0].path.display()
+            )]
+        );
+        assert!(items[0].path.exists());
+
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![items[1].path.clone()];
+        mover.finder_moves = vec![items[1].path.clone()];
+        let result = trash_items_with(&items[1..], &home, &mut mover);
+        assert_eq!(mover.requests, vec![vec![items[1].path.clone()]]);
+        assert_eq!(
+            result,
+            OperationResult {
+                moved: 1,
+                moved_paths: vec![items[1].path.clone()],
+                bytes: 10,
+                failures: Vec::new(),
+                notes: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn app_data_moves_only_after_finder_moved_the_app() {
+        let home = fresh_scratch("finder-apps");
+        fs::create_dir_all(home.join("Applications")).unwrap();
+        fs::create_dir_all(home.join("Library/Caches")).unwrap();
+        let app = |name: &str, bundle_id: &str| {
+            let path = home.join("Applications").join(format!("{name}.app"));
+            fs::create_dir(&path).unwrap();
+            let cache = home.join("Library/Caches").join(bundle_id);
+            fs::write(&cache, bundle_id).unwrap();
+            AppItem {
+                name: name.to_string(),
+                bundle_id: Some(bundle_id.to_string()),
+                identity: item_identity(&path),
+                path,
+                bytes: 100,
+                selected: true,
+                related: vec![RelatedPath {
+                    identity: item_identity(&cache),
+                    path: cache,
+                    bytes: 1,
+                }],
+                ..AppItem::default()
+            }
+        };
+        let apps = [
+            app("Alpha", "com.example.alpha"),
+            app("Beta", "com.example.beta"),
+        ];
+        let (alpha_cache, beta_cache) = (
+            apps[0].related[0].path.clone(),
+            apps[1].related[0].path.clone(),
+        );
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![
+            apps[0].path.clone(),
+            apps[1].path.clone(),
+            alpha_cache.clone(),
+        ];
+        mover.finder_moves = vec![apps[0].path.clone(), alpha_cache.clone()];
+        let result = trash_apps_with(&apps, &home, None, &mut mover);
+        assert_eq!(
+            mover.requests,
+            vec![
+                vec![apps[0].path.clone(), apps[1].path.clone()],
+                vec![alpha_cache.clone()],
+            ]
+        );
+        assert_eq!(result.moved_paths, vec![apps[0].path.clone(), alpha_cache]);
+        assert_eq!(result.bytes, 101);
+        assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
+        assert!(result.failures[0].starts_with(&format!("{}: ", apps[1].path.display())));
+        assert!(apps[1].path.exists());
+        assert!(
+            beta_cache.exists(),
+            "data of an app that stayed is untouched"
+        );
+    }
+
+    #[test]
+    fn refused_disk_items_go_to_finder_together() {
+        let home = fresh_scratch("finder-disk");
+        let folder = home.join("analyzed");
+        fs::create_dir(&folder).unwrap();
+        let items: Vec<DiskItem> = ["one.bin", "two.bin"]
+            .iter()
+            .map(|name| {
+                let path = folder.join(name);
+                fs::write(&path, name).unwrap();
+                DiskItem {
+                    name: name.to_string(),
+                    identity: item_identity(&path),
+                    path,
+                    bytes: 1,
+                    is_directory: false,
+                    complete: true,
+                    modified: None,
+                    selected: true,
+                    protected: false,
+                    nested: Vec::new(),
+                }
+            })
+            .collect();
+        let all: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
+        let mut mover = FakeMover::new(&home);
+        mover.refused = all.clone();
+        mover.finder_moves = all.clone();
+        let result = trash_disk_items_with(&items, &folder, &home, &mut mover);
+        assert_eq!(mover.requests, vec![all.clone()]);
+        assert_eq!(result.moved_paths, all);
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+    }
 
     fn item(path: PathBuf, category: CleanCategory, selected: bool) -> CleanItem {
         CleanItem {

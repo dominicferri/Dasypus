@@ -25,6 +25,7 @@ Each record in `adr/` gives one decision, the reason for it, and what follows fr
 | [ADR-0006](adr/0006-ai-leftovers-protected-paths.md) | AI leftovers protected paths |
 | [ADR-0007](adr/0007-terminal-chats.md) | Terminal chats |
 | [ADR-0008](adr/0008-duplicate-files.md) | Duplicate files |
+| [ADR-0009](adr/0009-single-finder-request.md) | One Finder request per operation |
 
 ## Pictures
 
