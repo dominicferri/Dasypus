@@ -1171,7 +1171,7 @@ pub fn scan_homebrew(
 pub struct Refusal(pub String);
 
 fn checked_items<'a>(
-    scan: &'a HomebrewScan,
+    scan: &'a [BrewItem],
     chosen: &[BrewItem],
 ) -> Result<Vec<&'a BrewItem>, Refusal> {
     if chosen.is_empty() {
@@ -1186,7 +1186,6 @@ fn checked_items<'a>(
             )));
         }
         let Some(found) = scan
-            .items
             .iter()
             .find(|found| found.kind == item.kind && found.name == item.name)
         else {
@@ -1221,7 +1220,7 @@ fn checked_items<'a>(
 /// cleanup last. Refuses the whole set if any item has a name brew should
 /// not receive, was not in `scan`, or is protected.
 pub fn uninstall_commands(
-    scan: &HomebrewScan,
+    scan: &[BrewItem],
     chosen: &[BrewItem],
 ) -> Result<Vec<Vec<String>>, Refusal> {
     Ok(checked_items(scan, chosen)?
@@ -1277,7 +1276,7 @@ fn trimmed(output: &CommandOutput) -> Vec<String> {
 /// when the keg, Caskroom entry or tap folder is gone afterwards.
 pub fn run_uninstall(
     runner: &dyn BrewRunner,
-    scan: &HomebrewScan,
+    scan: &[BrewItem],
     chosen: &[BrewItem],
     roots: &HomebrewRoots,
 ) -> UninstallReport {
@@ -1772,7 +1771,7 @@ mod tests {
             find(&scan, Kind::Formula, "ghidra").clone(),
         ];
         assert_eq!(
-            uninstall_commands(&scan, &chosen).unwrap(),
+            uninstall_commands(&scan.items, &chosen).unwrap(),
             [
                 args(&["uninstall", "--formula", "--", "ghidra"]),
                 args(&["uninstall", "--cask", "--", "obsidian"]),
@@ -1803,13 +1802,13 @@ mod tests {
             "",
             "ghidra\n",
         ] {
-            let refusal = uninstall_commands(&scan, &[renamed(name)]).unwrap_err();
+            let refusal = uninstall_commands(&scan.items, &[renamed(name)]).unwrap_err();
             assert!(
                 refusal.0.contains("is not a Homebrew name"),
                 "{name:?}: {refusal:?}"
             );
         }
-        let refusal = uninstall_commands(&scan, &[renamed("not-scanned")]).unwrap_err();
+        let refusal = uninstall_commands(&scan.items, &[renamed("not-scanned")]).unwrap_err();
         assert!(refusal.0.contains("was not in the last scan"));
         for (kind, name) in [
             (Kind::Formula, "git"),
@@ -1820,7 +1819,7 @@ mod tests {
         ] {
             let mut item = find(&scan, kind, name).clone();
             item.protected = None;
-            let refusal = uninstall_commands(&scan, &[ghidra.clone(), item]).unwrap_err();
+            let refusal = uninstall_commands(&scan.items, &[ghidra.clone(), item]).unwrap_err();
             assert!(refusal.0.contains("is protected"), "{name}: {refusal:?}");
         }
         let mut tampered = scan.clone();
@@ -1834,8 +1833,8 @@ mod tests {
         let mut gnupg = ghidra.clone();
         gnupg.name = "gnupg".to_string();
         gnupg.protected = None;
-        assert!(uninstall_commands(&tampered, &[gnupg]).is_err());
-        assert!(uninstall_commands(&scan, &[]).is_err());
+        assert!(uninstall_commands(&tampered.items, &[gnupg]).is_err());
+        assert!(uninstall_commands(&scan.items, &[]).is_err());
     }
 
     #[test]
@@ -1856,7 +1855,7 @@ mod tests {
         brew.set_info(&gained);
         let mut brew = brew;
         brew.fail = vec!["uninstall --cask -- obsidian".to_string()];
-        let report = run_uninstall(&brew, &scan, &chosen, &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &chosen, &roots(&base));
         assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
         assert!(report.refused[0].starts_with("ghidra was skipped. Needed by"));
         assert_eq!(
@@ -1902,14 +1901,14 @@ mod tests {
         let mut brew = brew;
         brew.fail = vec!["info --json=v2 --installed".to_string()];
         let chosen = [find(&scan, Kind::Formula, "ghidra").clone()];
-        let report = run_uninstall(&brew, &scan, &chosen, &roots);
+        let report = run_uninstall(&brew, &scan.items, &chosen, &roots);
         assert_eq!(report.ran, Vec::new());
         assert!(report.refused[0].contains("could not be checked again"));
         assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
 
         let refused = run_uninstall(
             &brew,
-            &scan,
+            &scan.items,
             &[find(&scan, Kind::Formula, "git").clone()],
             &roots,
         );
@@ -2072,7 +2071,7 @@ mod tests {
             "{:?}",
             scan.errors
         );
-        let refusal = uninstall_commands(&scan, &[cleanup]).unwrap_err();
+        let refusal = uninstall_commands(&scan.items, &[cleanup]).unwrap_err();
         assert!(refusal.0.contains("was not in the last scan"));
         assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
     }
@@ -2261,7 +2260,7 @@ mod tests {
                 name: name.to_string(),
                 ..ghidra.clone()
             };
-            let refusal = uninstall_commands(&scan, &[item]).unwrap_err();
+            let refusal = uninstall_commands(&scan.items, &[item]).unwrap_err();
             assert!(refusal.0.contains("is not a Homebrew name"), "{name}");
         }
         let inventory = parse_info(&fixture("info.json")).unwrap();
@@ -2287,7 +2286,7 @@ mod tests {
         let obsidian = find(&scan, Kind::Cask, "obsidian").clone();
         assert_eq!(obsidian.protected, None);
         fs::create_dir_all(base.join("apps/Obsidian.app")).unwrap();
-        let report = run_uninstall(&brew, &scan, &[obsidian], &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &[obsidian], &roots(&base));
         assert_eq!(
             report.refused,
             ["obsidian was skipped. Its app is in place now."]
@@ -2367,7 +2366,7 @@ mod tests {
         let ghidra = find(&scan, Kind::Formula, "ghidra").clone();
         assert_eq!(ghidra.protected, None);
         brew.set_info(&info);
-        let report = run_uninstall(&brew, &scan, &[ghidra], &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &[ghidra], &roots(&base));
         assert_eq!(report.refused, ["ghidra was skipped. Pinned in Homebrew."]);
         assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
     }
@@ -2387,7 +2386,7 @@ mod tests {
             "uninstall --cask -- obsidian".to_string(),
             "untap -- exoscale/tap".to_string(),
         ];
-        let report = run_uninstall(&brew, &scan, &chosen, &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &chosen, &roots(&base));
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         let outcome: Vec<(bool, String)> = report
             .ran
@@ -2478,7 +2477,7 @@ mod tests {
         brew.set_info(&edited(|info| {
             formula(info, "ghidra")["tap"] = Value::from("someone/tap");
         }));
-        let report = run_uninstall(&brew, &scan, &[ghidra], &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &[ghidra], &roots(&base));
         assert_eq!(
             report.refused,
             ["ghidra was skipped. It came from homebrew/core at scan time and comes from someone/tap now."]
@@ -2494,7 +2493,7 @@ mod tests {
         brew.set_info(&gone);
         let report = run_uninstall(
             &brew,
-            &scan,
+            &scan.items,
             &[find(&scan, Kind::Formula, "opencode-v2").clone()],
             &roots(&base),
         );
@@ -2518,7 +2517,7 @@ mod tests {
         let commands = base.join("repo/Library/Taps/exoscale/homebrew-tap/cmd");
         fs::create_dir_all(&commands).unwrap();
         fs::write(commands.join("brew-sync.rb"), "").unwrap();
-        let report = run_uninstall(&brew, &scan, &[tap], &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &[tap], &roots(&base));
         assert_eq!(
             report.refused,
             ["exoscale/tap was skipped. The tap adds brew commands."]
@@ -2549,7 +2548,7 @@ mod tests {
             find(&scan, Kind::Cleanup, "Old versions and downloads").clone(),
         ];
         let before = brew.calls().len();
-        let report = run_uninstall(&brew, &scan, &chosen, &roots(&base));
+        let report = run_uninstall(&brew, &scan.items, &chosen, &roots(&base));
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         let info = args(&["info", "--json=v2", "--installed"]);
         let run: Vec<Vec<String>> = brew.calls()[before..]
@@ -2574,7 +2573,7 @@ mod tests {
         brew.fail = vec!["info --json=v2 --installed".to_string()];
         let report = run_uninstall(
             &brew,
-            &scan,
+            &scan.items,
             &[find(&scan, Kind::Cleanup, "Old versions and downloads").clone()],
             &roots(&base),
         );

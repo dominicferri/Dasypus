@@ -105,7 +105,9 @@ impl Section {
                 title: "Caches and logs",
                 description: "Tick the items you want to clear, then move them to Trash.",
                 automatic: true,
-                third_column: "Type",
+                third: Third::Category,
+                trash_note: "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
+                scan: Some(("Scanning caches and logs", scan_cleanup)),
                 ..SectionSpec::ITEMS
             },
             Self::Applications => &SectionSpec {
@@ -115,7 +117,7 @@ impl Section {
                 list: true,
                 inspector: true,
                 nothing_found: "No apps were found in /Applications or ~/Applications.",
-                third_column: "Version",
+                third: Third::Version,
                 ..SectionSpec::BASE
             },
             Self::Installers => &SectionSpec {
@@ -124,6 +126,7 @@ impl Section {
                 not_scanned: Some("Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask Dasypus for access to those folders the first time."),
                 nothing_found: "No installer files were found in the usual download folders.",
                 trash_note: "Installed apps keep working without their installers.",
+                scan: Some(("Looking for installer files", scan_installers)),
                 ..SectionSpec::ITEMS
             },
             Self::LargeFiles => &SectionSpec {
@@ -132,12 +135,16 @@ impl Section {
                 not_scanned: Some(SectionSpec::HOME_SCAN),
                 nothing_found: "No file of 1 GB or more has gone unchanged for 6 months.",
                 trash_note: "Check each file before you move it. Dasypus cannot tell whether you still need it.",
+                scan: Some(("Looking for large old files", |home, cancel| {
+                    scan_large_files(home, LARGE_FILE_BYTES, LARGE_FILE_AGE, cancel)
+                })),
                 ..SectionSpec::ITEMS
             },
             Self::Duplicates => &SectionSpec {
                 title: "Duplicate files",
                 description: "Files of 1 MB or more with exactly the same contents in Desktop, Documents, and Downloads. The oldest copy of each group stays; tick the other copies to move them to Trash.",
                 trash_note: "The oldest copy of each group stays. Before each move, Dasypus checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
+                scan: Some(("Looking for duplicate files", scan_duplicates)),
                 ..SectionSpec::ITEMS
             },
             Self::BuildFolders => &SectionSpec {
@@ -146,6 +153,7 @@ impl Section {
                 not_scanned: Some(SectionSpec::HOME_SCAN),
                 nothing_found: "No Cargo or npm build folders were found.",
                 trash_note: "The projects' source code stays. Build again to make these folders again.",
+                scan: Some(("Looking for build folders", scan_build_folders)),
                 ..SectionSpec::ITEMS
             },
             Self::Leftovers => &SectionSpec {
@@ -153,8 +161,9 @@ impl Section {
                 description: "Startup items whose program is gone, and settings, data, and helpers that no installed app uses.",
                 not_scanned: Some("Scan reads the startup items in LaunchAgents and LaunchDaemons, the helpers in PrivilegedHelperTools, and the folders in Application Support, Preferences, and other parts of Library, and compares them with the apps installed in the Applications folders."),
                 nothing_found: "Every startup item's program is in place, and every app data name belongs to an installed app.",
-                third_column: "Type",
+                third: Third::Category,
                 trash_note: "Dasypus guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
+                scan: Some(("Looking for leftovers", scan_leftovers)),
                 ..SectionSpec::ITEMS
             },
             Self::AiLeftovers => &SectionSpec {
@@ -162,8 +171,10 @@ impl Section {
                 description: "Caches and temporary files of AI tools, and data of AI apps that are not installed. Settings, keys, models, and saved conversations are never listed.",
                 not_scanned: Some("Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders."),
                 nothing_found: "No AI tool caches or data of removed AI apps were found.",
-                third_column: "Type",
+                third: Third::Category,
+                row_note: true,
                 trash_note: "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
+                scan: Some(("Looking for AI leftovers", scan_ai_leftovers)),
                 ..SectionSpec::ITEMS
             },
             Self::TerminalChats => &SectionSpec {
@@ -183,8 +194,10 @@ impl Section {
                 description: "Virtual machines, simulator devices, and Docker and OrbStack data. Docker and OrbStack data is shown but never moved.",
                 not_scanned: Some("Scan looks for virtual machines in your home folder, four folders deep at most, outside Library and hidden folders, and reads the Docker, OrbStack, UTM, and Xcode simulator folders."),
                 nothing_found: "No virtual machines, simulator devices, or Docker and OrbStack data were found.",
-                third_column: "Type",
+                third: Third::Category,
+                row_note: true,
                 trash_note: "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
+                scan: Some(("Looking for virtual machines", scan_virtual_machines)),
                 ..SectionSpec::ITEMS
             },
             Self::Disk => &SectionSpec {
@@ -231,8 +244,12 @@ pub struct SectionSpec {
     pub inspector: bool,
     pub not_scanned: Option<&'static str>,
     pub nothing_found: &'static str,
-    pub third_column: &'static str,
+    pub third: Third,
+    /// Rows show their item's note after the name.
+    pub row_note: bool,
     pub trash_note: &'static str,
+    /// Progress label and scan function for a section listed as `CleanItem`s.
+    pub scan: Option<(&'static str, ItemScan)>,
 }
 
 impl SectionSpec {
@@ -245,8 +262,10 @@ impl SectionSpec {
         inspector: false,
         not_scanned: None,
         nothing_found: "Nothing to clear here right now.",
-        third_column: "Folder",
-        trash_note: "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
+        third: Third::Folder,
+        row_note: false,
+        trash_note: "",
+        scan: None,
     };
 
     const ITEMS: Self = Self {
@@ -257,6 +276,25 @@ impl SectionSpec {
     };
 
     const HOME_SCAN: &'static str = "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time.";
+}
+
+/// What the third column of a list shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Third {
+    Folder,
+    Category,
+    Version,
+}
+
+impl Third {
+    /// The column header.
+    pub fn header(self) -> &'static str {
+        match self {
+            Self::Folder => "Folder",
+            Self::Category => "Type",
+            Self::Version => "Version",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -388,7 +426,7 @@ pub struct State {
     pub chat_age: Option<u64>,
     pub vm_items: Vec<CleanItem>,
     /// The latest Homebrew scan; its items carry the selection.
-    pub homebrew: HomebrewScan,
+    pub homebrew: Vec<BrewItem>,
     /// Runs `brew`; None when Homebrew is not installed.
     pub brew: Option<Arc<dyn BrewRunner>>,
     /// Installed app names by lowercased bundle ID, for cache folder names.
@@ -458,7 +496,7 @@ impl State {
             chats: Vec::new(),
             chat_age: None,
             vm_items: Vec::new(),
-            homebrew: HomebrewScan::default(),
+            homebrew: Vec::new(),
             brew,
             app_names: HashMap::new(),
             disk_items: Vec::new(),
@@ -664,22 +702,7 @@ impl State {
         }
         self.loaded[section.index()] = true;
         let home = self.home.clone();
-        let list: Option<(&str, ItemScan)> = match section {
-            Section::Clean => Some(("Scanning caches and logs", scan_cleanup)),
-            Section::Installers => Some(("Looking for installer files", scan_installers)),
-            Section::LargeFiles => Some(("Looking for large old files", |home, cancel| {
-                scan_large_files(home, LARGE_FILE_BYTES, LARGE_FILE_AGE, cancel)
-            })),
-            Section::Duplicates => Some(("Looking for duplicate files", scan_duplicates)),
-            Section::BuildFolders => Some(("Looking for build folders", scan_build_folders)),
-            Section::Leftovers => Some(("Looking for leftovers", scan_leftovers)),
-            Section::AiLeftovers => Some(("Looking for AI leftovers", scan_ai_leftovers)),
-            Section::VirtualMachines => {
-                Some(("Looking for virtual machines", scan_virtual_machines))
-            }
-            _ => None,
-        };
-        if let Some((label, scan)) = list {
+        if let Some((label, scan)) = section.spec().scan {
             self.spawn(label, vec![section], move |cancel| {
                 WorkerMessage::Items(section, scan(&home, cancel))
             });
@@ -937,7 +960,7 @@ impl State {
                 WorkerMessage::Homebrew(scan) => {
                     let count = scan.items.len();
                     refresh_failed = !scan.errors.is_empty();
-                    self.homebrew.items = scan.items;
+                    self.homebrew = scan.items;
                     self.finish_scan(Section::Homebrew, count, scan.errors)
                 }
                 WorkerMessage::BrewRun(report) => {
@@ -1163,7 +1186,7 @@ impl State {
     fn rows(&self, section: Section) -> Option<&dyn Rows> {
         match section {
             Section::Applications => Some(&self.app_items),
-            Section::Homebrew => Some(&self.homebrew.items),
+            Section::Homebrew => Some(&self.homebrew),
             Section::TerminalChats => Some(&self.chats),
             Section::Disk => Some(&self.disk_items),
             section => self.items(section).map(|items| items as &dyn Rows),
@@ -1173,7 +1196,7 @@ impl State {
     fn rows_mut(&mut self, section: Section) -> Option<&mut dyn Rows> {
         match section {
             Section::Applications => Some(&mut self.app_items),
-            Section::Homebrew => Some(&mut self.homebrew.items),
+            Section::Homebrew => Some(&mut self.homebrew),
             Section::TerminalChats => Some(&mut self.chats),
             Section::Disk => Some(&mut self.disk_items),
             section => self.items_mut(section).map(|items| items as &mut dyn Rows),
@@ -1210,13 +1233,9 @@ impl State {
 
     /// False for a list item Dasypus shows but never moves.
     pub fn can_tick(&self, index: usize) -> bool {
-        let tickable = self
-            .rows(self.section)
-            .and_then(|rows| rows.can_tick(index));
-        match self.section {
-            Section::Homebrew | Section::Disk | Section::TerminalChats => tickable.unwrap_or(false),
-            _ => tickable.unwrap_or(true),
-        }
+        self.rows(self.section)
+            .and_then(|rows| rows.can_tick(index))
+            .unwrap_or(false)
     }
 
     /// The rows of `indices` the person may tick.
@@ -1342,7 +1361,6 @@ impl State {
             Section::Homebrew => {
                 let chosen: Vec<BrewItem> = self
                     .homebrew
-                    .items
                     .iter()
                     .filter(|item| item.selected)
                     .cloned()
@@ -1582,7 +1600,7 @@ impl State {
     #[cfg(test)]
     pub fn inject_homebrew(&mut self, brew: Arc<dyn BrewRunner>, scan: HomebrewScan) {
         self.brew = Some(brew);
-        self.homebrew = scan;
+        self.homebrew = scan.items;
         self.loaded[Section::Homebrew.index()] = true;
     }
 }
@@ -2390,7 +2408,6 @@ mod tests {
     fn index_of(state: &State, name: &str) -> usize {
         state
             .homebrew
-            .items
             .iter()
             .position(|item| item.name == name)
             .unwrap()
@@ -2414,7 +2431,6 @@ mod tests {
         assert_eq!(
             state
                 .homebrew
-                .items
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
@@ -2450,7 +2466,7 @@ mod tests {
         );
         state.toggle_all(&all);
         let gnupg = index_of(&state, "gnupg");
-        state.homebrew.items[gnupg].selected = true;
+        state.homebrew[gnupg].selected = true;
         state.review();
         assert!(state.confirmation.is_none());
         assert!(
@@ -2542,7 +2558,7 @@ mod tests {
         state.section = Section::Homebrew;
         state.scan(Section::Homebrew);
         wait_idle(&mut state);
-        assert!(state.homebrew.items.is_empty());
+        assert!(state.homebrew.is_empty());
         assert_eq!(
             state.scan_errors[Section::Homebrew.index()],
             ["brew info --json=v2 --installed failed: Error: fake failure"]
@@ -2582,7 +2598,7 @@ mod tests {
         state.toggle(index_of(&state, "ghidra"));
         state.review();
         let ghidra = index_of(&state, "ghidra");
-        state.homebrew.items.remove(ghidra);
+        state.homebrew.remove(ghidra);
         state.accept_confirmation();
         wait_idle(&mut state);
         assert!(brew.changes().is_empty());

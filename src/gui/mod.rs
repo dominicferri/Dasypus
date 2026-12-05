@@ -13,7 +13,7 @@ use eframe::egui::{
     RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
 };
 use egui_extras::{Column, TableBuilder};
-use state::{age, local_date, plural, tilde_path, Section, SortKey, State};
+use state::{age, local_date, plural, tilde_path, Section, SortKey, State, Third};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -291,7 +291,6 @@ impl Dasypus {
             Section::Homebrew if state.is_loaded(section) => format_bytes(
                 state
                     .homebrew
-                    .items
                     .iter()
                     .filter(|item| item.protected.is_none())
                     .map(|item| item.bytes)
@@ -636,7 +635,7 @@ impl Dasypus {
             .tickable(&order)
             .iter()
             .all(|&index| self.is_selected(index));
-        let third = section.spec().third_column;
+        let third = section.spec().third.header();
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
         egui::Frame::new().fill(rows).show(ui, |ui| {
@@ -777,33 +776,25 @@ impl Dasypus {
             );
         }
         let item = &state.items(state.section).expect("list section")[index];
-        let (name, third) = if state.section == Section::Clean {
-            (
-                friendly_name(&item.name, &state.app_names),
-                item.category.label().to_string(),
-            )
-        } else if matches!(
-            state.section,
-            Section::Leftovers | Section::AiLeftovers | Section::VirtualMachines
-        ) {
-            (item.name.clone(), item.category.label().to_string())
+        let name = if state.section == Section::Clean {
+            friendly_name(&item.name, &state.app_names)
         } else {
-            let folder = item
-                .path
+            item.name.clone()
+        };
+        let third = if state.section.spec().third == Third::Category {
+            item.category.label().to_string()
+        } else {
+            item.path
                 .parent()
                 .map(|parent| tilde_path(parent, &state.home))
-                .unwrap_or_default();
-            (item.name.clone(), folder)
+                .unwrap_or_default()
         };
         (name, third, item.bytes, item.modified, item.complete)
     }
 
     fn row_reason(&self, index: usize) -> Option<String> {
         let state = &self.state;
-        if !matches!(
-            state.section,
-            Section::AiLeftovers | Section::VirtualMachines
-        ) {
+        if !state.section.spec().row_note {
             return None;
         }
         state
@@ -1587,7 +1578,7 @@ impl Dasypus {
             return;
         }
         let errors = &self.state.scan_errors[section.index()];
-        if self.state.homebrew.items.is_empty() && !errors.is_empty() {
+        if self.state.homebrew.is_empty() && !errors.is_empty() {
             empty_state(
                 ui,
                 "Homebrew could not be read",
@@ -1598,7 +1589,7 @@ impl Dasypus {
             );
             return;
         }
-        if self.state.homebrew.items.is_empty() && !self.state.is_scanning(section) {
+        if self.state.homebrew.is_empty() && !self.state.is_scanning(section) {
             empty_state(
                 ui,
                 "Nothing to show",
@@ -1611,7 +1602,7 @@ impl Dasypus {
         let mut focus = None;
         let focused = self.state.focus_index();
         let rows = self.surface.fills().rows;
-        let items = &self.state.homebrew.items;
+        let items = &self.state.homebrew;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for group in Group::ALL {
                 let indices: Vec<usize> = (0..items.len())
@@ -2614,7 +2605,7 @@ impl Dasypus {
                 }
             }
             Section::Homebrew => {
-                let item = &state.homebrew.items[index];
+                let item = &state.homebrew[index];
                 inspector_title(ui, &item.name, item.kind.label());
                 ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
                 ui.label(&item.detail);
@@ -2668,7 +2659,11 @@ impl Dasypus {
                     ui.label(RichText::new("In use").font(medium(13.0)).color(ORE));
                     ui.label("A file of this conversation changed in the last 10 minutes, or the tool still holds it open. It cannot be ticked.");
                 }
-                if let Some(note) = chat.note.as_deref().filter(|note| *note != DATABASE_REASON) {
+                if let Some(note) = chat
+                    .note
+                    .as_deref()
+                    .filter(|_| chat.state != ChatState::Database)
+                {
                     ui.add_space(8.0);
                     ui.label(RichText::new(note).color(silt(ui)));
                 }
@@ -5088,7 +5083,6 @@ mod tests {
                 .state()
                 .state
                 .homebrew
-                .items
                 .iter()
                 .position(|item| item.name == name)
                 .unwrap()
