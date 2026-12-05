@@ -13,7 +13,7 @@ pub const SHALE: Color32 = Color32::from_rgb(0x34, 0x40, 0x4A);
 pub const RIDGE: Color32 = Color32::from_rgb(0x45, 0x53, 0x5F);
 pub const CHALK: Color32 = Color32::from_rgb(0xE8, 0xED, 0xF0);
 pub const SILT: Color32 = Color32::from_rgb(0x93, 0xA2, 0xAE);
-pub const FROSTED_SILT: Color32 = Color32::from_rgb(0xC4, 0xCF, 0xD8);
+pub const FROSTED_SILT: Color32 = Color32::from_rgb(0xD0, 0xDA, 0xE2);
 pub const HEADLAMP: Color32 = Color32::from_rgb(0x66, 0xD6, 0xE8);
 pub const ORE: Color32 = Color32::from_rgb(0xE3, 0xA9, 0x4B);
 pub const FLARE: Color32 = Color32::from_rgb(0xE8, 0x65, 0x6F);
@@ -43,7 +43,7 @@ pub struct Fills {
 impl Surface {
     pub fn fills(self) -> Fills {
         let (sidebar, content, secondary) = match self {
-            Surface::Frosted => (209, 230, FROSTED_SILT),
+            Surface::Frosted => (196, 217, FROSTED_SILT),
             Surface::Solid => (255, 255, SILT),
         };
         Fills {

@@ -105,7 +105,7 @@ impl Dasypus {
         self.order = self.visible_order();
         let inspector = self.state.section.spec().inspector.then(|| {
             egui::Panel::right("inspector")
-                .exact_size(316.0)
+                .exact_size(214.0)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(
