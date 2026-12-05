@@ -5,7 +5,7 @@ use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, OperationResult,
 use crate::scanner::{
     has_safe_path_text, identity_matches, is_protected_disk_path, is_safe_app_data_path,
     is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
-    is_safe_large_file_path,
+    is_safe_large_file_path, item_identity,
 };
 use crate::terminal_chats::{is_safe_chat_path, Conversation};
 use crate::virtual_machines::is_safe_vm_path;
@@ -403,7 +403,18 @@ fn send_to_finder<T>(
 ) -> Vec<T> {
     let held: Vec<Held<T>> = held
         .into_iter()
-        .filter(|entry| admitted_again(&entry.key, result))
+        .filter(|entry| {
+            let is_link = fs::symlink_metadata(&entry.path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink());
+            if is_link {
+                result.failures.push(format!(
+                    "{}: {} Finder is not asked to move a link.",
+                    entry.path.display(),
+                    entry.refusal
+                ));
+            }
+            !is_link && admitted_again(&entry.key, result)
+        })
         .collect();
     if held.is_empty() {
         return Vec::new();
@@ -435,8 +446,9 @@ fn send_to_finder<T>(
 const NO_PERMISSION: isize = 513;
 
 fn trash_directly(path: &Path) -> Result<(), (isize, String)> {
+    let target = direct_target(path).map_err(|message| (0, message))?;
     objc2::rc::autoreleasepool(|_| {
-        let path_string = NSString::from_str(&path.to_string_lossy());
+        let path_string = NSString::from_str(&target.to_string_lossy());
         let url = NSURL::fileURLWithPath(&path_string);
         let manager = NSFileManager::defaultManager();
         manager
@@ -444,6 +456,48 @@ fn trash_directly(path: &Path) -> Result<(), (isize, String)> {
             .map_err(|error| (error.code(), error.localizedDescription().to_string()))
     })
 }
+
+fn canonical_form(path: &Path) -> Option<PathBuf> {
+    let parent = fs::canonicalize(path.parent()?).ok()?;
+    Some(parent.join(path.file_name()?))
+}
+
+fn direct_target(path: &Path) -> Result<PathBuf, String> {
+    let moved = || format!("{}: the path changed before the move", path.display());
+    let canonical = canonical_form(path).ok_or_else(moved)?;
+    match item_identity(path) {
+        Some(identity) if item_identity(&canonical) == Some(identity) => Ok(canonical),
+        _ => Err(moved()),
+    }
+}
+
+fn finder_argument(path: &Path) -> Option<PathBuf> {
+    canonical_form(path)
+}
+
+const FINDER_FILTER: [&str; 14] = [
+    "on run argv",
+    // Not "target": inside a Finder tell block that word is Finder's
+    // own property, and the delete fails with -1728.
+    "set reviewedItems to {}",
+    "set keptPaths to {}",
+    "repeat with argumentIndex from 1 to count of argv",
+    "set argumentPath to item argumentIndex of argv",
+    "try",
+    "set reviewedAlias to (POSIX file argumentPath as alias)",
+    "set aliasPath to POSIX path of reviewedAlias",
+    "if aliasPath is argumentPath or aliasPath is (argumentPath & \"/\") then",
+    "set end of reviewedItems to reviewedAlias",
+    "set end of keptPaths to argumentPath",
+    "end if",
+    "end try",
+    "end repeat",
+];
+
+const FINDER_DELETE: [&str; 2] = [
+    "if reviewedItems is not {} then tell application \"Finder\" to delete reviewedItems",
+    "end run",
+];
 
 /// Finder can move some items that macOS refuses Dasypus, such as files
 /// in a folder that cloud sync manages, and it may ask for an administrator
@@ -454,22 +508,21 @@ fn trash_directly(path: &Path) -> Result<(), (isize, String)> {
 /// control Finder. Returns what the script wrote to standard error, or why
 /// it could not start.
 fn trash_with_finder(paths: &[PathBuf]) -> String {
-    const SCRIPT: [&str; 9] = [
-        "on run argv",
-        // Not "target": inside a Finder tell block that word is Finder's
-        // own property, and the delete fails with -1728.
-        "set reviewedItems to {}",
-        "repeat with argumentIndex from 1 to count of argv",
-        "try",
-        "set end of reviewedItems to (POSIX file (item argumentIndex of argv) as alias)",
-        "end try",
-        "end repeat",
-        "if reviewedItems is not {} then tell application \"Finder\" to delete reviewedItems",
-        "end run",
-    ];
+    let arguments: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| finder_argument(path))
+        .collect();
+    if arguments.is_empty() {
+        return String::new();
+    }
     let output = std::process::Command::new("/usr/bin/osascript")
-        .args(SCRIPT.iter().flat_map(|line| ["-e", line]))
-        .args(paths)
+        .args(
+            FINDER_FILTER
+                .iter()
+                .chain(FINDER_DELETE.iter())
+                .flat_map(|line| ["-e", line]),
+        )
+        .args(&arguments)
         .output();
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -999,5 +1052,90 @@ mod tests {
         println!("{result:?}");
         assert!(matches!(result, Err((NO_PERMISSION, _))), "{result:?}");
         assert!(path.exists());
+    }
+
+    fn scratch_tree(name: &str) -> PathBuf {
+        let root = fresh_scratch(name);
+        fs::create_dir_all(root.join("real/inner")).unwrap();
+        fs::write(root.join("real/inner/file.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        root
+    }
+
+    #[test]
+    fn finder_gets_the_canonical_path_when_a_parent_is_a_symlink() {
+        let root = scratch_tree("finder-canonical");
+        let sent = finder_argument(&root.join("link/inner/file.txt"));
+        assert_eq!(sent, Some(root.join("real/inner/file.txt")));
+    }
+
+    #[test]
+    fn direct_move_targets_the_canonical_path() {
+        let root = scratch_tree("direct-canonical");
+        let target = direct_target(&root.join("link/inner/file.txt"));
+        assert_eq!(target, Ok(root.join("real/inner/file.txt")));
+    }
+
+    #[test]
+    fn direct_move_refuses_a_missing_item() {
+        let root = scratch_tree("direct-missing");
+        assert!(direct_target(&root.join("link/inner/gone.txt")).is_err());
+    }
+
+    #[test]
+    fn a_symlink_item_is_never_sent_to_finder() {
+        let home = fresh_scratch("finder-symlink-item");
+        let caches = home.join("Library/Caches");
+        fs::create_dir_all(&caches).unwrap();
+        let target = caches.join("target.txt");
+        fs::write(&target, "keep").unwrap();
+        let link = caches.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let items = vec![item(link.clone(), CleanCategory::Cache, true)];
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![link.clone()];
+        mover.finder_moves = vec![link.clone(), target.clone()];
+        let result = trash_items_with(&items, &home, &mut mover);
+        assert!(mover.requests.is_empty(), "{:?}", mover.requests);
+        assert_eq!(result.moved, 0);
+        assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
+        assert!(target.exists());
+    }
+
+    fn kept_by_script(arguments: &[&Path]) -> Vec<String> {
+        let lines = FINDER_FILTER.iter().chain([
+            &"set AppleScript's text item delimiters to linefeed",
+            &"return keptPaths as text",
+            &"end run",
+        ]);
+        let output = std::process::Command::new("/usr/bin/osascript")
+            .args(lines.flat_map(|line| ["-e", line]))
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn the_script_skips_any_path_whose_alias_resolves_elsewhere() {
+        let root = scratch_tree("script-compare");
+        let file = root.join("real/inner/file.txt");
+        let folder = root.join("real/inner");
+        let through_link = root.join("link/inner/file.txt");
+        let link_to_file = root.join("real/file-link");
+        std::os::unix::fs::symlink(&file, &link_to_file).unwrap();
+        let kept = kept_by_script(&[&file, &through_link, &link_to_file, &folder]);
+        assert_eq!(
+            kept,
+            vec![
+                file.to_string_lossy().into_owned(),
+                folder.to_string_lossy().into_owned()
+            ]
+        );
     }
 }
