@@ -1690,6 +1690,7 @@ pub mod fake_brew {
             paths: Vec::new(),
             detail: format!("Fixed {} row.", kind.label().to_lowercase()),
             protected: protected.map(str::to_string),
+            uninstall_steps: Vec::new(),
             selected: false,
         }
     }
@@ -1706,11 +1707,22 @@ pub mod fake_brew {
             PathBuf::from("/opt/homebrew/Cellar/ripgrep/15.2.0"),
             PathBuf::from("/opt/homebrew/bin/orbctl"),
         ];
+        let mut obsidian = item(
+            Kind::Cask,
+            Group::CasksWithoutApp,
+            "obsidian",
+            389_120_000,
+            None,
+        );
+        obsidian.uninstall_steps = vec![
+            "quits md.obsidian".to_string(),
+            "removes package receipts md.obsidian.*".to_string(),
+        ];
         HomebrewScan {
             items: vec![
                 cleanup,
                 item(Kind::Tap, Group::UnusedTaps, "exoscale/tap", 1_204_224, None),
-                item(Kind::Cask, Group::CasksWithoutApp, "obsidian", 389_120_000, None),
+                obsidian,
                 item(Kind::Formula, Group::LargeFormulae, "ghidra", 813_072_384, None),
                 item(
                     Kind::Formula,

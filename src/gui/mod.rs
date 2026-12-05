@@ -1535,11 +1535,10 @@ impl Dasypus {
         let section = Section::Homebrew;
         page_heading(ui, section);
         if self.state.brew.is_none() {
-            empty_state(
-                ui,
-                "Homebrew is not installed on this Mac.",
-                "Dasypus looks for brew in /opt/homebrew/bin and /usr/local/bin.",
-            );
+            let reason = dasypus::homebrew::find_brew().err().unwrap_or_else(|| {
+                "Dasypus looks for brew in /opt/homebrew/bin and /usr/local/bin.".to_string()
+            });
+            empty_state(ui, "Homebrew is not installed on this Mac.", &reason);
             return;
         }
         let loaded = self.state.is_loaded(section);
@@ -2852,6 +2851,16 @@ impl Dasypus {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     for (path, bytes) in &confirmation.moves {
+                                        let steps: &[String] = match &confirmation.action {
+                                            state::PendingAction::Homebrew(items) => items
+                                                .iter()
+                                                .find(|item| {
+                                                    dasypus::homebrew::command_line(&item.command())
+                                                        == *path
+                                                })
+                                                .map_or(&[], |item| item.uninstall_steps.as_slice()),
+                                            _ => &[],
+                                        };
                                         ui.horizontal(|ui| {
                                             ui.add(
                                                 egui::Label::new(RichText::new(path).small())
@@ -2868,6 +2877,13 @@ impl Dasypus {
                                                 },
                                             );
                                         });
+                                        for step in steps {
+                                            ui.label(
+                                                RichText::new(format!("also {step}"))
+                                                    .small()
+                                                    .color(silt(ui)),
+                                            );
+                                        }
                                     }
                                 });
                         });
@@ -5184,6 +5200,33 @@ mod tests {
         assert!(harness.state().state.activity[0]
             .summary
             .starts_with("Ran 2 brew commands"));
+    }
+
+    #[test]
+    fn homebrew_review_lists_what_a_cask_uninstall_also_does() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        let brew = Arc::new(state::fake_brew::FakeBrew::default());
+        harness
+            .state_mut()
+            .state
+            .inject_homebrew(brew.clone(), state::fake_brew::scan());
+        nav(&mut harness, "Homebrew");
+        harness.run_steps(2);
+        harness.get_by_label("Select obsidian").click();
+        harness.run_steps(2);
+        harness.get_by_label("Uninstall 1 item…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Uninstall 1 Homebrew item?");
+        assert!(
+            harness
+                .query_all_by_label("brew uninstall --cask -- obsidian")
+                .count()
+                >= 1
+        );
+        harness.get_by_label("also quits md.obsidian");
+        harness.get_by_label("also removes package receipts md.obsidian.*");
+        assert!(brew.calls().is_empty(), "the review runs nothing");
     }
 
     #[test]

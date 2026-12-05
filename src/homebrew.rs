@@ -8,7 +8,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Where `brew` is looked for, in order.
@@ -22,8 +23,14 @@ const BREW_ENV: [(&str, &str); 4] = [
     ("HOMEBREW_NO_AUTOREMOVE", "1"),
 ];
 
-// ADR-0005: Homebrew uninstall
-const BREW_ENV_REMOVED: [&str; 1] = ["HOMEBREW_DEVELOPER"];
+const PASSED_ENV: [&str; 5] = ["HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+
+const BREW_PATH_ARM: &str = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+const BREW_PATH_INTEL: &str =
+    "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"];
 
 const FALSY_VALUES: [&str; 5] = ["false", "no", "off", "nil", "0"];
 
@@ -153,6 +160,9 @@ pub struct BrewItem {
     pub detail: String,
     /// Reason the row can never be ticked, or None when it can.
     pub protected: Option<String>,
+    /// What the cask's uninstall step does besides removing files, one line
+    /// each. Empty for everything but casks.
+    pub uninstall_steps: Vec<String>,
     /// True when the row is ticked for removal.
     pub selected: bool,
 }
@@ -208,10 +218,10 @@ pub struct SystemBrew {
 }
 
 impl SystemBrew {
-    /// Returns the first `brew` in `BREW_PATHS` that is a file, or None.
+    /// Returns the first `brew` in `BREW_PATHS` that is a file and passes
+    /// the ownership check, or None.
     pub fn find() -> Option<Self> {
-        let paths: Vec<PathBuf> = BREW_PATHS.iter().map(PathBuf::from).collect();
-        find_brew_in(&paths).map(|path| Self { path })
+        find_brew().ok()
     }
 
     #[cfg(test)]
@@ -220,16 +230,76 @@ impl SystemBrew {
     }
 }
 
+/// Finds `brew` like `SystemBrew::find`, and says why there is none: either
+/// it is not installed, or the file found is not owned by this user or root.
+pub fn find_brew() -> Result<SystemBrew, String> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let paths: Vec<PathBuf> = BREW_PATHS.iter().map(PathBuf::from).collect();
+    find_trusted_brew_in(&paths, uid).map(|path| SystemBrew { path })
+}
+
 fn find_brew_in(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|path| path.is_file()).cloned()
 }
 
+fn find_trusted_brew_in(paths: &[PathBuf], uid: u32) -> Result<PathBuf, String> {
+    let mut problems = Vec::new();
+    for path in paths {
+        let Some(path) = find_brew_in(std::slice::from_ref(path)) else {
+            continue;
+        };
+        match brew_trust_problem(&path, uid) {
+            None => return Ok(path),
+            Some(problem) => problems.push(format!(
+                "Dasypus did not use the brew at {}: {problem}",
+                path.display()
+            )),
+        }
+    }
+    if problems.is_empty() {
+        Err("Dasypus looks for brew in /opt/homebrew/bin and /usr/local/bin.".to_string())
+    } else {
+        Err(problems.join(" "))
+    }
+}
+
+fn owner_problem(owner: u32, mode: u32, uid: u32) -> Option<String> {
+    if owner != uid && owner != 0 {
+        return Some("it is owned by another user.".to_string());
+    }
+    if owner != uid && mode & 0o022 != 0 {
+        return Some("it is owned by root and others can write to it.".to_string());
+    }
+    None
+}
+
+fn brew_trust_problem(path: &Path, uid: u32) -> Option<String> {
+    let resolved = match fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(error) => return Some(format!("it could not be resolved: {error}")),
+    };
+    match fs::metadata(&resolved) {
+        Ok(metadata) => owner_problem(metadata.uid(), metadata.mode(), uid)
+            .map(|problem| format!("{} {problem}", resolved.display())),
+        Err(error) => Some(format!("{} could not be read: {error}", resolved.display())),
+    }
+}
+
 fn brew_command(path: &Path, args: &[String]) -> Command {
     let mut command = Command::new(path);
-    command.args(args).envs(BREW_ENV).stdin(Stdio::null());
-    for name in BREW_ENV_REMOVED {
-        command.env_remove(name);
+    command.args(args).env_clear().stdin(Stdio::null());
+    for name in PASSED_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
     }
+    let search_path = if path.starts_with("/usr/local") {
+        BREW_PATH_INTEL
+    } else {
+        BREW_PATH_ARM
+    };
+    command.env("PATH", search_path).envs(BREW_ENV);
     command
 }
 
@@ -382,12 +452,19 @@ fn is_on_protected_list(kind: Kind, name: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Default)]
+struct UninstallPlan {
+    steps: Vec<String>,
+    refusal: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 struct Package {
     tap: Option<String>,
     pinned: bool,
     other_names: Vec<String>,
     apps: Vec<String>,
     app_paths: Vec<PathBuf>,
+    uninstall: UninstallPlan,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -479,6 +556,14 @@ impl Inventory {
             .is_some_and(|package| package.pinned)
         {
             return Some("Pinned in Homebrew.".to_string());
+        }
+        if kind == Kind::Cask {
+            if let Some(reason) = self
+                .package(kind, name)
+                .and_then(|package| package.uninstall.refusal.clone())
+            {
+                return Some(reason);
+            }
         }
         let dependents = self.dependents(kind, name);
         if !dependents.is_empty() {
@@ -617,6 +702,126 @@ fn app_paths(artifacts: Option<&Value>) -> Vec<PathBuf> {
         .collect()
 }
 
+fn directive_values(value: &Value) -> Option<Vec<String>> {
+    match value {
+        Value::String(one) => Some(vec![one.clone()]),
+        Value::Array(many) => many
+            .iter()
+            .map(|entry| entry.as_str().map(str::to_string))
+            .collect(),
+        _ => None,
+    }
+}
+
+fn path_is_own(path: &str, token: &str, apps: &[String]) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && path
+            .components()
+            .all(|part| !matches!(part, Component::ParentDir | Component::CurDir))
+        && (CASKROOMS
+            .iter()
+            .any(|root| path.starts_with(Path::new(root).join(token)))
+            || apps
+                .iter()
+                .any(|app| path.starts_with(Path::new("/Applications").join(app))))
+}
+
+fn shown(text: &str) -> String {
+    text.chars().take(60).collect()
+}
+
+fn uninstall_plan(artifacts: Option<&Value>, token: &str, apps: &[String]) -> UninstallPlan {
+    let mut plan = UninstallPlan::default();
+    fn refuse(plan: &mut UninstallPlan, reason: String) {
+        plan.refusal.get_or_insert(reason);
+    }
+    for artifact in array(artifacts) {
+        for block in ["uninstall_preflight", "uninstall_postflight"] {
+            if artifact.get(block).is_some() {
+                refuse(
+                    &mut plan,
+                    format!("Its uninstall step runs a {block} block."),
+                );
+            }
+        }
+        let Some(stanza) = artifact.get("uninstall") else {
+            continue;
+        };
+        let Some(entries) = stanza.as_array() else {
+            refuse(
+                &mut plan,
+                "Its uninstall step could not be read.".to_string(),
+            );
+            continue;
+        };
+        for entry in entries {
+            let Some(directives) = entry.as_object() else {
+                refuse(
+                    &mut plan,
+                    "Its uninstall step could not be read.".to_string(),
+                );
+                continue;
+            };
+            for (name, value) in directives {
+                let name = name.as_str();
+                let forbidden = match name {
+                    "script" | "early_script" => Some("runs a script"),
+                    "signal" => Some("sends signals to processes"),
+                    "kext" => Some("unloads a kernel extension"),
+                    _ => None,
+                };
+                if let Some(what) = forbidden {
+                    plan.steps.push(what.to_string());
+                    refuse(&mut plan, format!("Its uninstall step {what}."));
+                    continue;
+                }
+                let Some(values) = directive_values(value) else {
+                    refuse(
+                        &mut plan,
+                        format!("Its uninstall step {} could not be read.", shown(name)),
+                    );
+                    continue;
+                };
+                let list = values.join(", ");
+                match name {
+                    "quit" => plan.steps.push(format!("quits {list}")),
+                    "launchctl" => plan.steps.push(format!("unloads launch job {list}")),
+                    "pkgutil" => plan.steps.push(format!("removes package receipts {list}")),
+                    "login_item" => plan.steps.push(format!("removes login item {list}")),
+                    "delete" | "trash" | "rmdir" => {
+                        let verb = match name {
+                            "delete" => "deletes",
+                            "trash" => "moves to the Trash",
+                            _ => "removes folder",
+                        };
+                        for path in &values {
+                            plan.steps.push(format!("{verb} {path}"));
+                            if !path_is_own(path, token, apps) {
+                                refuse(
+                                    &mut plan,
+                                    format!(
+                                        "Its uninstall step touches {}, outside its own folders.",
+                                        shown(path)
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    other => refuse(
+                        &mut plan,
+                        format!(
+                            "Its uninstall step uses {}, which Dasypus does not know.",
+                            shown(other)
+                        ),
+                    ),
+                }
+            }
+        }
+    }
+    plan
+}
+
 fn other_names(value: &Value, keys: &[&str]) -> Vec<String> {
     keys.iter()
         .flat_map(|key| strings(value.get(*key)))
@@ -724,11 +929,13 @@ fn parse_info(json: &str) -> Result<Inventory, String> {
                 inventory.add_dependent(kind, dependency, format!("{token} (cask)"));
             }
         }
+        let apps = app_names(cask.get("artifacts"));
         let package = Package {
             tap: package_tap(cask, token, &mut inventory),
             pinned: pinned(cask, token, &mut inventory),
             other_names: other_names(cask, &["old_tokens"]),
-            apps: app_names(cask.get("artifacts")),
+            uninstall: uninstall_plan(cask.get("artifacts"), token, &apps),
+            apps,
             app_paths: app_paths(cask.get("artifacts")),
         };
         inventory.casks.insert(token.to_string(), package);
@@ -976,6 +1183,7 @@ fn parse_cleanup(text: &str) -> Option<BrewItem> {
             if count == 1 { "item" } else { "items" }
         ),
         protected: None,
+        uninstall_steps: Vec::new(),
         selected: false,
     })
 }
@@ -1029,6 +1237,11 @@ pub fn scan_homebrew(
             paths,
             detail,
             protected: inventory.protection(kind, name),
+            uninstall_steps: inventory
+                .package(kind, name)
+                .filter(|_| kind == Kind::Cask)
+                .map(|package| package.uninstall.steps.clone())
+                .unwrap_or_default(),
             selected: false,
         };
     let mut items: Vec<BrewItem> = Vec::new();
@@ -1997,7 +2210,9 @@ mod tests {
                     "{key}"
                 );
             }
-            assert!(envs.contains(&("HOMEBREW_DEVELOPER".to_string(), None)));
+            assert!(!envs
+                .iter()
+                .any(|(key, value)| key == "HOMEBREW_DEVELOPER" && value.is_some()));
             let passed: Vec<String> = command
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -2580,6 +2795,212 @@ mod tests {
         assert_eq!(report.ran, Vec::new());
         assert!(report.refused[0].contains("could not be checked again"));
         assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn brew_runs_with_a_cleared_environment() {
+        let base = scratch("homebrew-env-clear");
+        fs::create_dir_all(base.join("bin")).unwrap();
+        let script = base.join("bin/brew");
+        fs::write(&script, "#!/bin/sh\n/usr/bin/env\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = SystemBrew { path: script }.run(&args(&["--version"]));
+        assert!(output.success, "{}", output.stderr);
+        let keys: Vec<&str> = output
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(key, _)| key))
+            .collect();
+        let allowed = [
+            "HOME",
+            "USER",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "PATH",
+            "PWD",
+            "SHLVL",
+            "_",
+            "OLDPWD",
+            "__CF_USER_TEXT_ENCODING",
+        ];
+        for key in &keys {
+            assert!(
+                allowed.contains(key) || key.starts_with("HOMEBREW_"),
+                "{key} reached brew"
+            );
+        }
+        for (key, value) in BREW_ENV {
+            assert!(
+                output
+                    .stdout
+                    .lines()
+                    .any(|line| line == format!("{key}={value}")),
+                "{key}"
+            );
+        }
+        assert!(!keys.contains(&"HOMEBREW_DEVELOPER"));
+        let path = output
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("PATH="))
+            .unwrap();
+        assert_eq!(
+            path,
+            "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
+    }
+
+    fn cask_with_uninstall(stanza: Value) -> (HomebrewScan, Vec<String>) {
+        let mut info = edited(|_| {});
+        cask(&mut info, "obsidian")["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "uninstall": [stanza] }));
+        let (_base, _brew, scan) = scanned_with("homebrew-uninstall-stanza", &info);
+        let errors = scan.errors.clone();
+        (scan, errors)
+    }
+
+    #[test]
+    fn a_cask_without_an_uninstall_stanza_stays_tickable() {
+        let (_base, _brew, scan) = scanned("homebrew-no-stanza");
+        assert_eq!(reason(&scan, Kind::Cask, "obsidian"), None);
+        assert!(find(&scan, Kind::Cask, "obsidian")
+            .uninstall_steps
+            .is_empty());
+        let (scan, errors) = cask_with_uninstall(serde_json::json!({}));
+        assert_eq!(errors, Vec::<String>::new());
+        assert_eq!(reason(&scan, Kind::Cask, "obsidian"), None);
+    }
+
+    #[test]
+    fn quit_and_pkgutil_stay_tickable() {
+        let (scan, _) = cask_with_uninstall(serde_json::json!({
+            "quit": "com.vendor.app",
+            "pkgutil": "com.vendor.*",
+            "launchctl": ["com.vendor.helper"],
+            "login_item": "Vendor"
+        }));
+        assert_eq!(reason(&scan, Kind::Cask, "obsidian"), None);
+        let mut steps = find(&scan, Kind::Cask, "obsidian").uninstall_steps.clone();
+        steps.sort();
+        assert_eq!(
+            steps,
+            [
+                "quits com.vendor.app",
+                "removes login item Vendor",
+                "removes package receipts com.vendor.*",
+                "unloads launch job com.vendor.helper",
+            ]
+        );
+    }
+
+    #[test]
+    fn script_signal_kext_and_unknown_directives_refuse_the_cask() {
+        for stanza in [
+            serde_json::json!({ "script": { "executable": "/x/uninstall" } }),
+            serde_json::json!({ "early_script": { "executable": "/x/uninstall" } }),
+            serde_json::json!({ "signal": ["TERM", "com.vendor.app"] }),
+            serde_json::json!({ "kext": "com.vendor.kext" }),
+            serde_json::json!({ "frobnicate": "yes" }),
+        ] {
+            let (scan, _) = cask_with_uninstall(stanza.clone());
+            assert!(
+                reason(&scan, Kind::Cask, "obsidian").is_some(),
+                "{stanza} must not be tickable"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_outside_the_caskroom_and_its_app_refuses_the_cask() {
+        for stanza in [
+            serde_json::json!({ "delete": ["/Library/Vendor/helper"] }),
+            serde_json::json!({ "trash": "/Applications/Other.app" }),
+            serde_json::json!({ "rmdir": "~/Library/Vendor" }),
+            serde_json::json!({ "delete": "/Applications/Obsidian.app/../Other.app" }),
+            serde_json::json!({ "delete": { "odd": 1 } }),
+        ] {
+            let (scan, _) = cask_with_uninstall(stanza.clone());
+            assert!(
+                reason(&scan, Kind::Cask, "obsidian").is_some(),
+                "{stanza} must not be tickable"
+            );
+        }
+        let stanza = serde_json::json!({ "trash": ["/opt/homebrew/Caskroom/obsidian/1.15.0/x"] });
+        let (scan, _) = cask_with_uninstall(stanza.clone());
+        assert_eq!(reason(&scan, Kind::Cask, "obsidian"), None, "{stanza}");
+        let apps = vec!["Obsidian.app".to_string()];
+        for own in [
+            "/Applications/Obsidian.app",
+            "/Applications/Obsidian.app/Contents/x",
+            "/usr/local/Caskroom/obsidian/1.0",
+        ] {
+            assert!(path_is_own(own, "obsidian", &apps), "{own}");
+        }
+        for other in [
+            "/Applications/Other.app",
+            "/Applications/Obsidian.app/../Other.app",
+            "/opt/homebrew/Caskroom/other/1.0",
+            "/opt/homebrew/Caskroom/*",
+            "Obsidian.app",
+            "~/Applications/Obsidian.app",
+        ] {
+            assert!(!path_is_own(other, "obsidian", &apps), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_uninstall_artifact_refuses_without_panicking() {
+        for artifact in [
+            serde_json::json!({ "uninstall": "script" }),
+            serde_json::json!({ "uninstall": [7] }),
+            serde_json::json!({ "uninstall": [{ "quit": { "a": 1 } }] }),
+            serde_json::json!({ "uninstall": null }),
+        ] {
+            let mut info = edited(|_| {});
+            cask(&mut info, "obsidian")["artifacts"]
+                .as_array_mut()
+                .unwrap()
+                .push(artifact.clone());
+            let (_base, _brew, scan) = scanned_with("homebrew-malformed-uninstall", &info);
+            assert!(
+                reason(&scan, Kind::Cask, "obsidian").is_some(),
+                "{artifact} must not be tickable"
+            );
+        }
+    }
+
+    #[test]
+    fn a_brew_owned_by_someone_else_is_not_used() {
+        assert_eq!(owner_problem(501, 0o755, 501), None);
+        assert_eq!(owner_problem(501, 0o775, 501), None);
+        assert_eq!(owner_problem(0, 0o755, 501), None);
+        assert!(owner_problem(0, 0o775, 501).is_some());
+        assert!(owner_problem(0, 0o757, 501).is_some());
+        assert!(owner_problem(502, 0o755, 501).is_some());
+        assert!(owner_problem(502, 0o777, 0).is_some());
+
+        let base = scratch("homebrew-trust");
+        fs::create_dir_all(base.join("real")).unwrap();
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::write(base.join("real/brew"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("real/brew"), base.join("bin/brew")).unwrap();
+        let mine = fs::metadata(base.join("real/brew")).unwrap().uid();
+        let link = vec![base.join("bin/brew")];
+        assert_eq!(find_trusted_brew_in(&link, mine), Ok(base.join("bin/brew")));
+        if mine != 0 {
+            let reason = find_trusted_brew_in(&link, mine + 1).unwrap_err();
+            assert!(
+                reason.contains("owned by another user") && reason.contains("real/brew"),
+                "{reason}"
+            );
+        }
+        let none = vec![base.join("missing/brew")];
+        assert!(find_trusted_brew_in(&none, mine)
+            .unwrap_err()
+            .starts_with("Dasypus looks for brew in"));
     }
 
     #[test]
