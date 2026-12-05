@@ -2735,8 +2735,8 @@ impl Dasypus {
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let message = &self.state.message;
-            let failed = message.contains("failed") || message.starts_with("Cannot");
-            ui.label(RichText::new(message).color(if failed { FLARE } else { silt(ui) }));
+            let color = if message.is_error() { FLARE } else { silt(ui) };
+            ui.label(RichText::new(message.text()).color(color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let errors = &self.state.scan_errors[self.state.section.index()];
                 if !errors.is_empty()
@@ -2934,7 +2934,10 @@ impl eframe::App for Dasypus {
         let ctx = ui.ctx().clone();
         if ctx.input(|input| input.viewport().close_requested()) && !self.state.can_quit() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.message = "Dasypus closes after the Trash operation finishes.".to_string();
+            self.state.set_message(
+                state::MessageKind::Info,
+                "Dasypus closes after the Trash operation finishes.",
+            );
         }
         self.show(ui);
     }
@@ -4193,7 +4196,7 @@ mod tests {
             ),
         ];
         state.set_focus(0);
-        state.message = "Found 3 items.".to_string();
+        state.set_message(state::MessageKind::Info, "Found 3 items.");
         harness.run_steps(3);
         assert_eq!(harness.state().visible_order(), [0, 2, 1]);
         assert!(

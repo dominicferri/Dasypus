@@ -281,6 +281,43 @@ pub struct Notice {
     pub lines: Vec<String>,
 }
 
+/// What a status bar message reports; sets its colour and whether it stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MessageKind {
+    #[default]
+    Info,
+    Error,
+    Result {
+        failed: bool,
+    },
+}
+
+/// The status bar text with its kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusMessage {
+    text: String,
+    kind: MessageKind,
+}
+
+impl StatusMessage {
+    /// The text the status bar shows.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// True when the status bar shows the message in the error colour.
+    pub fn is_error(&self) -> bool {
+        matches!(
+            self.kind,
+            MessageKind::Error | MessageKind::Result { failed: true }
+        )
+    }
+
+    fn persists(&self) -> bool {
+        matches!(self.kind, MessageKind::Result { .. })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum PendingAction {
     Items(Section),
@@ -371,7 +408,7 @@ pub struct State {
     /// The Data volume split into your files, developer tools, backups and
     /// more, after the person asks for it.
     pub breakdown: Option<Breakdown>,
-    pub message: String,
+    pub message: StatusMessage,
     pub busy: Option<Busy>,
     pub confirmation: Option<Confirmation>,
     pub notice: Option<Notice>,
@@ -383,7 +420,7 @@ pub struct State {
     loaded: [bool; Section::COUNT],
     stopped: [bool; Section::COUNT],
     status_read_at: Option<Instant>,
-    operation_summary: Option<String>,
+    operation_summary: Option<StatusMessage>,
     sender: Sender<(u64, WorkerMessage)>,
     receiver: Receiver<(u64, WorkerMessage)>,
     generation: u64,
@@ -433,7 +470,10 @@ impl State {
             extras: None,
             volumes: None,
             breakdown: None,
-            message: "Nothing moves until you review it.".to_string(),
+            message: StatusMessage {
+                text: "Nothing moves until you review it.".to_string(),
+                kind: MessageKind::Info,
+            },
             busy: None,
             confirmation: None,
             notice: None,
@@ -467,12 +507,18 @@ impl State {
     }
 
     pub fn select_section(&mut self, section: Section) {
-        if section != self.section && !self.message.starts_with("Moved") {
-            // Scan counts belong to the view that produced them; Trash
-            // results stay visible until the next one.
-            self.message.clear();
+        if section != self.section && !self.message.persists() {
+            self.message = StatusMessage::default();
         }
         self.section = section;
+    }
+
+    /// Replaces the status bar message.
+    pub fn set_message(&mut self, kind: MessageKind, text: impl Into<String>) {
+        self.message = StatusMessage {
+            text: text.into(),
+            kind,
+        };
     }
 
     /// The `CleanItem` list behind a section, if it has one.
@@ -762,7 +808,8 @@ impl State {
         if path.is_absolute() && path.is_dir() {
             self.open_folder(path);
         } else {
-            self.message = format!("{entered} is not a folder. Enter a full path or start with ~.");
+            let text = format!("{entered} is not a folder. Enter a full path or start with ~.");
+            self.set_message(MessageKind::Info, text);
         }
     }
 
@@ -786,8 +833,17 @@ impl State {
         self.generation += 1;
         self.busy = None;
         self.message = match self.operation_summary.take() {
-            Some(summary) => format!("{summary} Rescan stopped; scan again to refresh the list."),
-            None => "Scan stopped. Scan again when you are ready.".to_string(),
+            Some(summary) => StatusMessage {
+                text: format!(
+                    "{} Rescan stopped; scan again to refresh the list.",
+                    summary.text
+                ),
+                kind: summary.kind,
+            },
+            None => StatusMessage {
+                text: "Scan stopped. Scan again when you are ready.".to_string(),
+                kind: MessageKind::Info,
+            },
         };
     }
 
@@ -835,6 +891,7 @@ impl State {
             self.busy = None;
             self.control = Arc::default();
             let mut refresh_failed = false;
+            let mut kind = MessageKind::Info;
             let message = match message {
                 WorkerMessage::Items(section, result) => {
                     let count = result.items.len();
@@ -862,7 +919,12 @@ impl State {
                     self.breakdown = Some(breakdown);
                     "Storage measured.".to_string()
                 }
-                WorkerMessage::Disk(root, result) => self.finish_disk(&root, result),
+                WorkerMessage::Disk(root, result) => {
+                    if result.is_err() {
+                        kind = MessageKind::Error;
+                    }
+                    self.finish_disk(&root, result)
+                }
                 WorkerMessage::Storage(extras, volumes) => {
                     self.extras = Some(extras);
                     self.keep_volumes(volumes);
@@ -884,9 +946,18 @@ impl State {
                 }
             };
             self.message = match self.operation_summary.take() {
-                Some(summary) if refresh_failed => format!("{summary} {message}"),
-                Some(summary) => format!("{summary} List refreshed."),
-                None => message,
+                Some(summary) if refresh_failed => StatusMessage {
+                    text: format!("{} {message}", summary.text),
+                    kind: summary.kind,
+                },
+                Some(summary) => StatusMessage {
+                    text: format!("{} List refreshed.", summary.text),
+                    kind: summary.kind,
+                },
+                None => StatusMessage {
+                    text: message,
+                    kind,
+                },
             };
         }
     }
@@ -1020,7 +1091,12 @@ impl State {
         if result.moved > 0 {
             self.breakdown = None;
         }
-        self.message = summary.clone();
+        self.set_message(
+            MessageKind::Result {
+                failed: !result.failures.is_empty(),
+            },
+            summary,
+        );
         if section == Section::Disk {
             self.disk_items
                 .retain(|item| !result.moved_paths.contains(&item.path));
@@ -1028,7 +1104,7 @@ impl State {
             self.focus[index] = self.focus[index].filter(|focus| *focus < self.disk_items.len());
             return;
         }
-        self.operation_summary = Some(summary);
+        self.operation_summary = Some(self.message.clone());
         self.scan(section);
     }
 
@@ -1079,8 +1155,8 @@ impl State {
         if report.ran.iter().any(|record| record.success) {
             self.breakdown = None;
         }
-        self.message = summary.clone();
-        self.operation_summary = Some(summary);
+        self.set_message(MessageKind::Result { failed: failed > 0 }, summary);
+        self.operation_summary = Some(self.message.clone());
         self.scan(Section::Homebrew);
     }
 
@@ -1233,7 +1309,7 @@ impl State {
                     }
                 }
                 if moves.is_empty() {
-                    self.message = "Select at least one app first.".to_string();
+                    self.set_message(MessageKind::Info, "Select at least one app first.");
                     return;
                 }
                 notes.push(if with_data {
@@ -1274,7 +1350,7 @@ impl State {
                 let commands = match uninstall_commands(&self.homebrew, &chosen) {
                     Ok(commands) => commands,
                     Err(Refusal(reason)) => {
-                        self.message = reason;
+                        self.set_message(MessageKind::Info, reason);
                         return;
                     }
                 };
@@ -1307,7 +1383,7 @@ impl State {
                     .cloned()
                     .collect();
                 if chosen.is_empty() {
-                    self.message = "Select at least one conversation first.".to_string();
+                    self.set_message(MessageKind::Info, "Select at least one conversation first.");
                     return;
                 }
                 let moves = chosen
@@ -1350,7 +1426,7 @@ impl State {
                     .map(|item| (tilde(&item.path), item.bytes))
                     .collect();
                 if moves.is_empty() {
-                    self.message = "Select at least one item first.".to_string();
+                    self.set_message(MessageKind::Info, "Select at least one item first.");
                     return;
                 }
                 let mut notes = vec![section.spec().trash_note.to_string()];
@@ -1406,17 +1482,18 @@ impl State {
 
     fn disk_confirmation(&mut self, items: Vec<DiskItem>) -> Option<Confirmation> {
         if items.is_empty() {
-            self.message = "Select an item on the map first.".to_string();
+            self.set_message(MessageKind::Info, "Select an item on the map first.");
             return None;
         }
         if let Some(item) = items
             .iter()
             .find(|item| is_protected_disk_path(&item.path, &self.home))
         {
-            self.message = format!(
+            let text = format!(
                 "{} is protected. Dasypus does not move it to Trash.",
                 item.name
             );
+            self.set_message(MessageKind::Info, text);
             return None;
         }
         let mut notes = Vec::new();
@@ -1911,7 +1988,7 @@ mod tests {
         wait_idle(&mut state);
         assert_eq!(state.installer_items.len(), 4);
         assert_eq!(
-            state.message,
+            state.message.text(),
             "Moved 2 items (2.00 KB) to Trash. List refreshed."
         );
         assert_eq!(state.activity.len(), 1);
@@ -1930,7 +2007,7 @@ mod tests {
         );
         assert!(state.notice.is_some());
         assert!(state.activity[0].failed);
-        assert!(state.message.contains("1 failed"));
+        assert!(state.message.text().contains("1 failed"));
     }
 
     #[test]
@@ -2128,7 +2205,7 @@ mod tests {
         state.path_draft = "relative/path".to_string();
         state.open_typed_folder();
         assert!(state.busy.is_none());
-        assert!(state.message.contains("is not a folder"));
+        assert!(state.message.text().contains("is not a folder"));
     }
 
     #[test]
@@ -2151,11 +2228,11 @@ mod tests {
         state.set_focus(0);
         state.review();
         assert!(state.confirmation.is_none());
-        assert!(state.message.contains("protected"));
-        state.message.clear();
+        assert!(state.message.text().contains("protected"));
+        state.set_message(MessageKind::Info, "");
         state.review_focused_disk_item();
         assert!(state.confirmation.is_none());
-        assert!(state.message.contains("protected"));
+        assert!(state.message.text().contains("protected"));
     }
 
     #[test]
@@ -2376,9 +2453,9 @@ mod tests {
         state.review();
         assert!(state.confirmation.is_none());
         assert!(
-            state.message.contains("gnupg is protected"),
+            state.message.text().contains("gnupg is protected"),
             "{}",
-            state.message
+            state.message.text()
         );
         assert!(brew.calls().is_empty());
     }
@@ -2447,9 +2524,9 @@ mod tests {
             "the section scanned again"
         );
         assert!(
-            state.message.ends_with("List refreshed."),
+            state.message.text().ends_with("List refreshed."),
             "{}",
-            state.message
+            state.message.text()
         );
     }
 
@@ -2470,7 +2547,7 @@ mod tests {
             ["brew info --json=v2 --installed failed: Error: fake failure"]
         );
         assert_eq!(
-            state.message,
+            state.message.text(),
             "Found 0 items; 1 location could not be read."
         );
 
@@ -2487,14 +2564,99 @@ mod tests {
         wait_idle(&mut state);
         assert_eq!(brew.changes().len(), 1);
         assert!(
-            state.message.starts_with("Ran 1 brew command")
-                && state.message.ends_with("could not be read."),
+            state.message.text().starts_with("Ran 1 brew command")
+                && state.message.text().ends_with("could not be read."),
             "the rescan error stays in place of List refreshed: {}",
-            state.message
+            state.message.text()
         );
         assert_eq!(
             state.scan_errors[Section::Homebrew.index()],
             ["brew leaves failed: Error: fake failure"]
         );
+    }
+
+    #[test]
+    fn a_homebrew_result_without_failures_is_not_an_error_and_stays() {
+        let (mut state, brew) = homebrew_state();
+        state.toggle(index_of(&state, "ghidra"));
+        state.review();
+        let ghidra = index_of(&state, "ghidra");
+        state.homebrew.items.remove(ghidra);
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert!(brew.changes().is_empty());
+        assert_eq!(
+            state.message.text(),
+            "Ran 0 brew commands; 0 failed, 1 refused. List refreshed."
+        );
+        assert!(!state.message.is_error());
+        state.select_section(Section::Activity);
+        assert_eq!(
+            state.message.text(),
+            "Ran 0 brew commands; 0 failed, 1 refused. List refreshed."
+        );
+    }
+
+    #[test]
+    fn a_homebrew_result_with_a_failure_is_an_error() {
+        let mut state = State::new(fixture_home(), None);
+        let brew = Arc::new(fake_brew::FakeBrew {
+            fail: vec!["uninstall --formula -- ghidra".to_string()],
+            ..Default::default()
+        });
+        state.inject_homebrew(brew.clone(), fake_brew::scan());
+        state.section = Section::Homebrew;
+        state.toggle(index_of(&state, "ghidra"));
+        state.review();
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert_eq!(
+            state.message.text(),
+            "Ran 1 brew command; 1 failed, 0 refused. List refreshed."
+        );
+        assert!(state.message.is_error());
+    }
+
+    #[test]
+    fn a_trash_result_stays_after_a_section_switch() {
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::Installers;
+        state.inject_operation(
+            Section::Installers,
+            OperationResult {
+                moved: 2,
+                bytes: 2_000,
+                ..OperationResult::default()
+            },
+        );
+        wait_idle(&mut state);
+        state.select_section(Section::Clean);
+        assert_eq!(
+            state.message.text(),
+            "Moved 2 items (2.00 KB) to Trash. List refreshed."
+        );
+        assert!(!state.message.is_error());
+    }
+
+    #[test]
+    fn failed_in_a_folder_name_is_not_an_error_but_an_unreadable_folder_is() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-scratch/state-failed-name-home");
+        std::fs::create_dir_all(home.join("failed-build")).unwrap();
+        std::fs::write(home.join("failed-build/log.txt"), b"x").unwrap();
+        let mut state = State::new(home.clone(), None);
+        state.open_folder(home.join("failed-build"));
+        wait_idle(&mut state);
+        assert_eq!(state.message.text(), "1 item in ~/failed-build.");
+        assert!(!state.message.is_error());
+
+        state.open_folder(home.join("missing"));
+        wait_idle(&mut state);
+        assert!(
+            state.message.text().starts_with("Cannot open ~/missing"),
+            "{}",
+            state.message.text()
+        );
+        assert!(state.message.is_error());
     }
 }
