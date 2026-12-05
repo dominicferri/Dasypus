@@ -22,7 +22,7 @@ if [[ -e "$DMG" ]]; then
 fi
 
 mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/Dasypus.app"
+ditto --noextattr --norsrc "$APP" "$STAGE/Dasypus.app"
 ln -s /Applications "$STAGE/Applications"
 cp "$ROOT/assets/Dasypus.icns" "$STAGE/.VolumeIcon.icns"
 cat > "$STAGE/Read Me First.txt" <<TEXT
