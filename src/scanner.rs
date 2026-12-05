@@ -666,7 +666,7 @@ pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
     for (root, category) in cleanup_groups(home) {
-        list_children(&root, &mut result.errors, |path| {
+        list_real_children(&root, home, &mut result.errors, |path| {
             found.push((path, category))
         });
     }
@@ -675,8 +675,41 @@ pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     result
 }
 
+/// True only when `root` is a real directory, not a symlink, and no part of
+/// its path below the home folder (or below its own parent, for a root
+/// outside home) is a symlink.
+pub(crate) fn is_real_root(root: &Path, home: &Path) -> bool {
+    let base = if root.starts_with(home) {
+        home
+    } else {
+        match root.parent() {
+            Some(parent) => parent,
+            None => return false,
+        }
+    };
+    let Ok(relative) = root.strip_prefix(base) else {
+        return false;
+    };
+    fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_dir())
+        && fs::canonicalize(root)
+            .ok()
+            .zip(fs::canonicalize(base).ok())
+            .is_some_and(|(root, base)| root == base.join(relative))
+}
+
 pub(crate) fn list_children(root: &Path, errors: &mut Vec<String>, mut add: impl FnMut(PathBuf)) {
     for_each_entry(root, errors, |entry, _| add(entry.path()));
+}
+
+pub(crate) fn list_real_children(
+    root: &Path,
+    home: &Path,
+    errors: &mut Vec<String>,
+    add: impl FnMut(PathBuf),
+) {
+    if is_real_root(root, home) {
+        list_children(root, errors, add);
+    }
 }
 
 fn for_each_entry(
@@ -827,10 +860,16 @@ fn scan_installers_in(
 ) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
-    for root in installer_roots(home) {
+    for root in installer_roots(home)
+        .into_iter()
+        .filter(|root| is_real_root(root, home))
+    {
         collect_installers(&root, 2, &mut found, &mut result.errors);
     }
-    for root in installer_app_roots(home, applications) {
+    for root in installer_app_roots(home, applications)
+        .into_iter()
+        .filter(|root| is_real_root(root, home))
+    {
         collect_installers(&root, 1, &mut found, &mut result.errors);
     }
     let mut result = finish_items(found, result, control);
@@ -899,13 +938,16 @@ fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> b
         return false;
     };
     let within = |roots: &[PathBuf], depth: usize| {
-        roots.iter().any(|root| {
-            fs::canonicalize(root).is_ok_and(|root| {
-                parent
-                    .strip_prefix(&root)
-                    .is_ok_and(|rest| rest.components().count() <= depth)
+        roots
+            .iter()
+            .filter(|root| is_real_root(root, home))
+            .any(|root| {
+                fs::canonicalize(root).is_ok_and(|root| {
+                    parent
+                        .strip_prefix(&root)
+                        .is_ok_and(|rest| rest.components().count() <= depth)
+                })
             })
-        })
     };
     within(&installer_roots(home), 1) || within(&installer_app_roots(home, applications), 0)
 }
@@ -1019,7 +1061,9 @@ pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
     for root in app_folders(home) {
-        collect_apps(&root, 1, &mut found, &mut result.errors);
+        if is_real_root(&root, home) {
+            collect_apps(&root, 1, &mut found, &mut result.errors);
+        }
     }
     result.items = describe_apps(found, home, control);
     result.items.sort_by(|a, b| {
@@ -1162,6 +1206,7 @@ fn is_safe_bundle_id(id: &str) -> bool {
         && id.len() <= 255
         && !id.starts_with('.')
         && !id.contains('/')
+        && !id.to_ascii_lowercase().starts_with("com.apple.")
         && !id.chars().any(char::is_control)
 }
 
@@ -1186,6 +1231,12 @@ pub(crate) fn with_plist<R>(
     file: &Path,
     read: impl FnOnce(&NSDictionary<NSString, AnyObject>) -> R,
 ) -> Option<R> {
+    const LARGEST_PLIST_BYTES: u64 = 1_048_576;
+    if !fs::symlink_metadata(file).is_ok_and(|metadata| {
+        metadata.file_type().is_file() && metadata.len() <= LARGEST_PLIST_BYTES
+    }) {
+        return None;
+    }
     #[allow(deprecated)]
     objc2::rc::autoreleasepool(|_| {
         let path = NSString::from_str(&file.to_string_lossy());
@@ -1396,8 +1447,25 @@ pub(crate) fn identity_matches(path: &Path, expected: Option<ItemIdentity>) -> b
 }
 
 pub(crate) fn has_safe_path_text(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|text| !text.chars().any(|character| character.is_control()))
+    path.to_str().is_some_and(|text| {
+        !text
+            .chars()
+            .any(|character| character.is_control() || hides_or_reorders_text(character))
+    })
+}
+
+fn hides_or_reorders_text(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{061C}'
+    )
 }
 
 pub(crate) fn is_plain_absolute_path(path: &Path) -> bool {
@@ -1421,12 +1489,13 @@ pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
     if !is_plain_absolute_path(path)
         || path.file_name().is_none()
         || fs::symlink_metadata(path).is_err()
+        || is_protected_disk_path(path, home)
     {
         return false;
     }
 
     cleanup_roots(home).iter().any(|root| {
-        if path == root || !root.exists() {
+        if path == root || !is_real_root(root, home) {
             return false;
         }
         let Ok(root) = fs::canonicalize(root) else {
@@ -1447,7 +1516,7 @@ pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
         return false;
     }
     app_folders(home).iter().any(|root| {
-        if path == root || !root.exists() {
+        if path == root || !is_real_root(root, home) {
             return false;
         }
         let Ok(root) = fs::canonicalize(root) else {
@@ -2132,5 +2201,130 @@ mod tests {
                 entries as f64 / elapsed.as_secs_f64()
             );
         }
+    }
+
+    fn symlinked_root_home(name: &str) -> PathBuf {
+        let home = fresh_scratch(name);
+        fs::create_dir_all(home.join("outside/victim/inner")).unwrap();
+        fs::write(home.join("outside/victim/inner/data.bin"), "x").unwrap();
+        home
+    }
+
+    #[test]
+    fn cleanup_refuses_roots_that_are_symlinks() {
+        let home = symlinked_root_home("cleanup-symlink-root");
+        std::os::unix::fs::symlink(home.join("outside"), home.join(".cache")).unwrap();
+        fs::create_dir_all(home.join("realdir/Caches/victim")).unwrap();
+        std::os::unix::fs::symlink(home.join("realdir"), home.join("Library")).unwrap();
+        std::os::unix::fs::symlink(home.join("outside"), home.join(".npm")).unwrap();
+
+        assert!(!is_safe_cleanup_path(&home.join(".cache/victim"), &home));
+        assert!(!is_safe_cleanup_path(
+            &home.join("Library/Caches/victim"),
+            &home
+        ));
+        let result = scan_cleanup(&home, &go());
+        assert!(result.items.is_empty(), "{:?}", result.items);
+    }
+
+    #[test]
+    fn cleanup_guard_refuses_protected_items() {
+        let home = fresh_scratch("cleanup-protected");
+        fs::create_dir_all(home.join("Library/Caches")).unwrap();
+        assert!(!is_safe_cleanup_path(&home.join("Library/Caches"), &home));
+        fs::create_dir_all(home.join(".cache/real")).unwrap();
+        assert!(is_safe_cleanup_path(&home.join(".cache/real"), &home));
+    }
+
+    #[test]
+    fn app_roots_that_are_symlinks_are_refused() {
+        let home = fresh_scratch("apps-symlink-root");
+        fs::create_dir_all(home.join("outside/Evil.app/Contents")).unwrap();
+        std::os::unix::fs::symlink(home.join("outside"), home.join("Applications")).unwrap();
+        assert!(!is_safe_app_path(
+            &home.join("Applications/Evil.app"),
+            &home
+        ));
+        let result = scan_apps(&home, &go());
+        assert!(
+            result.items.iter().all(|app| !app.path.starts_with(&home)),
+            "{:?}",
+            result.items
+        );
+    }
+
+    #[test]
+    fn installer_roots_that_are_symlinks_are_refused() {
+        let home = fresh_scratch("installer-symlink-root");
+        let applications = home.join("system-apps");
+        fs::create_dir_all(&applications).unwrap();
+        fs::create_dir_all(home.join("outside")).unwrap();
+        fs::write(home.join("outside/Evil.dmg"), "x").unwrap();
+        std::os::unix::fs::symlink(home.join("outside"), home.join("Downloads")).unwrap();
+        assert!(!is_safe_installer_path_in(
+            &home.join("Downloads/Evil.dmg"),
+            &home,
+            &applications
+        ));
+        let result = scan_installers_in(&home, &applications, &go());
+        assert!(result.items.is_empty(), "{:?}", result.items);
+    }
+
+    #[test]
+    fn apple_bundle_ids_get_no_extras_in_any_case() {
+        for id in ["com.apple.Safari", "COM.APPLE.Safari", "Com.Apple.dt.Xcode"] {
+            assert!(!is_safe_bundle_id(id), "{id}");
+        }
+        assert!(is_safe_bundle_id("com.applesauce.app"));
+    }
+
+    #[test]
+    fn path_text_rejects_hidden_and_reordering_characters() {
+        for hidden in [
+            '\u{200B}', '\u{200D}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}',
+            '\u{2066}', '\u{2069}', '\u{FEFF}', '\u{2028}', '\u{2029}', '\u{061C}',
+        ] {
+            let path = PathBuf::from(format!("/tmp/a{hidden}b"));
+            assert!(!has_safe_path_text(&path), "{:04X}", hidden as u32);
+        }
+        assert!(has_safe_path_text(Path::new(
+            "/tmp/plain \u{00E9}\u{1F600}"
+        )));
+    }
+
+    const SMALL_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>A</key><string>b</string></dict></plist>\n";
+
+    #[test]
+    fn with_plist_reads_only_small_regular_files() {
+        let base = fresh_scratch("with-plist");
+        let regular = base.join("regular.plist");
+        fs::write(&regular, SMALL_PLIST).unwrap();
+        assert_eq!(
+            with_plist(&regular, |dictionary| plist_text(
+                dictionary,
+                ns_string!("A")
+            ))
+            .flatten(),
+            Some("b".to_string())
+        );
+
+        let link = base.join("link.plist");
+        std::os::unix::fs::symlink(&regular, &link).unwrap();
+        assert!(with_plist(&link, |_| ()).is_none());
+
+        let big = base.join("big.plist");
+        let padding = " ".repeat(1_048_577);
+        fs::write(&big, format!("{SMALL_PLIST}{padding}")).unwrap();
+        assert!(with_plist(&big, |_| ()).is_none());
+
+        let fifo = base.join("fifo.plist");
+        if fs::symlink_metadata(&fifo).is_err() {
+            let made = std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        assert!(with_plist(&fifo, |_| ()).is_none());
     }
 }

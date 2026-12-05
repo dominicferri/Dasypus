@@ -4,8 +4,8 @@
 use crate::installed_apps::{app_roots, installed_owners, running_bundle, vendor};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, has_parent_component, is_plain_absolute_path, list_children, plist_text,
-    sort_largest_first, with_plist, Control, Found, ScanResult,
+    finish_items, has_parent_component, is_plain_absolute_path, is_real_root, list_real_children,
+    plist_text, sort_largest_first, with_plist, Control, Found, ScanResult,
 };
 use objc2_foundation::{ns_string, NSArray, NSString};
 use std::fs;
@@ -36,6 +36,10 @@ impl LeftoverRoots {
             app_roots: app_roots(home),
             extra_bundles: running_bundle().into_iter().collect(),
         }
+    }
+
+    fn home(&self) -> &Path {
+        self.user_library.parent().unwrap_or(Path::new("/"))
     }
 
     fn launch_folders(&self) -> [PathBuf; 3] {
@@ -187,6 +191,7 @@ fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<Cle
     let mut result = ScanResult::default();
     let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
     let helpers = roots.helper_folder();
+    let home = roots.home();
     let mut found = Vec::new();
     let mut add = |path: PathBuf, category: CleanCategory, note: String| {
         found.push(Found::new(path, category).with_note(note));
@@ -200,7 +205,7 @@ fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<Cle
     };
 
     for folder in roots.launch_folders() {
-        list_children(&folder, &mut result.errors, |plist| {
+        list_real_children(&folder, home, &mut result.errors, |plist| {
             if !is_plist_file(&plist) {
                 return;
             }
@@ -229,7 +234,7 @@ fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<Cle
             }
         });
     }
-    list_children(&helpers, &mut result.errors, |helper| {
+    list_real_children(&helpers, home, &mut result.errors, |helper| {
         if let Some(name) = unowned(&helper) {
             let note = format!(
                 "A background helper that runs with administrator rights. No installed app declares {name}."
@@ -238,7 +243,7 @@ fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<Cle
         }
     });
     for folder in roots.data_folders() {
-        list_children(&folder, &mut result.errors, |entry| {
+        list_real_children(&folder, home, &mut result.errors, |entry| {
             if let Some(name) = unowned(&entry) {
                 let note = format!(
                     "No installed app uses {name}. A command-line tool may still use it, so check before you move it."
@@ -274,9 +279,10 @@ fn is_safe_leftover_path_in(path: &Path, category: CleanCategory, roots: &Leftov
         path.parent()
             .and_then(|parent| fs::canonicalize(parent).ok())
             .is_some_and(|parent| {
-                folders
-                    .iter()
-                    .any(|folder| fs::canonicalize(folder).is_ok_and(|folder| folder == parent))
+                folders.iter().any(|folder| {
+                    is_real_root(folder, roots.home())
+                        && fs::canonicalize(folder).is_ok_and(|folder| folder == parent)
+                })
             })
     };
     let launch = roots.launch_folders();
@@ -516,6 +522,29 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("missing/bin/agent"));
+    }
+
+    #[test]
+    fn symlinked_library_folders_are_not_scanned_or_trusted() {
+        let base = scratch("leftovers-symlink-root");
+        let outside = base.join("outside");
+        fs::create_dir_all(outside.join("com.victim.data")).unwrap();
+        fs::create_dir_all(base.join("user")).unwrap();
+        fs::create_dir_all(base.join("system")).unwrap();
+        fs::create_dir_all(base.join("apps")).unwrap();
+        let preferences = base.join("user/Preferences");
+        if fs::symlink_metadata(&preferences).is_err() {
+            std::os::unix::fs::symlink(&outside, &preferences).unwrap();
+        }
+        let roots = roots(&base);
+
+        let result = scan_leftovers_in(&roots, &Control::default());
+        assert!(result.items.is_empty(), "{:?}", result.items);
+        assert!(!is_safe_leftover_path_in(
+            &preferences.join("com.victim.data"),
+            CleanCategory::Leftover,
+            &roots
+        ));
     }
 
     #[test]
