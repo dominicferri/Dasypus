@@ -64,6 +64,8 @@ Items in `/Library` move through Finder, which asks for an administrator passwor
 
 Caches and temporary folders of AI command-line tools, and the data of AI apps that are not installed. Each row says what rebuilds it. Dasypus never lists settings, sign-in files, memory folders, models or tool folders.
 
+A cache whose tool is running shows In use and cannot be ticked, because moving it can break the tool while it works. The uv cache also has Prune, which runs `uv cache prune` after a review. uv removes the entries itself, so they do not go to the Trash.
+
 ### Terminal chats
 
 One row per saved conversation, grouped by tool. The tools whose conversations can move are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. Conversations of Pi, Qwen Code, Continue CLI, GitHub Copilot CLI, OpenHands CLI, Mistral Vibe, Qoder CLI and Codebuff can move too.

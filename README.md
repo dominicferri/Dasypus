@@ -100,7 +100,7 @@ A sidebar lists the views. Lists have a details panel on the right that shows wh
 - **Duplicate files:** files of 1 MB or more with the same contents. Every copy except the oldest can move to the Trash.
 - **Build folders:** Cargo `target` and npm `node_modules` folders, which can move to the Trash.
 - **Leftovers:** startup items whose program is gone, and data named after apps that are not installed, which can move to the Trash.
-- **AI leftovers:** caches of AI command-line tools and data of AI apps that are not installed, which can move to the Trash.
+- **AI leftovers:** caches of AI command-line tools and data of AI apps that are not installed, which can move to the Trash. A cache whose tool is running stays put, and the uv cache can be pruned with uv's own command.
 - **Terminal chats:** saved conversations, one row each. A conversation that is not in use can move to the Trash.
 - **Homebrew:** old versions, unused taps, cask records whose app is gone and formulae nothing depends on, which `brew` uninstalls or cleans up.
 - **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash, and Docker and OrbStack data, which is only shown.
