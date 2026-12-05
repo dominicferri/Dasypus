@@ -84,80 +84,180 @@ impl Section {
         Self::Activity,
     ];
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Storage => "Storage",
-            Self::Clean => "Caches and logs",
-            Self::Applications => "Applications",
-            Self::Installers => "Installer files",
-            Self::LargeFiles => "Large old files",
-            Self::Duplicates => "Duplicate files",
-            Self::BuildFolders => "Build folders",
-            Self::Leftovers => "Leftovers",
-            Self::AiLeftovers => "AI leftovers",
-            Self::TerminalChats => "Terminal chats",
-            Self::Homebrew => "Homebrew",
-            Self::VirtualMachines => "Virtual machines",
-            Self::Disk => "Disk map",
-            Self::Status => "System",
-            Self::Activity => "Activity",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Overview => "Where your storage goes, and what you can safely clear.",
-            Self::Storage => "Everything on your startup disk, part by part. Click a part to see what it holds.",
-            Self::Clean => "Tick the items you want to clear, then move them to Trash.",
-            Self::Applications => "Uninstall moves the app and its exact caches and logs. Settings and app data move only if you tick them.",
-            Self::Installers => "Disk images, packages, and IPSW files left in Downloads, Desktop, Documents, Public, and iCloud Downloads, and Install macOS apps in the Applications folders.",
-            Self::LargeFiles => "Files of 1 GB or more, unchanged for 6 months, anywhere in your home folder outside Library.",
-            Self::Duplicates => "Files of 1 MB or more with exactly the same contents in Desktop, Documents, and Downloads. The oldest copy of each group stays; tick the other copies to move them to Trash.",
-            Self::BuildFolders => "Cargo target and npm node_modules folders in your projects. Your build tools make them again.",
-            Self::Leftovers => "Startup items whose program is gone, and settings, data, and helpers that no installed app uses.",
-            Self::AiLeftovers => "Caches and temporary files of AI tools, and data of AI apps that are not installed. Settings, keys, models, and saved conversations are never listed.",
-            Self::TerminalChats => "Saved conversations of command-line AI assistants. Tick one, a tool, or all of them to move them to Trash. Conversations in use and stores kept in a database are shown but never moved.",
-            Self::VirtualMachines => "Virtual machines, simulator devices, and Docker and OrbStack data. Docker and OrbStack data is shown but never moved.",
-            Self::Homebrew => "Old versions and downloads, unused taps, cask records whose app is gone, and large formulae nothing depends on. Removing one runs brew uninstall; it does not go to the Trash.",
-            Self::Disk => "A folder drawn to scale, with the largest items inside each folder. Double-click to open one. Tick items, or Command-click them, to move them to Trash.",
-            Self::Status => "Memory, storage, and load. Updates every 2 seconds.",
-            Self::Activity => "Everything Dasypus moved to Trash or uninstalled since it opened.",
-        }
-    }
-
     pub fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|section| *section == self)
-            .unwrap_or(0)
+        self as usize
     }
 
+    /// The fixed facts about this section.
+    pub fn spec(self) -> &'static SectionSpec {
+        match self {
+            Self::Overview => &SectionSpec {
+                title: "Overview",
+                description: "Where your storage goes, and what you can safely clear.",
+                ..SectionSpec::BASE
+            },
+            Self::Storage => &SectionSpec {
+                title: "Storage",
+                description: "Everything on your startup disk, part by part. Click a part to see what it holds.",
+                automatic: true,
+                ..SectionSpec::BASE
+            },
+            Self::Clean => &SectionSpec {
+                title: "Caches and logs",
+                description: "Tick the items you want to clear, then move them to Trash.",
+                automatic: true,
+                third_column: "Type",
+                ..SectionSpec::ITEMS
+            },
+            Self::Applications => &SectionSpec {
+                title: "Applications",
+                description: "Uninstall moves the app and its exact caches and logs. Settings and app data move only if you tick them.",
+                automatic: true,
+                list: true,
+                inspector: true,
+                nothing_found: "No apps were found in /Applications or ~/Applications.",
+                third_column: "Version",
+                ..SectionSpec::BASE
+            },
+            Self::Installers => &SectionSpec {
+                title: "Installer files",
+                description: "Disk images, packages, and IPSW files left in Downloads, Desktop, Documents, Public, and iCloud Downloads, and Install macOS apps in the Applications folders.",
+                not_scanned: Some("Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask Dasypus for access to those folders the first time."),
+                nothing_found: "No installer files were found in the usual download folders.",
+                trash_note: "Installed apps keep working without their installers.",
+                ..SectionSpec::ITEMS
+            },
+            Self::LargeFiles => &SectionSpec {
+                title: "Large old files",
+                description: "Files of 1 GB or more, unchanged for 6 months, anywhere in your home folder outside Library.",
+                not_scanned: Some(SectionSpec::HOME_SCAN),
+                nothing_found: "No file of 1 GB or more has gone unchanged for 6 months.",
+                trash_note: "Check each file before you move it. Dasypus cannot tell whether you still need it.",
+                ..SectionSpec::ITEMS
+            },
+            Self::Duplicates => &SectionSpec {
+                title: "Duplicate files",
+                description: "Files of 1 MB or more with exactly the same contents in Desktop, Documents, and Downloads. The oldest copy of each group stays; tick the other copies to move them to Trash.",
+                trash_note: "The oldest copy of each group stays. Before each move, Dasypus checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
+                ..SectionSpec::ITEMS
+            },
+            Self::BuildFolders => &SectionSpec {
+                title: "Build folders",
+                description: "Cargo target and npm node_modules folders in your projects. Your build tools make them again.",
+                not_scanned: Some(SectionSpec::HOME_SCAN),
+                nothing_found: "No Cargo or npm build folders were found.",
+                trash_note: "The projects' source code stays. Build again to make these folders again.",
+                ..SectionSpec::ITEMS
+            },
+            Self::Leftovers => &SectionSpec {
+                title: "Leftovers",
+                description: "Startup items whose program is gone, and settings, data, and helpers that no installed app uses.",
+                not_scanned: Some("Scan reads the startup items in LaunchAgents and LaunchDaemons, the helpers in PrivilegedHelperTools, and the folders in Application Support, Preferences, and other parts of Library, and compares them with the apps installed in the Applications folders."),
+                nothing_found: "Every startup item's program is in place, and every app data name belongs to an installed app.",
+                third_column: "Type",
+                trash_note: "Dasypus guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
+                ..SectionSpec::ITEMS
+            },
+            Self::AiLeftovers => &SectionSpec {
+                title: "AI leftovers",
+                description: "Caches and temporary files of AI tools, and data of AI apps that are not installed. Settings, keys, models, and saved conversations are never listed.",
+                not_scanned: Some("Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders."),
+                nothing_found: "No AI tool caches or data of removed AI apps were found.",
+                third_column: "Type",
+                trash_note: "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
+                ..SectionSpec::ITEMS
+            },
+            Self::TerminalChats => &SectionSpec {
+                title: "Terminal chats",
+                description: "Saved conversations of command-line AI assistants. Tick one, a tool, or all of them to move them to Trash. Conversations in use and stores kept in a database are shown but never moved.",
+                inspector: true,
+                ..SectionSpec::BASE
+            },
+            Self::Homebrew => &SectionSpec {
+                title: "Homebrew",
+                description: "Old versions and downloads, unused taps, cask records whose app is gone, and large formulae nothing depends on. Removing one runs brew uninstall; it does not go to the Trash.",
+                inspector: true,
+                ..SectionSpec::BASE
+            },
+            Self::VirtualMachines => &SectionSpec {
+                title: "Virtual machines",
+                description: "Virtual machines, simulator devices, and Docker and OrbStack data. Docker and OrbStack data is shown but never moved.",
+                not_scanned: Some("Scan looks for virtual machines in your home folder, four folders deep at most, outside Library and hidden folders, and reads the Docker, OrbStack, UTM, and Xcode simulator folders."),
+                nothing_found: "No virtual machines, simulator devices, or Docker and OrbStack data were found.",
+                third_column: "Type",
+                trash_note: "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
+                ..SectionSpec::ITEMS
+            },
+            Self::Disk => &SectionSpec {
+                title: "Disk map",
+                description: "A folder drawn to scale, with the largest items inside each folder. Double-click to open one. Tick items, or Command-click them, to move them to Trash.",
+                inspector: true,
+                ..SectionSpec::BASE
+            },
+            Self::Status => &SectionSpec {
+                title: "System",
+                description: "Memory, storage, and load. Updates every 2 seconds.",
+                automatic: true,
+                ..SectionSpec::BASE
+            },
+            Self::Activity => &SectionSpec {
+                title: "Activity",
+                description: "Everything Dasypus moved to Trash or uninstalled since it opened.",
+                ..SectionSpec::BASE
+            },
+        }
+    }
+}
+
+const _: () = {
+    let mut index = 0;
+    while index < Section::COUNT {
+        assert!(Section::ALL[index] as usize == index);
+        index += 1;
+    }
+};
+
+/// Text, flags, and labels that stay the same for a section.
+pub struct SectionSpec {
+    pub title: &'static str,
+    pub description: &'static str,
     /// Sections whose scans start without a click. The searches read
     /// Desktop, Documents, and Downloads, and the disk map sizes whole
     /// folders; those can raise macOS privacy prompts, so they wait for an
     /// explicit scan.
-    fn loads_automatically(self) -> bool {
-        matches!(
-            self,
-            Self::Storage | Self::Clean | Self::Applications | Self::Status
-        )
-    }
-
+    pub automatic: bool,
     /// Sections whose rows are `CleanItem`s with a selection.
-    pub fn has_clean_items(self) -> bool {
-        matches!(
-            self,
-            Self::Clean
-                | Self::Installers
-                | Self::LargeFiles
-                | Self::Duplicates
-                | Self::BuildFolders
-                | Self::Leftovers
-                | Self::AiLeftovers
-                | Self::VirtualMachines
-        )
-    }
+    pub clean_items: bool,
+    pub list: bool,
+    pub inspector: bool,
+    pub not_scanned: Option<&'static str>,
+    pub nothing_found: &'static str,
+    pub third_column: &'static str,
+    pub trash_note: &'static str,
+}
+
+impl SectionSpec {
+    const BASE: Self = Self {
+        title: "",
+        description: "",
+        automatic: false,
+        clean_items: false,
+        list: false,
+        inspector: false,
+        not_scanned: None,
+        nothing_found: "Nothing to clear here right now.",
+        third_column: "Folder",
+        trash_note: "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
+    };
+
+    const ITEMS: Self = Self {
+        clean_items: true,
+        list: true,
+        inspector: true,
+        ..Self::BASE
+    };
+
+    const HOME_SCAN: &'static str = "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time.";
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -452,7 +552,7 @@ impl State {
                     (false, true) => self.start_scan(Section::Applications),
                     (false, false) => {}
                 }
-            } else if self.section.loads_automatically() && self.wants_auto_load(self.section) {
+            } else if self.section.spec().automatic && self.wants_auto_load(self.section) {
                 self.start_scan(self.section);
             }
         }
@@ -1357,17 +1457,7 @@ impl State {
                     self.message = "Select at least one item first.".to_string();
                     return;
                 }
-                let note = match section {
-                    Section::Installers => "Installed apps keep working without their installers.",
-                    Section::LargeFiles => "Check each file before you move it. Dasypus cannot tell whether you still need it.",
-                    Section::Duplicates => "The oldest copy of each group stays. Before each move, Dasypus checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
-                    Section::BuildFolders => "The projects' source code stays. Build again to make these folders again.",
-                    Section::Leftovers => "Dasypus guessed the possible leftovers from their names. Check each one before you move it. Put Back in the Trash restores any item.",
-                    Section::AiLeftovers => "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
-                    Section::VirtualMachines => "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
-                    _ => "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
-                };
-                let mut notes = vec![note.to_string()];
+                let mut notes = vec![section.spec().trash_note.to_string()];
                 if section == Section::Installers
                     && items
                         .iter()

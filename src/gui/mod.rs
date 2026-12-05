@@ -107,7 +107,7 @@ impl Dasypus {
             .response
             .rect;
         self.order = self.visible_order();
-        let inspector = has_inspector(self.state.section).then(|| {
+        let inspector = self.state.section.spec().inspector.then(|| {
             egui::Panel::right("inspector")
                 .exact_size(316.0)
                 .resizable(false)
@@ -201,7 +201,7 @@ impl Dasypus {
         let order = match self.state.section {
             _ if typing => return,
             Section::Disk => (0..self.state.disk_items.len()).collect(),
-            section if is_list(section) => self.visible_order(),
+            section if section.spec().list => self.visible_order(),
             _ => return,
         };
         if order.is_empty() {
@@ -255,7 +255,13 @@ impl Dasypus {
                         ui.add_space(6.0);
                     }
                     let hint = self.nav_hint(section);
-                    if nav_row(ui, section.title(), &hint, self.state.section == section).clicked()
+                    if nav_row(
+                        ui,
+                        section.spec().title,
+                        &hint,
+                        self.state.section == section,
+                    )
+                    .clicked()
                     {
                         self.state.select_section(section);
                     }
@@ -284,7 +290,7 @@ impl Dasypus {
                     .map(|item| item.bytes)
                     .sum(),
             ),
-            section if section.has_clean_items() && state.is_loaded(section) => state
+            section if section.spec().clean_items && state.is_loaded(section) => state
                 .items(section)
                 .map(|items| total(items))
                 .unwrap_or_default(),
@@ -479,7 +485,7 @@ impl Dasypus {
                 ui.set_min_height(44.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(section.title()).font(medium(15.0)));
+                    ui.label(RichText::new(section.spec().title).font(medium(15.0)));
                     ui.label(RichText::new(detail).small().color(silt(ui)));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -491,7 +497,7 @@ impl Dasypus {
         }
         if let Some(section) = go {
             self.state.select_section(section);
-            if section.has_clean_items() && !self.state.is_loaded(section) {
+            if section.spec().clean_items && !self.state.is_loaded(section) {
                 self.state.scan(section);
             }
         }
@@ -606,14 +612,12 @@ impl Dasypus {
             empty_state(
                 ui,
                 "Not scanned yet",
-                match section {
-                    Section::Installers => "Scan looks in Downloads, Desktop, Documents, Public, and iCloud Downloads, and for Install macOS apps in /Applications and ~/Applications. macOS may ask Dasypus for access to those folders the first time.",
-                    Section::LargeFiles | Section::BuildFolders => "Scan looks through your whole home folder except Library and the Trash, so it takes a while. macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time.",
-                    Section::Leftovers => "Scan reads the startup items in LaunchAgents and LaunchDaemons, the helpers in PrivilegedHelperTools, and the folders in Application Support, Preferences, and other parts of Library, and compares them with the apps installed in the Applications folders.",
-                    Section::AiLeftovers => "Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders.",
-                    Section::VirtualMachines => "Scan looks for virtual machines in your home folder, four folders deep at most, outside Library and hidden folders, and reads the Docker, OrbStack, UTM, and Xcode simulator folders.",
-                    _ if self.state.is_stopped(section) => "The scan was stopped. Scan to see what is here.",
-                    _ => "Scan to see what is here.",
+                match section.spec().not_scanned {
+                    Some(text) => text,
+                    None if self.state.is_stopped(section) => {
+                        "The scan was stopped. Scan to see what is here."
+                    }
+                    None => "Scan to see what is here.",
                 },
             );
             return;
@@ -621,22 +625,7 @@ impl Dasypus {
         let order = self.order.clone();
         if order.is_empty() {
             let empty = if self.state.filter[section.index()].is_empty() {
-                match section {
-                    Section::Installers => {
-                        "No installer files were found in the usual download folders."
-                    }
-                    Section::Applications => {
-                        "No apps were found in /Applications or ~/Applications."
-                    }
-                    Section::LargeFiles => {
-                        "No file of 1 GB or more has gone unchanged for 6 months."
-                    }
-                    Section::BuildFolders => "No Cargo or npm build folders were found.",
-                    Section::Leftovers => "Every startup item's program is in place, and every app data name belongs to an installed app.",
-                    Section::AiLeftovers => "No AI tool caches or data of removed AI apps were found.",
-                    Section::VirtualMachines => "No virtual machines, simulator devices, or Docker and OrbStack data were found.",
-                    _ => "Nothing to clear here right now.",
-                }
+                section.spec().nothing_found
             } else {
                 "No items match the filter. Clear it to see everything."
             };
@@ -653,14 +642,7 @@ impl Dasypus {
             .iter()
             .filter(|&&index| self.state.can_tick(index))
             .all(|&index| self.is_selected(index));
-        let third = match section {
-            Section::Applications => "Version",
-            Section::Clean
-            | Section::Leftovers
-            | Section::AiLeftovers
-            | Section::VirtualMachines => "Type",
-            _ => "Folder",
-        };
+        let third = section.spec().third_column;
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
         egui::Frame::new().fill(rows).show(ui, |ui| {
@@ -2520,7 +2502,7 @@ impl Dasypus {
 
     fn inspector(&mut self, ui: &mut Ui) {
         // A focused item hidden by the filter is not shown.
-        let visible = !is_list(self.state.section)
+        let visible = !self.state.section.spec().list
             || self
                 .state
                 .focus_index()
@@ -2539,7 +2521,7 @@ impl Dasypus {
         let mut reveal: Option<PathBuf> = None;
         let mut toggle_data = false;
         egui::ScrollArea::vertical().show(ui, |ui| match state.section {
-            section if section.has_clean_items() => {
+            section if section.spec().clean_items => {
                 let item = &state.items(section).expect("list section")[index];
                 let shown = if section == Section::Clean {
                     friendly_name(&item.name, &state.app_names)
@@ -3006,18 +2988,6 @@ impl eframe::App for Dasypus {
 
 // Small drawing helpers ------------------------------------------------------
 
-fn has_inspector(section: Section) -> bool {
-    is_list(section)
-        || matches!(
-            section,
-            Section::Disk | Section::Homebrew | Section::TerminalChats
-        )
-}
-
-fn is_list(section: Section) -> bool {
-    section == Section::Applications || section.has_clean_items()
-}
-
 /// One part of the startup disk in the storage bar and the Storage view.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Part {
@@ -3272,11 +3242,11 @@ fn cache_explainer(ui: &mut Ui) {
 
 fn page_heading(ui: &mut Ui, section: Section) {
     ui.label(
-        RichText::new(section.title())
+        RichText::new(section.spec().title)
             .font(condensed(32.0))
             .color(CHALK),
     );
-    ui.label(RichText::new(section.description()).color(silt(ui)));
+    ui.label(RichText::new(section.spec().description).color(silt(ui)));
     ui.add_space(14.0);
 }
 
