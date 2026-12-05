@@ -1987,7 +1987,12 @@ mod tests {
                 })
                 .collect();
             assert!(envs.contains(&("HOMEBREW_NO_AUTOREMOVE".to_string(), Some("1".to_string()))));
-            for (key, value) in BREW_ENV {
+            for (key, value) in [
+                ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+                ("HOMEBREW_NO_ANALYTICS", "1"),
+                ("HOMEBREW_NO_INSTALL_CLEANUP", "1"),
+                ("HOMEBREW_NO_AUTOREMOVE", "1"),
+            ] {
                 assert!(
                     envs.contains(&(key.to_string(), Some(value.to_string()))),
                     "{key}"
