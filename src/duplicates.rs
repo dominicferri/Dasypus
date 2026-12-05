@@ -19,6 +19,9 @@ const READ_BUFFER_BYTES: usize = 1 << 20;
 const GIT_FOLDER: &str = ".git";
 // ADR-0008: Duplicate files
 const SF_DATALESS: u32 = 0x4000_0000;
+const SF_COMPRESSED: u32 = 0x20;
+const SPARSE_MIN_BYTES: u64 = 64 * 1024 * 1024;
+const SPARSE_RATIO: u64 = 16;
 
 fn duplicate_roots(home: &Path) -> [PathBuf; 3] {
     ["Desktop", "Documents", "Downloads"].map(|name| home.join(name))
@@ -154,6 +157,12 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     result
 }
 
+fn is_sparse(metadata: &fs::Metadata) -> bool {
+    metadata.len() > SPARSE_MIN_BYTES
+        && metadata.st_flags() & SF_COMPRESSED == 0
+        && metadata.blocks().saturating_mul(512) < metadata.len() / SPARSE_RATIO
+}
+
 fn unique_files(paths: Vec<PathBuf>, errors: &mut Vec<String>) -> Vec<Candidate> {
     let mut by_inode: HashMap<(u64, u64), Candidate> = HashMap::new();
     for path in paths {
@@ -169,6 +178,7 @@ fn unique_files(paths: Vec<PathBuf>, errors: &mut Vec<String>) -> Vec<Candidate>
         if !metadata.is_file()
             || metadata.len() < DUPLICATE_MIN_BYTES
             || metadata.st_flags() & SF_DATALESS != 0
+            || is_sparse(&metadata)
         {
             continue;
         }
@@ -293,12 +303,17 @@ pub fn is_safe_duplicate(item: &CleanItem, items: &[CleanItem], home: &Path) -> 
     }) else {
         return false;
     };
-    if kept.bytes != item.bytes || !is_in_duplicate_roots(&kept.path, home) {
+    if kept.bytes != item.bytes
+        || kept.modified.is_none()
+        || !is_in_duplicate_roots(&kept.path, home)
+        || !identity_matches(&kept.path, kept.identity)
+    {
         return false;
     }
     fs::symlink_metadata(&kept.path).is_ok_and(|metadata| {
         metadata.is_file()
             && metadata.len() == item.bytes
+            && metadata.modified().ok() == kept.modified
             && (metadata.dev(), metadata.ino()) != (copy.dev(), copy.ino())
     })
 }
@@ -593,6 +608,74 @@ mod tests {
         assert_eq!(result.moved, 0);
         assert_eq!(result.failures.len(), 1);
         assert!(kept_path.exists());
+    }
+
+    #[test]
+    fn the_guard_refuses_when_the_kept_copy_changed_since_the_scan() {
+        let home = fresh_scratch("dupes-kept-changed");
+        let data = content(21);
+        let kept_path = plant(&home, "Documents/kept.bin", &data, 20);
+        plant(&home, "Downloads/copy.bin", &data, 2);
+        let items = scan(&home);
+        let copy = items[1].clone();
+        assert!(is_safe_duplicate(&copy, &items, &home), "control");
+
+        let when = fs::metadata(&kept_path).unwrap().modified().unwrap();
+        let handle = || fs::File::options().write(true).open(&kept_path).unwrap();
+        handle()
+            .set_modified(when + Duration::from_secs(60))
+            .unwrap();
+        assert!(!is_safe_duplicate(&copy, &items, &home), "kept time moved");
+        handle().set_modified(when).unwrap();
+        assert!(
+            is_safe_duplicate(&copy, &items, &home),
+            "kept time restored"
+        );
+
+        let replacement = home.join("Documents/kept.tmp");
+        fs::write(&replacement, content(22)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        fs::rename(&replacement, &kept_path).unwrap();
+        assert!(
+            !is_safe_duplicate(&copy, &items, &home),
+            "kept replaced by rename"
+        );
+
+        let mut unknown = items.clone();
+        unknown[0].modified = None;
+        assert!(!is_safe_duplicate(&copy, &unknown, &home), "no kept time");
+    }
+
+    #[test]
+    fn sparse_files_are_not_hashed_and_normal_files_are() {
+        let home = fresh_scratch("dupes-sparse");
+        let head = content(23);
+        for relative in ["Desktop/sparse-a.bin", "Downloads/sparse-b.bin"] {
+            let path = plant(&home, relative, &head, 2);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(256 * 1024 * 1024)
+                .unwrap();
+        }
+        assert!(scan(&home).is_empty(), "sparse pair listed");
+
+        plant(&home, "Desktop/real-a.bin", &head, 2);
+        plant(&home, "Downloads/real-b.bin", &head, 1);
+        let items = scan(&home);
+        assert_eq!(
+            names(&items),
+            [
+                ("real-a.bin", CleanCategory::KeptCopy),
+                ("real-b.bin", CleanCategory::Duplicate),
+            ]
+        );
     }
 
     /// Scans the real home folder read-only and prints counts and sizes:
