@@ -17,6 +17,10 @@ const DUPLICATE_MIN_BYTES: u64 = 1_000_000;
 const PREFIX_BYTES: u64 = 64 * 1024;
 const READ_BUFFER_BYTES: usize = 1 << 20;
 const GIT_FOLDER: &str = ".git";
+const TOOL_FOLDER_MARKERS: [&str; 3] = ["CACHEDIR.TAG", ".rustc_info.json", "pyvenv.cfg"];
+const SITE_PACKAGES_FOLDER: &str = "site-packages";
+const SWIFT_BUILD_FOLDER: &str = ".build";
+const SWIFT_MANIFEST: &str = "Package.swift";
 // ADR-0008: Duplicate files
 const SF_DATALESS: u32 = 0x4000_0000;
 const SF_COMPRESSED: u32 = 0x20;
@@ -34,6 +38,23 @@ struct Candidate {
     inode: u64,
     bytes: u64,
     modified: SystemTime,
+}
+
+// ADR-0008: Duplicate files
+fn is_tool_folder(path: &Path) -> bool {
+    let is_file = |path: PathBuf| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let named = |name: &str| path.file_name().is_some_and(|own| own == name);
+    named(GIT_FOLDER)
+        || named(SITE_PACKAGES_FOLDER)
+        || fs::symlink_metadata(path.join(GIT_FOLDER)).is_ok()
+        || is_build_folder(path)
+        || TOOL_FOLDER_MARKERS
+            .iter()
+            .any(|marker| is_file(path.join(marker)))
+        || (named(SWIFT_BUILD_FOLDER)
+            && path
+                .parent()
+                .is_some_and(|parent| is_file(parent.join(SWIFT_MANIFEST))))
 }
 
 fn path_order(a: &Path, b: &Path) -> Ordering {
@@ -66,6 +87,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
         .filter(|root| {
             fs::symlink_metadata(root)
                 .is_ok_and(|metadata| metadata.is_dir() && metadata.dev() == device)
+                && !is_tool_folder(root)
         })
         .enumerate()
         .collect();
@@ -78,9 +100,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
         Visit {
             bytes: 0,
             items: 0,
-            descend: search_enters(entry, home, device)
-                && entry.name != GIT_FOLDER
-                && !is_build_folder(&entry.path()),
+            descend: search_enters(entry, home, device) && !is_tool_folder(&entry.path()),
             complete: true,
         }
     };
@@ -259,9 +279,7 @@ fn is_in_duplicate_roots(path: &Path, home: &Path) -> bool {
             .ancestors()
             .skip(1)
             .take_while(|folder| *folder != home)
-            .any(|folder| {
-                folder.file_name().is_some_and(|name| name == GIT_FOLDER) || is_build_folder(folder)
-            })
+            .any(is_tool_folder)
     {
         return false;
     }
@@ -501,6 +519,67 @@ mod tests {
             assert!(!is_safe_duplicate(&items[1], &items, &home), "{hidden}");
         }
         assert!(copy.exists());
+    }
+
+    #[test]
+    fn cargo_swift_python_and_tagged_cache_folders_are_not_searched_and_the_guard_refuses_them() {
+        let home = fresh_scratch("dupes-tool-folders");
+        let data = content(14);
+        let hidden = [
+            "Documents/rust/target.nosync/debug/deps/libdep.rlib",
+            "Documents/rust/out/guest/debug/app",
+            "Documents/swift/.build/out/Module.swiftmodule",
+            "Documents/python/.venv/lib/site-packages/lib.dylib",
+            "Downloads/cache/blob.bin",
+            "Documents/checkout/assets/demo.gif",
+            "Documents/linked-worktree/data.bin",
+            "Desktop/deps/site-packages/lib.so",
+        ];
+        fs::create_dir_all(home.join("Documents/checkout/.git")).unwrap();
+        fs::create_dir_all(home.join("Documents/linked-worktree")).unwrap();
+        fs::write(home.join("Documents/linked-worktree/.git"), "gitdir: x").unwrap();
+        for (age, relative) in hidden.iter().enumerate() {
+            plant(&home, relative, &data, 9 + age as u64);
+        }
+        for marker in [
+            "Documents/rust/target.nosync/.rustc_info.json",
+            "Documents/rust/out/guest/.rustc_info.json",
+            "Documents/swift/Package.swift",
+            "Documents/python/.venv/pyvenv.cfg",
+            "Downloads/cache/CACHEDIR.TAG",
+        ] {
+            fs::write(home.join(marker), "marker").unwrap();
+        }
+        assert!(scan(&home).is_empty());
+
+        plant(&home, "Documents/plain/.build/kept.bin", &data, 20);
+        plant(&home, "Downloads/copy.bin", &data, 2);
+        let mut items = scan(&home);
+        assert_eq!(
+            names(&items),
+            [
+                ("kept.bin", CleanCategory::KeptCopy),
+                ("copy.bin", CleanCategory::Duplicate),
+            ],
+            "a .build folder with no Package.swift beside it is searched"
+        );
+        assert!(is_safe_duplicate(&items[1], &items, &home), "control");
+        fs::create_dir_all(home.join("Downloads/.git")).unwrap();
+        assert_eq!(
+            scan(&home).len(),
+            0,
+            "a searched folder that is itself a Git working tree is not searched"
+        );
+        assert!(!is_safe_duplicate(&items[1], &items, &home));
+        fs::remove_dir(home.join("Downloads/.git")).unwrap();
+        assert!(is_safe_duplicate(&items[1], &items, &home), "control");
+        for relative in hidden {
+            let path = home.join(relative);
+            items[1].path = path.clone();
+            items[1].identity = item_identity(&path);
+            items[1].modified = fs::symlink_metadata(&path).unwrap().modified().ok();
+            assert!(!is_safe_duplicate(&items[1], &items, &home), "{relative}");
+        }
     }
 
     #[test]
