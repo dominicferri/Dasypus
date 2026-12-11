@@ -159,7 +159,7 @@ fn program_names(command: &str) -> impl Iterator<Item = &str> {
     first.into_iter().chain(second)
 }
 
-fn names_path_inside(command: &str, folder: &str) -> bool {
+pub(crate) fn names_path_inside(command: &str, folder: &str) -> bool {
     let command = command.to_lowercase();
     command.match_indices(folder).any(|(at, _)| {
         command[at + folder.len()..]

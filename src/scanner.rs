@@ -1,3 +1,4 @@
+use crate::ai_leftovers::names_path_inside;
 use crate::entries::{self, allocated, EntryFacts};
 use crate::layout::{
     app_folders, user_applications, DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION, SYSTEM_APPLICATIONS,
@@ -5,6 +6,7 @@ use crate::layout::{
 use crate::model::{
     AppItem, CleanCategory, CleanItem, DiskItem, DiskNested, ItemIdentity, RelatedPath,
 };
+use crate::system::{running_processes, ProcessInfo};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{ns_string, NSDictionary, NSString};
 use std::collections::{HashMap, HashSet};
@@ -1356,18 +1358,81 @@ pub fn scan_large_files(
     scan_home_items(home, control, CleanCategory::LargeFile, found)
 }
 
-/// Cargo `target` folders (marked with `CACHEDIR.TAG`) and npm
-/// `node_modules` folders next to a `package.json`.
+/// Cargo `target` folders (marked with `CACHEDIR.TAG`, next to a
+/// `Cargo.toml`) and npm `node_modules` folders next to a `package.json`.
+/// ADR-0011: Build folders only in projects
 pub fn scan_build_folders(home: &Path, control: &Control) -> ScanResult<CleanItem> {
+    let processes = running_processes();
+    let mut result = build_folders(home, control, processes.as_deref());
+    if processes.is_none() {
+        result
+            .errors
+            .push("The process list could not be read, so no build folder is listed.".to_string());
+    }
+    result
+}
+
+fn build_folders(
+    home: &Path,
+    control: &Control,
+    processes: Option<&[ProcessInfo]>,
+) -> ScanResult<CleanItem> {
     let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
+        if !entry.facts.is_dir {
+            return false;
+        }
         let path = entry.path();
-        let hit = entry.facts.is_dir && is_build_folder(&path);
-        if hit {
+        if !is_build_folder(&path) {
+            return is_hidden_or_build_output(&path);
+        }
+        if !build_folder_in_use(&path, processes) {
             add(path);
         }
-        hit
+        true
     };
     scan_home_items(home, control, CleanCategory::BuildFolder, found)
+}
+
+const BUILD_OUTPUT_MARKERS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
+
+fn is_regular_file(path: PathBuf) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+fn is_hidden_or_build_output(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        || BUILD_OUTPUT_MARKERS
+            .iter()
+            .any(|marker| is_regular_file(folder.join(marker)))
+}
+
+fn is_inside_a_project(path: &Path, home: &Path) -> bool {
+    let (Some(resolved), Ok(home)) = (with_resolved_parent(path), fs::canonicalize(home)) else {
+        return false;
+    };
+    let Some(parents) = resolved
+        .parent()
+        .and_then(|parent| parent.strip_prefix(&home).ok())
+    else {
+        return false;
+    };
+    let mut folder = home.clone();
+    parents.components().all(|component| {
+        folder.push(component);
+        !is_hidden_or_build_output(&folder)
+    })
+}
+
+fn build_folder_in_use(path: &Path, processes: Option<&[ProcessInfo]>) -> bool {
+    let Some(processes) = processes else {
+        return true;
+    };
+    let folder = path.to_string_lossy().to_lowercase();
+    processes
+        .iter()
+        .any(|process| names_path_inside(&process.command, &folder))
 }
 
 fn scan_home_items<F>(
@@ -1394,12 +1459,13 @@ where
 }
 
 pub(crate) fn is_build_folder(path: &Path) -> bool {
-    let is_file = |path: PathBuf| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let beside = |manifest: &str| {
+        path.parent()
+            .is_some_and(|parent| is_regular_file(parent.join(manifest)))
+    };
     match path.file_name().and_then(|name| name.to_str()) {
-        Some("target") => is_file(path.join("CACHEDIR.TAG")),
-        Some("node_modules") => path
-            .parent()
-            .is_some_and(|parent| is_file(parent.join("package.json"))),
+        Some("target") => is_regular_file(path.join("CACHEDIR.TAG")) && beside("Cargo.toml"),
+        Some("node_modules") => beside("package.json"),
         _ => false,
     }
 }
@@ -1425,9 +1491,15 @@ pub(crate) fn is_safe_large_file_path(path: &Path, home: &Path) -> bool {
 }
 
 pub(crate) fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
+    is_movable_build_folder(path, home, running_processes().as_deref())
+}
+
+fn is_movable_build_folder(path: &Path, home: &Path, processes: Option<&[ProcessInfo]>) -> bool {
     is_in_searched_home(path, home)
         && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
         && is_build_folder(path)
+        && is_inside_a_project(path, home)
+        && !build_folder_in_use(path, processes)
 }
 
 pub(crate) fn item_identity(path: &Path) -> Option<ItemIdentity> {
@@ -2154,6 +2226,74 @@ mod tests {
                 !is_safe_build_folder_path(&home.join(rejected), &home),
                 "{rejected}"
             );
+        }
+    }
+
+    #[test]
+    fn build_folder_search_stays_in_projects_and_skips_folders_in_use() {
+        let home = fresh_scratch("build-folders-projects");
+        let plant_tagged_target = |project: &str| {
+            let target = home.join(project).join("target");
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("CACHEDIR.TAG"), "tag").unwrap();
+            target
+        };
+        let plant_cargo_target = |project: &str| {
+            let target = plant_tagged_target(project);
+            fs::write(home.join(project).join("Cargo.toml"), "").unwrap();
+            target
+        };
+        let idle = plant_cargo_target("Documents/idle");
+        let busy = plant_cargo_target("Documents/busy");
+        let refused = [
+            busy.clone(),
+            plant_cargo_target(".config/tools/guard"),
+            plant_cargo_target("Documents/idle/.worktrees/one"),
+            plant_cargo_target("Documents/idle/target.nosync/test-scratch/case"),
+            plant_tagged_target("Documents/output"),
+        ];
+        fs::write(
+            home.join("Documents/idle/target.nosync/.rustc_info.json"),
+            "{}",
+        )
+        .unwrap();
+        let processes = [ProcessInfo {
+            pid: 7,
+            ppid: 1,
+            uid: 501,
+            command: format!("{}/debug/server --port 1", busy.display()),
+        }];
+
+        let listed: Vec<_> = build_folders(&home, &go(), Some(&processes))
+            .items
+            .into_iter()
+            .map(|item| item.path)
+            .collect();
+        assert_eq!(listed, std::slice::from_ref(&idle));
+        assert!(is_movable_build_folder(&idle, &home, Some(&processes)));
+        for path in &refused {
+            assert!(
+                !is_movable_build_folder(path, &home, Some(&processes)),
+                "{}",
+                path.display()
+            );
+        }
+        assert!(is_movable_build_folder(&busy, &home, Some(&[])));
+
+        assert!(build_folders(&home, &go(), None).items.is_empty());
+        assert!(!is_movable_build_folder(&idle, &home, None));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_build_folders_prints_what_can_move_and_moves_nothing() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let result = scan_build_folders(&home, &go());
+        for item in &result.items {
+            println!("{}\t{}", item.bytes, item.path.display());
+        }
+        for error in &result.errors {
+            println!("error\t{error}");
         }
     }
 

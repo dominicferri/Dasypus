@@ -46,7 +46,7 @@ Files of 1 MB or more with the same contents in Desktop, Documents and Downloads
 
 ### Build folders
 
-Cargo `target` folders that contain `CACHEDIR.TAG`, and npm `node_modules` folders next to a `package.json`, anywhere in the home folder except `~/Library` and the Trash.
+Cargo `target` folders that contain `CACHEDIR.TAG` and sit next to a `Cargo.toml`, and npm `node_modules` folders next to a `package.json`, in the home folder except `~/Library` and the Trash. The search stays out of hidden folders, where installed tools keep their programs, and out of other build folders. A folder that a running process names on its command line is not listed.
 
 ### Leftovers
 

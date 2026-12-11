@@ -26,6 +26,7 @@ Each record in `adr/` gives one decision, the reason for it, and what follows fr
 | [ADR-0007](adr/0007-terminal-chats.md) | Terminal chats |
 | [ADR-0008](adr/0008-duplicate-files.md) | Duplicate files |
 | [ADR-0009](adr/0009-single-finder-request.md) | One Finder request per operation |
+| [ADR-0011](adr/0011-build-folders-only-in-projects.md) | Build folders only in projects |
 
 ## Pictures
 

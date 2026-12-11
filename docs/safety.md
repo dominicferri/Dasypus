@@ -17,7 +17,7 @@ The main README lists what Dasypus promises. This page lists how the code keeps 
 - Each kind of item has its own boundary, checked again just before it moves:
   - Caches and logs must be inside one of the folders that the Caches and logs view scans in the home folder. They can never be one of those folders itself.
   - Installer files must be in one of the scanned home folders or one folder below, or directly inside `/Applications` or `~/Applications`.
-  - Large files and build folders must be inside the home folder, outside `~/Library` and the Trash, and not protected. A build folder must still contain `CACHEDIR.TAG`, or sit next to a `package.json`.
+  - Large files and build folders must be inside the home folder, outside `~/Library` and the Trash, and not protected. A `target` folder must still contain `CACHEDIR.TAG` and sit next to a `Cargo.toml`, and a `node_modules` folder must sit next to a `package.json`. A build folder is refused when it is below a hidden folder or below another build folder, or when a running process names a path inside it.
   - An app must be an `.app` bundle inside `/Applications` or `~/Applications`. App settings and data must be exactly one of the listed names inside the real `~/Library` folder.
   - A leftover must sit directly inside one of the scanned folders. Those include `/Library/LaunchAgents`, `/Library/LaunchDaemons`, `/Library/Application Support` and `/Library/PrivilegedHelperTools`, so these moves go outside the home folder. A startup item must still name a program that is gone.
   - Terminal chats, AI leftovers, virtual machines and duplicate files must be inside the real home folder.
