@@ -48,7 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Dasypus</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>14</string>
+    <key>CFBundleVersion</key><string>15</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -78,10 +78,8 @@ if [[ $signed -ne 1 ]]; then
 fi
 codesign --verify --deep --strict "$APP"
 mkdir -p "$FINAL_DIR"
-ditto "$APP" "$FINAL"
-xattr -d com.apple.FinderInfo "$FINAL" 2>/dev/null || true
-xattr -d 'com.apple.fileprovider.fpfs#P' "$FINAL" 2>/dev/null || true
-codesign --verify --strict "$FINAL/Contents/MacOS/Dasypus"
+ditto --noextattr --norsrc "$APP" "$FINAL"
+codesign --verify --deep --strict "$FINAL"
 plutil -lint "$FINAL/Contents/Info.plist"
 lipo -info "$FINAL/Contents/MacOS/Dasypus"
 echo "Built: $FINAL"

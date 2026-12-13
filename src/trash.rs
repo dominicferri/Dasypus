@@ -10,6 +10,7 @@ use crate::scanner::{
 use crate::terminal_chats::{is_safe_chat_path, Conversation};
 use crate::virtual_machines::is_safe_vm_path;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -112,7 +113,7 @@ fn trash_apps_with(
         |app: &AppItem| format!("{}: path changed or failed protection", app.path.display());
     let mut result = OperationResult::default();
     let mut held_apps = Vec::new();
-    let mut held_related = Vec::new();
+    let mut moved_apps = Vec::new();
     for app in apps.iter().filter(|app| app.selected) {
         if !admitted(app) {
             result.failures.push(changed(app));
@@ -129,9 +130,7 @@ fn trash_apps_with(
         }
 
         match move_directly(&app.path, app.bytes, mover, &mut result) {
-            Direct::Moved => {
-                move_related(apps, app, home, mover, &mut result, &mut held_related);
-            }
+            Direct::Moved => moved_apps.push(app),
             Direct::Refused(refusal) => {
                 held_apps.push(Held::of(app, &app.path, app.bytes, refusal));
             }
@@ -150,8 +149,37 @@ fn trash_apps_with(
         mover,
         &mut result,
     );
-    for app in moved_by_finder {
-        move_related(apps, app, home, mover, &mut result, &mut held_related);
+    moved_apps.extend(moved_by_finder);
+    let moved: HashSet<_> = moved_apps.iter().map(|app| &app.path).collect();
+    let retained: HashSet<_> = apps
+        .iter()
+        .filter(|app| !moved.contains(&app.path))
+        .filter_map(|app| app.bundle_id.as_deref())
+        .collect();
+    let mut held_related = Vec::new();
+    let mut scheduled = HashSet::new();
+    for app in moved_apps {
+        let Some(bundle_id) = app.bundle_id.as_deref() else {
+            continue;
+        };
+        if retained.contains(bundle_id) {
+            result.notes.push(format!(
+                "Kept caches and app data for {bundle_id}: another installed copy uses them."
+            ));
+            continue;
+        }
+        for entry in app_data_paths(app) {
+            if scheduled.insert(&entry.path) {
+                move_related(
+                    entry,
+                    bundle_id,
+                    home,
+                    mover,
+                    &mut result,
+                    &mut held_related,
+                );
+            }
+        }
     }
     send_to_finder(
         held_related,
@@ -170,37 +198,25 @@ fn trash_apps_with(
 }
 
 fn move_related<'a>(
-    apps: &[AppItem],
-    app: &'a AppItem,
+    entry: &RelatedPath,
+    bundle_id: &'a str,
     home: &Path,
     mover: &mut impl Mover,
     result: &mut OperationResult,
     held: &mut Vec<Held<(RelatedPath, &'a str)>>,
 ) {
-    let related = related_app_data(apps, app);
-    if related.kept_shared {
-        if let Some(bundle_id) = &app.bundle_id {
-            result.notes.push(format!(
-                "Kept caches and app data for {bundle_id}: another installed copy uses them."
-            ));
-        }
-    }
-    let bundle_id = app.bundle_id.as_deref().unwrap_or_default();
-    for entry in related.paths {
-        match related_step(&entry, home, bundle_id) {
-            RelatedStep::Gone => {}
-            RelatedStep::Refused => result.failures.push(related_changed(&entry)),
-            RelatedStep::Move => {
-                if let Direct::Refused(refusal) =
-                    move_directly(&entry.path, entry.bytes, mover, result)
-                {
-                    held.push(Held {
-                        path: entry.path.clone(),
-                        bytes: entry.bytes,
-                        refusal,
-                        key: (entry, bundle_id),
-                    });
-                }
+    match related_step(entry, home, bundle_id) {
+        RelatedStep::Gone => {}
+        RelatedStep::Refused => result.failures.push(related_changed(entry)),
+        RelatedStep::Move => {
+            if let Direct::Refused(refusal) = move_directly(&entry.path, entry.bytes, mover, result)
+            {
+                held.push(Held {
+                    path: entry.path.clone(),
+                    bytes: entry.bytes,
+                    refusal,
+                    key: (entry.clone(), bundle_id),
+                });
             }
         }
     }
@@ -257,11 +273,15 @@ pub fn related_app_data(apps: &[AppItem], app: &AppItem) -> RelatedData {
             kept_shared: true,
         };
     }
-    let data: &[RelatedPath] = if app.include_data { &app.data } else { &[] };
     RelatedData {
-        paths: app.related.iter().chain(data).cloned().collect(),
+        paths: app_data_paths(app).cloned().collect(),
         kept_shared: false,
     }
+}
+
+fn app_data_paths(app: &AppItem) -> impl Iterator<Item = &RelatedPath> {
+    let data: &[RelatedPath] = if app.include_data { &app.data } else { &[] };
+    app.related.iter().chain(data)
 }
 
 /// Moves each of `items` to Trash. An item must sit directly in `analyzed_root`, not be protected, and match its scanned identity.
@@ -430,7 +450,9 @@ fn send_to_finder<T>(
     };
     let mut moved = Vec::new();
     for entry in held {
-        if fs::symlink_metadata(&entry.path).is_err() {
+        if fs::symlink_metadata(&entry.path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
             record_moved(&entry.path, entry.bytes, result);
             moved.push(entry.key);
         } else {
@@ -941,6 +963,52 @@ mod tests {
             related_step(&prefs, &home, "com.example.beta"),
             RelatedStep::Refused
         );
+    }
+
+    #[test]
+    fn shared_data_waits_for_both_copies_and_moves_only_once() {
+        for second_moves in [false, true] {
+            let home = fresh_scratch("shared-apps");
+            let prefs = home.join("Library/Preferences/com.example.shared.plist");
+            fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+            fs::write(&prefs, "settings").unwrap();
+            let apps = ["First.app", "Second.app"].map(|name| {
+                let path = home.join("Applications").join(name);
+                fs::create_dir_all(&path).unwrap();
+                AppItem {
+                    bundle_id: Some("com.example.shared".into()),
+                    identity: item_identity(&path),
+                    path,
+                    selected: true,
+                    include_data: true,
+                    data: vec![RelatedPath {
+                        identity: item_identity(&prefs),
+                        path: prefs.clone(),
+                        bytes: 8,
+                    }],
+                    ..AppItem::default()
+                }
+            });
+            let mut mover = FakeMover::new(&home);
+            mover.refused = vec![apps[1].path.clone(), prefs.clone()];
+            mover.finder_moves.push(prefs.clone());
+            if second_moves {
+                mover.finder_moves.push(apps[1].path.clone());
+            }
+            let result = trash_apps_with(&apps, &home, None, &mut mover);
+            assert_eq!(mover.requests[0], [apps[1].path.clone()]);
+            if second_moves {
+                assert!(result.failures.is_empty());
+                assert_eq!(mover.requests[1], [prefs]);
+                assert_eq!(result.moved, 3);
+                assert_eq!(result.bytes, 8);
+            } else {
+                assert_eq!(result.failures.len(), 1);
+                assert_eq!(result.moved_paths, [apps[0].path.clone()]);
+                assert_eq!(mover.requests.len(), 1);
+                assert!(apps[1].path.exists() && prefs.exists());
+            }
+        }
     }
 
     #[test]

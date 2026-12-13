@@ -84,10 +84,13 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     };
     let starts: Vec<(usize, PathBuf)> = duplicate_roots(home)
         .into_iter()
-        .filter(|root| {
-            fs::symlink_metadata(root)
-                .is_ok_and(|metadata| metadata.is_dir() && metadata.dev() == device)
-                && !is_tool_folder(root)
+        .filter(|root| match fs::symlink_metadata(root) {
+            Ok(metadata) => metadata.is_dir() && metadata.dev() == device && !is_tool_folder(root),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                result.errors.push(format!("{}: {error}", root.display()));
+                false
+            }
         })
         .enumerate()
         .collect();
@@ -104,7 +107,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
             complete: true,
         }
     };
-    walk(starts, control, &visit);
+    walk(starts, control, Some(&mut result.errors), &visit);
     if control.is_stopped() {
         return ScanResult::default();
     }
@@ -571,7 +574,7 @@ mod tests {
             "a searched folder that is itself a Git working tree is not searched"
         );
         assert!(!is_safe_duplicate(&items[1], &items, &home));
-        fs::remove_dir(home.join("Downloads/.git")).unwrap();
+        fs::rename(home.join("Downloads/.git"), home.join("git.aside")).unwrap();
         assert!(is_safe_duplicate(&items[1], &items, &home), "control");
         for relative in hidden {
             let path = home.join(relative);

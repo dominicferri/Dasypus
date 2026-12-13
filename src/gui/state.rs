@@ -27,7 +27,7 @@ use dasypus::trash::{
 };
 use dasypus::virtual_machines::scan_virtual_machines;
 use std::any::Any;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -799,6 +799,10 @@ impl State {
             return;
         }
         self.stopped[section.index()] = false;
+        if section == Section::Overview {
+            self.scan_overview();
+            return;
+        }
         if section == Section::Disk {
             self.disk_tree = None;
         }
@@ -869,8 +873,10 @@ impl State {
 
     fn scan_overview(&mut self) {
         let home = self.home.clone();
-        self.loaded[Section::Clean.index()] = true;
-        self.loaded[Section::Applications.index()] = true;
+        for section in [Section::Clean, Section::Applications] {
+            self.loaded[section.index()] = true;
+            self.stopped[section.index()] = false;
+        }
         self.spawn(
             "Scanning caches and apps",
             vec![Section::Clean, Section::Applications],
@@ -965,6 +971,28 @@ impl State {
         }
     }
 
+    fn discard_scan(&mut self, section: Section) {
+        let index = section.index();
+        self.loaded[index] = false;
+        self.stopped[index] = true;
+        self.focus[index] = None;
+        self.scan_errors[index].clear();
+        if let Some(items) = self.items_mut(section) {
+            items.clear();
+        }
+        match section {
+            Section::Applications => {
+                self.app_items.clear();
+                self.app_names.clear();
+            }
+            Section::AiLeftovers => self.ai_holders.clear(),
+            Section::Homebrew => self.homebrew.clear(),
+            Section::TerminalChats => self.chats.clear(),
+            Section::Disk => self.disk_items.clear(),
+            _ => {}
+        }
+    }
+
     pub fn cancel_scan(&mut self) {
         let Some(busy) = self.busy.as_ref().filter(|busy| !busy.mutating) else {
             return;
@@ -973,8 +1001,7 @@ impl State {
         // generation and is discarded.
         self.control.stop();
         for section in busy.sections.clone() {
-            self.loaded[section.index()] = false;
-            self.stopped[section.index()] = true;
+            self.discard_scan(section);
         }
         self.generation += 1;
         self.busy = None;
@@ -1059,8 +1086,7 @@ impl State {
         self.set_message(MessageKind::Error, text);
         if !busy.mutating {
             for section in busy.sections {
-                self.loaded[section.index()] = false;
-                self.stopped[section.index()] = true;
+                self.discard_scan(section);
             }
             return;
         }
@@ -1633,6 +1659,7 @@ impl State {
                 let mut moves = Vec::new();
                 let mut notes = Vec::new();
                 let mut with_data = false;
+                let mut shared_paths = HashSet::new();
                 for app in self.app_items.iter().filter(|app| app.selected) {
                     moves.push((tilde(&app.path), app.bytes));
                     let related = related_app_data(&self.app_items, app);
@@ -1640,6 +1667,7 @@ impl State {
                         related
                             .paths
                             .iter()
+                            .filter(|related| shared_paths.insert(related.path.clone()))
                             .map(|related| (tilde(&related.path), related.bytes)),
                     );
                     with_data |= app.include_data && !related.kept_shared;
@@ -2797,6 +2825,24 @@ mod tests {
     }
 
     #[test]
+    fn stopping_a_rescan_discards_the_previous_selection() {
+        let mut state = State::new(fixture_home(), None);
+        state.select_section(Section::Clean);
+        state.scan(Section::Clean);
+        wait_idle(&mut state);
+        state.toggle(0);
+        assert_eq!(state.selected_total(Section::Clean).0, 1);
+        state.scan(Section::Clean);
+        state.cancel_scan();
+        state.update();
+        assert!(state.is_stopped(Section::Clean));
+        assert_eq!(state.focus_index(), None);
+        assert_eq!(state.selected_total(Section::Clean), (0, 0));
+        state.review();
+        assert!(state.confirmation.is_none());
+    }
+
+    #[test]
     fn a_stopped_scan_stays_stopped_until_the_person_scans_again() {
         let mut state = State::new(fixture_home(), None);
         state.update();
@@ -3218,6 +3264,14 @@ mod tests {
         state.review();
         assert_eq!(paths(&state).len(), 3);
         assert!(paths(&state)[2].ends_with("Preferences/com.example.alpha.plist"));
+        state.cancel_confirmation();
+        let mut second = state.app_items[0].clone();
+        second.path = home.join("Applications/Second.app");
+        state.app_items.push(second);
+        state.review();
+        assert_eq!(paths(&state).len(), 4);
+        let review = state.confirmation.as_ref().unwrap();
+        assert_eq!(review.moves.iter().map(|(_, size)| size).sum::<u64>(), 214);
         state.cancel_confirmation();
         assert!(state.confirmation.is_none());
         assert!(state.busy.is_none());

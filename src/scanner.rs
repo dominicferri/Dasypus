@@ -163,6 +163,7 @@ struct Queue {
 pub(crate) fn walk(
     starts: Vec<(usize, PathBuf)>,
     control: &Control,
+    errors: Option<&mut Vec<String>>,
     visit: &(dyn Fn(usize, usize, &Entry) -> Visit + Sync),
 ) -> Vec<Node> {
     let mut pending = vec![0; starts.iter().map(|(root, _)| root + 1).max().unwrap_or(0)];
@@ -200,6 +201,13 @@ pub(crate) fn walk(
         for node in &mut nodes {
             node.complete = false;
         }
+    } else if let Some(errors) = errors {
+        errors.extend(
+            nodes
+                .iter()
+                .filter(|node| !node.complete)
+                .map(|node| format!("{}: cannot be read in full", node.path.display())),
+        );
     }
     aggregate(&mut nodes);
     nodes
@@ -357,7 +365,7 @@ pub fn measure_all(paths: &[PathBuf], control: &Control) -> Vec<Size> {
             complete: !facts.is_dir || same_volume,
         }
     };
-    let nodes = walk(starts, control, &visit);
+    let nodes = walk(starts, control, None, &visit);
     for node in nodes.iter().filter(|node| node.parent.is_none()) {
         let size = &mut sizes[node.root];
         size.bytes = size.bytes.saturating_add(node.bytes);
@@ -450,7 +458,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
             complete: !facts.is_dir || enters,
         }
     };
-    let walked = walk(starts, control, &visit);
+    let walked = walk(starts, control, None, &visit);
     let files = into_inner(files);
     let mut nodes = Vec::with_capacity(1 + walked.len() + files.len());
     nodes.push(TreeNode {
@@ -1283,9 +1291,16 @@ fn search_home(
     home: &Path,
     control: &Control,
     max_depth: Option<usize>,
+    errors: &mut Vec<String>,
     found: &(dyn Fn(&Entry) -> bool + Sync),
-) -> Option<()> {
-    let device = fs::symlink_metadata(home).ok()?.dev();
+) {
+    let device = match fs::symlink_metadata(home) {
+        Ok(metadata) => metadata.dev(),
+        Err(error) => {
+            errors.push(format!("{}: {error}", home.display()));
+            return;
+        }
+    };
     let enters = |entry: &Entry| {
         search_enters(entry, home, device)
             && max_depth.is_none_or(|max_depth| {
@@ -1297,9 +1312,13 @@ fn search_home(
             })
     };
     let mut starts = Vec::new();
-    for listed in fs::read_dir(home).ok()?.flatten() {
-        let Ok(metadata) = listed.metadata() else {
-            continue;
+    for_each_entry(home, errors, |listed, errors| {
+        let metadata = match listed.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                errors.push(format!("{}: {error}", listed.path().display()));
+                return;
+            }
         };
         let name = listed.file_name();
         let entry = Entry {
@@ -1310,7 +1329,7 @@ fn search_home(
         if !found(&entry) && enters(&entry) {
             starts.push((starts.len(), entry.path()));
         }
-    }
+    });
     control.started(starts.len());
     let visit = |_: usize, _: usize, entry: &Entry| {
         let claimed = found(entry);
@@ -1321,19 +1340,19 @@ fn search_home(
             complete: true,
         }
     };
-    walk(starts, control, &visit);
-    Some(())
+    walk(starts, control, Some(errors), &visit);
 }
 
 pub(crate) fn search_home_within(
     home: &Path,
     max_depth: usize,
     control: &Control,
+    errors: &mut Vec<String>,
     found: &(dyn Fn(&Path, &OsStr, bool) -> bool + Sync),
-) -> Option<()> {
-    search_home(home, control, Some(max_depth), &|entry: &Entry| {
+) {
+    search_home(home, control, Some(max_depth), errors, &|entry: &Entry| {
         found(entry.directory, entry.name, entry.facts.is_dir)
-    })
+    });
 }
 
 /// Files of at least `min_bytes` on disk that have not changed for `min_age`.
@@ -1447,11 +1466,9 @@ where
     let matches = Mutex::new(Vec::new());
     let add = |path: PathBuf| lock(&matches).push((path, category));
     let mut result = ScanResult::default();
-    if search_home(home, control, None, &|entry: &Entry| found(entry, &add)).is_none() {
-        result
-            .errors
-            .push(format!("{}: cannot be read", home.display()));
-    }
+    search_home(home, control, None, &mut result.errors, &|entry| {
+        found(entry, &add)
+    });
     let found = into_inner(matches);
     let mut result = finish_items(found, result, control);
     sort_largest_first(&mut result.items);
@@ -2193,6 +2210,22 @@ mod tests {
             &home.join("Downloads/../Downloads/Setup.dmg"),
             &home
         ));
+    }
+
+    #[test]
+    fn searches_report_a_folder_that_vanishes_before_enumeration() {
+        let home = fresh_scratch("partial-search");
+        let directory = home.join("Documents");
+        fs::create_dir(&directory).unwrap();
+        let mut errors = Vec::new();
+        search_home(&home, &go(), None, &mut errors, &|entry| {
+            if entry.path() == directory {
+                fs::rename(&directory, home.join(".aside")).unwrap();
+            }
+            false
+        });
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains(directory.to_string_lossy().as_ref()));
     }
 
     #[test]

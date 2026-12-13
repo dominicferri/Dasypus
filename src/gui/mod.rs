@@ -223,7 +223,11 @@ impl Dasypus {
             self.state.set_focus(order[next]);
         }
         if space {
-            if let Some(focus) = self.state.focus_index() {
+            if let Some(focus) = self
+                .state
+                .focus_index()
+                .filter(|index| order.contains(index))
+            {
                 self.state.toggle(focus);
             }
         }
@@ -624,6 +628,9 @@ impl Dasypus {
         }
         let order = self.order.clone();
         if order.is_empty() {
+            if self.show_incomplete_scan(ui, section) {
+                return;
+            }
             let empty = if self.state.filter[section.index()].is_empty() {
                 section.spec().nothing_found
             } else {
@@ -782,6 +789,18 @@ impl Dasypus {
         if let Some(key) = sort {
             self.state.sort[section.index()] = key;
         }
+    }
+
+    fn show_incomplete_scan(&self, ui: &mut Ui, section: Section) -> bool {
+        if self.state.is_scanning(section) || self.state.scan_errors[section.index()].is_empty() {
+            return false;
+        }
+        empty_state(
+            ui,
+            "Scan incomplete",
+            "Open the unreadable locations in the status bar for details, then scan again.",
+        );
+        true
     }
 
     fn is_selected(&self, index: usize) -> bool {
@@ -1995,6 +2014,9 @@ impl Dasypus {
         }
         let order = self.order.clone();
         if order.is_empty() {
+            if self.show_incomplete_scan(ui, section) {
+                return;
+            }
             let text = if self.state.filter[section.index()].is_empty() {
                 "No files of 1 MB or more with the same contents were found in Desktop, Documents, or Downloads."
             } else {
@@ -4053,6 +4075,73 @@ mod tests {
         assert!(fixture_home()
             .join("Library/Caches/com.example.beta")
             .exists());
+    }
+
+    #[test]
+    fn space_skips_hidden_focus_and_selects_a_visible_row_after_navigation() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        let state = &mut harness.state_mut().state;
+        let beta = state
+            .clean_items
+            .iter()
+            .position(|item| item.name == "com.example.beta")
+            .unwrap();
+        state.set_focus(beta);
+        state.filter[Section::Clean.index()] = "alpha".into();
+        harness.run_steps(2);
+        let visible = harness.state().visible_order();
+        assert_eq!(visible.len(), 1);
+        assert_ne!(visible[0], beta);
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.selected_total(Section::Clean).0, 0);
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(2);
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(visible[0]));
+        assert!(!harness.state().state.is_selected(beta));
+    }
+
+    #[test]
+    fn overview_refresh_reloads_caches_and_applications() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        let state = &mut harness.state_mut().state;
+        assert_eq!(state.section, Section::Overview);
+        state.clean_items.clear();
+        state.app_items.clear();
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::R);
+        harness.run_steps(2);
+        settle(&mut harness);
+        assert!(!harness.state().state.clean_items.is_empty());
+        assert!(!harness.state().state.app_items.is_empty());
+    }
+
+    #[test]
+    fn an_incomplete_scan_does_not_claim_there_are_no_matches() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        for section in [
+            Section::Duplicates,
+            Section::BuildFolders,
+            Section::LargeFiles,
+        ] {
+            let state = &mut harness.state_mut().state;
+            state.select_section(section);
+            state.scan(section);
+            settle(&mut harness);
+            let state = &mut harness.state_mut().state;
+            state.duplicate_items.clear();
+            state.build_items.clear();
+            state.large_items.clear();
+            state.scan_errors[section.index()] = vec!["Documents: cannot be read".into()];
+            harness.run_steps(2);
+            harness.get_by_label("Scan incomplete");
+            assert!(harness.query_by_label("Nothing to show").is_none());
+        }
     }
 
     #[test]

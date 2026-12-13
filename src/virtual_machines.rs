@@ -122,11 +122,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
         }
         hit
     };
-    if search_home_within(home, VM_SEARCH_DEPTH, control, &matches).is_none() {
-        result
-            .errors
-            .push(format!("{}: cannot be read", home.display()));
-    }
+    search_home_within(home, VM_SEARCH_DEPTH, control, &mut result.errors, &matches);
     let mut bundles = into_inner(bundles);
     if is_real_folder(&home.join(UTM_CONTAINER)) {
         if let Ok(entries) = fs::read_dir(home.join(UTM_DOCUMENTS)) {
