@@ -1,4 +1,4 @@
-use crate::ai_leftovers::names_path_inside;
+use crate::ai_leftovers::{cache_in_use, names_path_inside, tool_cache};
 use crate::entries::{self, allocated, EntryFacts};
 use crate::layout::{
     app_folders, user_applications, DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION, SYSTEM_APPLICATIONS,
@@ -673,11 +673,30 @@ fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
 
 /// Lists and measures each entry inside the cache, log, download, and developer folders, largest first. Nothing is selected.
 pub fn scan_cleanup(home: &Path, control: &Control) -> ScanResult<CleanItem> {
+    scan_cleanup_with_processes(home, control, running_processes().as_deref())
+}
+
+fn scan_cleanup_with_processes(
+    home: &Path,
+    control: &Control,
+    processes: Option<&[ProcessInfo]>,
+) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let mut found = Vec::new();
     for (root, category) in cleanup_groups(home) {
         list_real_children(&root, home, &mut result.errors, |path| {
-            found.push((path, category))
+            let item = match tool_cache(&path, home) {
+                Some(cache) => {
+                    let kind = if cache_in_use(cache.owners, &path, processes) {
+                        CleanCategory::AiCacheInUse
+                    } else {
+                        CleanCategory::ToolCache
+                    };
+                    Found::new(path, kind).with_note(cache.warning.to_string())
+                }
+                None => Found::new(path, category),
+            };
+            found.push(item);
         });
     }
     let mut result = finish_items(found, result, control);
@@ -1574,6 +1593,15 @@ pub(crate) fn has_parent_component(path: &Path) -> bool {
         .any(|component| matches!(component, Component::ParentDir))
 }
 
+pub(crate) fn is_idle_tool_cache(
+    path: &Path,
+    home: &Path,
+    processes: Option<&[ProcessInfo]>,
+) -> bool {
+    is_safe_cleanup_path(path, home)
+        && tool_cache(path, home).is_some_and(|cache| !cache_in_use(cache.owners, path, processes))
+}
+
 pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
     if !is_plain_absolute_path(path)
         || path.file_name().is_none()
@@ -1621,6 +1649,85 @@ pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::{du_bytes, fixture_home, fresh_scratch, go, scratch};
+
+    #[test]
+    fn tool_caches_require_review_but_similar_names_stay_ordinary() {
+        let home = fresh_scratch("tool-cache-warnings");
+        let flagged = [
+            "Library/Caches/camoufox-mcp-260-b39",
+            "Library/Caches/Camoufox",
+            "Library/Caches/ms-playwright",
+            "Library/Caches/ms-playwright-go",
+            "Library/Caches/ms-playwright-mcp",
+            "Library/Caches/claude-cli-nodejs",
+            "Library/Caches/com.anthropic.claudefordesktop",
+            ".cache/chrome-devtools-mcp",
+            ".cache/opencode",
+            ".cache/uv",
+            ".cache/huggingface",
+            ".cache/codex-runtimes",
+            ".cache/whisper",
+            ".cache/torch",
+        ];
+        let ordinary = [
+            "Library/Caches/camoufox-notes",
+            "Library/Logs/ms-playwright",
+            ".cache/uv-example",
+        ];
+        for folder in flagged.iter().chain(&ordinary) {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let scan = scan_cleanup_with_processes(&home, &go(), Some(&[]));
+        assert!(scan.errors.is_empty());
+        assert_eq!(scan.items.len(), flagged.len() + ordinary.len());
+        for item in scan.items {
+            let name = item.path.strip_prefix(&home).unwrap().to_str().unwrap();
+            assert!(!item.selected);
+            assert_eq!(
+                item.removal_warning().is_some(),
+                flagged.contains(&name),
+                "{name}"
+            );
+            assert_eq!(
+                is_idle_tool_cache(&item.path, &home, Some(&[])),
+                flagged.contains(&name)
+            );
+        }
+    }
+
+    #[test]
+    fn general_cleanup_locks_tool_caches_and_rechecks_before_a_move() {
+        let home = fresh_scratch("tool-cache-busy");
+        let browser = home.join("Library/Caches/camoufox-mcp-future");
+        let uv = home.join(".cache/uv");
+        for folder in [&browser, &uv] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let running = [
+            "uvx tool".to_string(),
+            format!("node {}/tool", browser.display()),
+        ]
+        .map(|command| ProcessInfo {
+            pid: 10,
+            ppid: 1,
+            uid: 501,
+            command,
+        });
+        let idle = scan_cleanup_with_processes(&home, &go(), Some(&[]));
+        assert_eq!(idle.items.len(), 2);
+        for processes in [Some(running.as_slice()), None] {
+            let locked = scan_cleanup_with_processes(&home, &go(), processes);
+            assert_eq!(locked.items.len(), 2);
+            for item in &locked.items {
+                assert_eq!(item.category, CleanCategory::AiCacheInUse);
+                assert!(!item.category.can_move());
+            }
+            for item in &idle.items {
+                assert_eq!(item.category, CleanCategory::ToolCache);
+                assert!(!is_idle_tool_cache(&item.path, &home, processes));
+            }
+        }
+    }
 
     #[test]
     fn cleanup_scan_finds_fixture_caches_without_selecting_them() {

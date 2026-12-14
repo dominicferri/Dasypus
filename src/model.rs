@@ -44,6 +44,7 @@ pub struct CleanItem {
 pub enum CleanCategory {
     /// Copies an app keeps to open things faster.
     Cache,
+    ToolCache,
     /// Records an app or macOS keeps of what it did.
     Log,
     /// Downloads that installed tools left behind.
@@ -81,6 +82,20 @@ pub enum CleanCategory {
 }
 
 impl CleanItem {
+    pub fn removal_warning(&self) -> Option<&str> {
+        match self.category {
+            CleanCategory::ToolCache | CleanCategory::AiCache | CleanCategory::AiAppData => {
+                Some(self.note.as_deref().unwrap_or(self.category.explanation()))
+            }
+            CleanCategory::Cache | CleanCategory::Temporary | CleanCategory::Developer
+                if !self.complete =>
+            {
+                Some("Dasypus couldn't measure everything here. Moving this folder also moves any tools and files it couldn't read. Check the contents in Finder first.")
+            }
+            _ => None,
+        }
+    }
+
     /// An unselected, unmeasured entry keyed by its path text, with no identity, time or note.
     pub fn unselected(path: PathBuf, category: CleanCategory, name: String) -> Self {
         Self {
@@ -104,6 +119,7 @@ impl CleanCategory {
     pub fn label(self) -> &'static str {
         match self {
             Self::Cache => "App cache",
+            Self::ToolCache => "Tool cache",
             Self::Log => "Activity log",
             Self::Temporary => "Tool downloads",
             Self::Developer => "Developer files",
@@ -114,7 +130,7 @@ impl CleanCategory {
             Self::Leftover => "Possible leftover",
             Self::AiCache => "AI tool cache",
             Self::AiCacheInUse => "AI tool cache, in use",
-            Self::AiAppData => "AI app data, app not installed",
+            Self::AiAppData => "AI app data",
             Self::TerminalChat => "Terminal chat",
             Self::ContainerData => "Container data, kept",
             Self::VirtualMachine => "Virtual machine",
@@ -136,18 +152,18 @@ impl CleanCategory {
     /// for people who do not know the technical terms.
     pub fn explanation(self) -> &'static str {
         match self {
-            Self::Cache => "A cache is a set of copies an app keeps so it can open things faster, such as pictures from websites it has already shown you. It is safe to remove. The app makes a new one when it needs it, so it may be a little slower the first time.",
+            Self::Cache => "A cache is a set of files an app keeps for later use. Some apps install tools here. Check the folder before removing it.",
             Self::Log => "A log is a record an app or macOS keeps of what it did, mostly to help fix problems. Old logs are not needed. Removing one does not change your files, settings, or apps.",
-            Self::Temporary => "Leftover downloads from tools you have installed. A tool downloads them again if it needs them.",
-            Self::Developer => "Files that programming tools, such as Xcode, make while building apps or copy from a connected iPhone. They are safe to remove; the next build, or the next time you connect the device, takes longer. If you do not write software, you can ignore these.",
+            Self::Temporary => "Tools keep downloads and working files here. Check that you can replace them before clearing this folder.",
+            Self::Developer => "Development tools keep build files, packages and device support files here. Removing them may require another build or download.",
             Self::Installer => "A disk image or package you downloaded to install an app, an Install macOS app, or an IPSW restore file for a Mac, iPhone, or iPad. The installed app or system keeps working without it.",
             Self::LargeFile => "A file of 1 GB or more that has not changed in at least 6 months. Check what it is before you remove it: it can be a video, a backup, or a virtual machine disk that you still need.",
             Self::BuildFolder => "Files a build tool made from a project's source code: a Cargo target folder or an npm node_modules folder. The project's source stays. The next build or npm install makes the folder again, and takes longer.",
             Self::LaunchItem => "A small file that tells macOS to start a program at login or at startup. The program it names is no longer on this Mac, usually because its app was removed, so macOS tries to start it and fails. Removing the file stops those tries; it stops fully after the next restart.",
             Self::Leftover => "Settings, data, or a background helper named after an app that is not installed. It is often left behind when an app is removed by dragging it to the Trash. Dasypus guesses this from the name, so check it first: a command-line tool, or an app outside the Applications folders, may still use it.",
-            Self::AiCache => "Files an AI tool or its package manager keeps so it can start faster or work offline. The tool downloads or makes them again when it needs them, so its next start can be slower.",
-            Self::AiCacheInUse => "Files an AI tool or its package manager keeps so it can start faster or work offline. The tool, or a program it started, is running now and may read these files at any moment.",
-            Self::AiAppData => "Settings and data of an AI app that is not installed on this Mac. They are often left behind when an app is removed by dragging it to the Trash. If you install the app again, it starts fresh, as on first use.",
+            Self::ToolCache | Self::AiCache => "Removing these files can stop AI tools from working. Keep them unless you can restore or reinstall them.",
+            Self::AiCacheInUse => "A tool may be using this folder. Removing it can interrupt work or stop a tool from starting again.",
+            Self::AiAppData => "Other tools may still use these settings and saved files. Reinstalling the app may not restore your work.",
             Self::TerminalChat => "A saved conversation of a command-line AI assistant, with the files that belong to it. Nothing makes it again: once it moves, the conversation cannot be resumed until you put it back from the Trash.",
             Self::ContainerData => "The disk image or data folder where Docker Desktop or OrbStack keeps its containers, images, and volumes. Dasypus never moves it, because moving it breaks the app. To free space, remove images and volumes inside the app, or uninstall the app.",
             Self::VirtualMachine => "A virtual machine from UTM, Parallels Desktop, or VMware Fusion. The bundle holds the machine's disks, settings, and snapshots. Quit the app that runs it before you move it. Put Back in the Trash restores it.",

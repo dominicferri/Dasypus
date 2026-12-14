@@ -3,9 +3,9 @@ use crate::duplicates::is_safe_duplicate;
 use crate::leftovers::is_safe_leftover_path;
 use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, OperationResult, RelatedPath};
 use crate::scanner::{
-    has_safe_path_text, identity_matches, is_protected_disk_path, is_safe_app_data_path,
-    is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path, is_safe_installer_path,
-    is_safe_large_file_path, item_identity,
+    has_safe_path_text, identity_matches, is_idle_tool_cache, is_protected_disk_path,
+    is_safe_app_data_path, is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path,
+    is_safe_installer_path, is_safe_large_file_path, item_identity,
 };
 use crate::terminal_chats::{is_safe_chat_path, Conversation};
 use crate::virtual_machines::is_safe_vm_path;
@@ -20,6 +20,11 @@ fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
         | CleanCategory::Log
         | CleanCategory::Temporary
         | CleanCategory::Developer => is_safe_cleanup_path(&item.path, home),
+        CleanCategory::ToolCache => is_idle_tool_cache(
+            &item.path,
+            home,
+            crate::system::running_processes().as_deref(),
+        ),
         CleanCategory::Installer => is_safe_installer_path(&item.path, home),
         CleanCategory::LargeFile => is_safe_large_file_path(&item.path, home),
         CleanCategory::BuildFolder => is_safe_build_folder_path(&item.path, home),

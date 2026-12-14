@@ -81,64 +81,61 @@ const CODEX: &[&str] = &["codex", "Codex"];
 const CACHES: [AiCache; 10] = [
     AiCache {
         relative: ".cache/uv",
-        reason: "Package cache for uv. Packages download again when needed.",
+        reason: "Removing the uv cache can stop AI tools and MCP servers that run from it. You may need to rebuild their Python environments.",
         owners: &["uv", "uvx"],
         prune: Some(&UV_PRUNE),
     },
     AiCache {
         relative: ".npm/_npx",
-        reason:
-            "npx cache. Tools started with npx, including MCP servers, start slowly the first time.",
+        reason: "Removing the npx cache can stop MCP servers. They may need to download their packages again before your agents can use them.",
         owners: &["npx", "npm"],
         prune: None,
     },
     AiCache {
         relative: ".codex/.tmp",
-        reason: "Temporary files Codex left behind. Codex makes new ones when it needs them.",
+        reason: "Codex can store plugin marketplaces here. Removing this folder can make plugins unavailable.",
         owners: CODEX,
         prune: None,
     },
     AiCache {
         relative: ".codex/tmp",
-        reason: "Temporary files Codex left behind. Codex makes new ones when it needs them.",
+        reason: "Codex tools can run from this folder. Moving it can interrupt an agent's work.",
         owners: CODEX,
         prune: None,
     },
     AiCache {
         relative: ".codex/cache",
-        reason: "Codex cache. Codex fills it again as it runs.",
+        reason: "Codex may need to download files again. Tools that need them can fail while offline.",
         owners: CODEX,
         prune: None,
     },
     AiCache {
         relative: ".cache/whisper",
-        reason:
-            "Downloaded Whisper speech models. Whisper downloads them again the next time it runs.",
+        reason: "Removing Whisper models stops local transcription until you restore or download the models again.",
         owners: &["whisper"],
         prune: None,
     },
     AiCache {
         relative: ".cache/torch",
-        reason: "PyTorch download cache. PyTorch downloads the files again when it needs them.",
+        reason: "Removing PyTorch models can stop local AI tasks until you restore or download the models again.",
         owners: &[],
         prune: None,
     },
     AiCache {
         relative: "Library/Caches/claude-cli-nodejs",
-        reason: "Cache and logs of the Claude command-line tool. It makes them again as it runs.",
+        reason: "Claude Code keeps logs and cached files here. Moving them can interrupt active tools and removes troubleshooting records.",
         owners: &["claude"],
         prune: None,
     },
     AiCache {
         relative: "Library/Application Support/Claude/Cache",
-        reason: "Cache of the Claude desktop app. The app makes it again when it needs it.",
+        reason: "Claude may need to reload data. Moving this cache while Claude is open can interrupt your work.",
         owners: &["Claude"],
         prune: None,
     },
     AiCache {
         relative: ".firecrawl",
-        reason:
-            "Saved copies of web pages from Firecrawl. Scraping the pages again makes new copies.",
+        reason: "This folder holds saved web pages. Agents that use those copies will lose access to them.",
         owners: &["firecrawl"],
         prune: None,
     },
@@ -169,19 +166,22 @@ pub(crate) fn names_path_inside(command: &str, folder: &str) -> bool {
     })
 }
 
-fn uses_cache(cache: &AiCache, folder: &str, command: &str) -> bool {
-    program_names(command).any(|name| cache.owners.contains(&name))
-        || names_path_inside(command, folder)
+fn uses_cache(owners: &[&str], folder: &str, command: &str) -> bool {
+    program_names(command).any(|name| owners.contains(&name)) || names_path_inside(command, folder)
 }
 
-fn cache_in_use(cache: &AiCache, path: &Path, processes: Option<&[ProcessInfo]>) -> bool {
+pub(crate) fn cache_in_use(
+    owners: &[&str],
+    path: &Path,
+    processes: Option<&[ProcessInfo]>,
+) -> bool {
     let Some(processes) = processes else {
         return true;
     };
     let folder = path.to_string_lossy().to_lowercase();
     processes
         .iter()
-        .any(|process| uses_cache(cache, &folder, &process.command))
+        .any(|process| uses_cache(owners, &folder, &process.command))
 }
 
 /// A running process that uses one of the AI caches.
@@ -258,7 +258,7 @@ pub fn ai_cache_holders(
             let folder = path.to_string_lossy().to_lowercase();
             let holders: Vec<CacheHolder> = processes
                 .iter()
-                .filter(|process| uses_cache(cache, &folder, &process.command))
+                .filter(|process| uses_cache(cache.owners, &folder, &process.command))
                 .map(|process| CacheHolder {
                     pid: process.pid,
                     uid: process.uid,
@@ -273,6 +273,69 @@ pub fn ai_cache_holders(
 
 fn cache_for(relative: &Path) -> Option<&'static AiCache> {
     CACHES.iter().find(|cache| same(cache.relative, relative))
+}
+
+pub(crate) struct ToolCache {
+    pub warning: &'static str,
+    pub owners: &'static [&'static str],
+}
+
+pub(crate) fn tool_cache(path: &Path, home: &Path) -> Option<ToolCache> {
+    let relative = path.strip_prefix(home).ok()?.to_str()?.to_ascii_lowercase();
+    if let Some(cache) = cache_for(Path::new(&relative)) {
+        return Some(ToolCache {
+            warning: cache.reason,
+            owners: cache.owners,
+        });
+    }
+    let (warning, owners): (&str, &[&str]) = match relative.as_str() {
+        "library/caches/camoufox" => (
+            "This folder can contain the Camoufox browser. Agents that use this copy will lose browser access until you restore or reinstall it.",
+            &["camoufox", "camoufox-mcp"],
+        ),
+        name if name.starts_with("library/caches/camoufox-mcp-") => (
+            "Moving this folder removes the Camoufox browser. AI agents that use this copy cannot browse until you restore or reinstall it.",
+            &["camoufox", "camoufox-mcp"],
+        ),
+        "library/caches/ms-playwright-mcp" => (
+            "Playwright stores browser profiles here. Removing them can sign agents out of websites and erase browser settings.",
+            &["playwright-mcp"],
+        ),
+        "library/caches/ms-playwright" | "library/caches/ms-playwright-go" | ".cache/ms-playwright" | ".cache/puppeteer" => (
+            "This folder can contain browsers or drivers. Browser automation can stop working until you restore or reinstall them.",
+            &["playwright", "playwright-mcp", "puppeteer"],
+        ),
+        ".cache/chrome-devtools-mcp" => (
+            "Chrome DevTools can store browser profiles here. Moving this folder can disrupt browser tools or sign you out.",
+            &["chrome-devtools-mcp"],
+        ),
+        ".cache/codex-runtimes" => (
+            "Codex plugins can use programs installed here. Removing them can stop those plugins from running.",
+            CODEX,
+        ),
+        ".cache/opencode" => (
+            "OpenCode can run plugins from this folder. Moving it can disable those plugins until you restore or reinstall them.",
+            &["opencode"],
+        ),
+        ".cache/huggingface" | ".cache/transformers" | ".cache/llama.cpp" | ".cache/mlx" => (
+            "AI tools can lose access to downloaded models. Local tasks may fail until you restore the folder or download the models again.",
+            &[],
+        ),
+        "library/caches/com.anthropic.claudefordesktop" => (
+            "Moving the Claude desktop cache can interrupt active work. Close Claude before clearing it.",
+            &["Claude"],
+        ),
+        "library/caches/com.openai.codex" | "library/caches/com.openai.chat" => (
+            "Moving this cache can interrupt Codex or ChatGPT. Close the app before clearing it.",
+            &["Codex", "codex", "ChatGPT"],
+        ),
+        "library/caches/zed" => (
+            "Moving this cache can interrupt Zed and its extensions. Close Zed before clearing it.",
+            &["Zed", "zed"],
+        ),
+        _ => return None,
+    };
+    Some(ToolCache { warning, owners })
 }
 
 struct AiApp {
@@ -503,7 +566,7 @@ fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanI
     for cache in &CACHES {
         let path = home.join(cache.relative);
         if listable(&path, home).is_some() {
-            let category = if cache_in_use(cache, &path, processes.as_deref()) {
+            let category = if cache_in_use(cache.owners, &path, processes.as_deref()) {
                 CleanCategory::AiCacheInUse
             } else {
                 CleanCategory::AiCache
@@ -521,8 +584,8 @@ fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanI
             let path = home.join(data);
             if listable(&path, home).is_some() {
                 let note = format!(
-                    "{} is not installed on this Mac. Nothing makes this again; installing {} again starts it fresh.",
-                    app.name, app.name
+                    "Dasypus couldn't find the {} app. Other tools may still use these files. Moving this folder can remove access to settings or saved work.",
+                    app.name
                 );
                 add(path, CleanCategory::AiAppData, note);
             }
@@ -549,7 +612,7 @@ fn is_safe_ai_leftover_path_in(path: &Path, category: CleanCategory, roots: &AiR
     };
     match category {
         CleanCategory::AiCache => cache_for(&relative)
-            .is_some_and(|cache| !cache_in_use(cache, path, (roots.processes)().as_deref())),
+            .is_some_and(|cache| !cache_in_use(cache.owners, path, (roots.processes)().as_deref())),
         CleanCategory::AiAppData => {
             missing_app_for(&relative, roots, &Control::default()).is_some()
         }
@@ -1556,7 +1619,7 @@ mod tests {
 
     fn in_use(relative: &str, commands: &[&str]) -> bool {
         let path = Path::new(HOME).join(relative);
-        cache_in_use(cache(relative), &path, Some(&processes(commands)))
+        cache_in_use(cache(relative).owners, &path, Some(&processes(commands)))
     }
 
     #[test]

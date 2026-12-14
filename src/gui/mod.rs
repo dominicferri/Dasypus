@@ -415,13 +415,15 @@ impl Dasypus {
                 Section::Clean,
                 if state.is_loaded(Section::Clean) {
                     format!(
-                        "{} using {}{}. Copies and records apps keep for themselves; safe to remove.",
+                        "{} using {}{}. Clearing some caches can break AI agents.",
                         plural(state.clean_items.len(), "item", "items"),
                         format_bytes(clean),
-                        in_items(listed_items(state.clean_items.iter().map(|item| item.items)))
+                        in_items(listed_items(
+                            state.clean_items.iter().map(|item| item.items)
+                        ))
                     )
                 } else {
-                    "Copies and records apps keep for themselves. Not scanned yet.".to_string()
+                    "Check for tools installed in caches before clearing them.".to_string()
                 },
                 "Review caches",
             ),
@@ -569,6 +571,13 @@ impl Dasypus {
         page_heading(ui, section);
         if section == Section::Clean {
             cache_explainer(ui);
+        } else if section == Section::AiLeftovers {
+            ui.label(
+                RichText::new("Removing these folders can break AI agents or hide saved work.")
+                    .font(medium(15.0))
+                    .color(ORE),
+            );
+            ui.add_space(10.0);
         }
         let loaded = self.state.is_loaded(section);
         let busy = !self.state.can_start();
@@ -645,11 +654,12 @@ impl Dasypus {
         let mut toggle_all = false;
         let mut sort = None;
         let focused = self.state.focus_index();
-        let all_selected = self
-            .state
-            .tickable(&order)
+        let bulk = self.state.bulk_indices(&order);
+        let selected = bulk
             .iter()
-            .all(|&index| self.is_selected(index));
+            .filter(|&&index| self.is_selected(index))
+            .count();
+        let all_selected = !bulk.is_empty() && selected == bulk.len();
         let third = section.spec().third.header();
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
@@ -666,10 +676,22 @@ impl Dasypus {
                 .column(Column::exact(104.0))
                 .header(28.0, |mut header| {
                     header.col(|ui| {
+                        if section == Section::AiLeftovers {
+                            return;
+                        }
                         let mut all = all_selected;
                         if ui
-                            .checkbox(&mut all, "")
-                            .on_hover_text("Select or clear all shown")
+                            .add_enabled(
+                                !bulk.is_empty(),
+                                egui::Checkbox::without_text(&mut all)
+                                    .indeterminate(selected > 0 && !all_selected),
+                            )
+                            .on_hover_text(if section == Section::Clean {
+                                "Select or clear items without warnings"
+                            } else {
+                                "Select or clear all shown"
+                            })
+                            .on_disabled_hover_text("No items available for Select all")
                             .clicked()
                         {
                             toggle_all = true;
@@ -708,11 +730,10 @@ impl Dasypus {
                         let (name, third_text, bytes, modified, complete) = self.row_text(index);
                         let reason = self.row_reason(index);
                         let tickable = self.state.can_tick(index);
-                        let in_use = self.state.items(section).is_some_and(|items| {
-                            items
-                                .get(index)
-                                .is_some_and(|item| item.category == CleanCategory::AiCacheInUse)
-                        });
+                        let item = self.state.items(section).and_then(|items| items.get(index));
+                        let in_use =
+                            item.is_some_and(|item| item.category == CleanCategory::AiCacheInUse);
+                        let warning = item.and_then(CleanItem::removal_warning);
                         let mut selected = self.is_selected(index);
                         row.col(|ui| {
                             if ui
@@ -747,7 +768,19 @@ impl Dasypus {
                             }
                         });
                         row.col(|ui| {
-                            ui.label(RichText::new(third_text).color(silt(ui)));
+                            if let Some(warning) = warning {
+                                let label = match item.map(|item| item.category) {
+                                    Some(CleanCategory::AiAppData) => "Check app data",
+                                    Some(CleanCategory::ToolCache | CleanCategory::AiCache) => {
+                                        "May break tools"
+                                    }
+                                    _ => "Check contents",
+                                };
+                                ui.label(RichText::new(label).font(medium(13.0)).color(ORE))
+                                    .on_hover_text(warning);
+                            } else {
+                                ui.label(RichText::new(third_text).color(silt(ui)));
+                            }
                         });
                         row.col(|ui| {
                             let unavailable = !complete && bytes == 0;
@@ -1098,7 +1131,7 @@ impl Dasypus {
         let focused = self.state.focus_index();
         let selectable = self
             .state
-            .tickable(&(0..self.state.disk_items.len()).collect::<Vec<_>>());
+            .bulk_indices(&(0..self.state.disk_items.len()).collect::<Vec<_>>());
         let all_selected = self.state.all_ticked(&selectable);
         let mut clicked = None;
         let mut opened = None;
@@ -1811,7 +1844,7 @@ impl Dasypus {
         }
 
         let chats = &self.state.chats;
-        let movable = |indices: &[usize]| self.state.tickable(indices);
+        let movable = |indices: &[usize]| self.state.bulk_indices(indices);
         let ticked = |indices: &[usize]| self.state.all_ticked(indices);
         let mut toggle = None;
         let mut toggle_group: Option<Vec<usize>> = None;
@@ -2034,7 +2067,7 @@ impl Dasypus {
                 _ => groups.push(index..index + 1),
             }
         }
-        let movable = self.state.tickable(&order);
+        let movable = self.state.bulk_indices(&order);
         let mut all = self.state.all_ticked(&movable);
         let mut toggle = None;
         let mut toggle_all = false;
@@ -2550,17 +2583,24 @@ impl Dasypus {
                     item.name.clone()
                 };
                 inspector_title(ui, &shown, item.category.label());
-                ui.label(RichText::new("What it is").font(medium(13.0)).color(silt(ui)));
-                ui.label(item.category.explanation());
-                if let Some(note) = &item.note {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
-                    ui.label(note);
+                if let Some(warning) = item.removal_warning() {
+                    ui.label(RichText::new("What can stop working").font(medium(14.0)).color(ORE));
+                    ui.label(warning);
+                    ui.add_space(6.0);
+                    ui.label("Leave this unchecked if you use these tools.");
+                } else {
+                    ui.label(RichText::new("What it is").font(medium(13.0)).color(silt(ui)));
+                    ui.label(item.category.explanation());
+                    if let Some(note) = &item.note {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Why it is listed").font(medium(13.0)).color(silt(ui)));
+                        ui.label(note);
+                    }
                 }
                 if item.category == CleanCategory::AiCacheInUse {
                     ui.add_space(8.0);
                     ui.label(RichText::new("In use").font(medium(13.0)).color(ORE));
-                    ui.label("A running program uses this cache, so it cannot be ticked. Quit the tool and scan again to move it to the Trash.");
+                    ui.label("A program may be using this cache. Leave it in place or close the tool and scan again.");
                     let holders = if section == Section::AiLeftovers {
                         state.holders_for(index)
                     } else {
@@ -2968,8 +3008,16 @@ impl Dasypus {
                 state::PendingAction::Quit(step, _) => Some(*step),
                 _ => None,
             };
+            let cache_warnings = match &confirmation.action {
+                state::PendingAction::Items(_, warnings) if !warnings.is_empty() => Some(warnings),
+                _ => None,
+            };
             let uninstall = warning.is_some() && quit != Some(state::QuitStep::Warning);
-            let accent = if uninstall { FLARE } else { ORE };
+            let accent = if uninstall || cache_warnings.is_some() {
+                FLARE
+            } else {
+                ORE
+            };
             let modal = egui::Modal::new(Id::unique("confirm"))
                 .backdrop_color(Color32::from_black_alpha(150))
                 .frame(
@@ -2982,6 +3030,15 @@ impl Dasypus {
                 .show(ctx, |ui| {
                     ui.set_width(520.0);
                     ui.label(RichText::new(&confirmation.title).font(condensed(26.0)));
+                    if cache_warnings.is_some() {
+                        ui.label(
+                            RichText::new("Moving these files can break your AI tools.")
+                                .font(medium(16.0))
+                                .color(ORE),
+                        );
+                        ui.label("Cancel to keep them. If a tool stops working, use Put Back in the Trash before you empty it.");
+                        ui.add_space(6.0);
+                    }
                     let total: u64 = confirmation.moves.iter().map(|(_, bytes)| bytes).sum();
                     if let Some(warning) = &warning {
                         ui.label(RichText::new(warning).font(medium(14.0)).color(CHALK));
@@ -3010,14 +3067,15 @@ impl Dasypus {
                             state::PendingAction::Chats(_) => ("conversation", "conversations"),
                             _ => ("location", "locations"),
                         };
-                        ui.label(
-                            RichText::new(format!(
-                                "{} in {}. You can put them back from the Trash until you empty it.",
-                                format_bytes(total),
-                                plural(confirmation.moves.len(), one, many)
-                            ))
-                            .color(silt(ui)),
+                        let mut summary = format!(
+                            "{} in {}.",
+                            format_bytes(total),
+                            plural(confirmation.moves.len(), one, many)
                         );
+                        if cache_warnings.is_none() {
+                            summary.push_str(" You can put them back from the Trash until you empty it.");
+                        }
+                        ui.label(RichText::new(summary).color(silt(ui)));
                     }
                     ui.add_space(12.0);
                     egui::Frame::new()
@@ -3073,6 +3131,10 @@ impl Dasypus {
                                                 },
                                             );
                                         });
+                                        if let Some(reason) = cache_warnings.and_then(|warnings| warnings.get(path)) {
+                                            ui.label(RichText::new(reason).color(ORE));
+                                            ui.add_space(6.0);
+                                        }
                                         for step in steps {
                                             ui.label(
                                                 RichText::new(format!("also {step}"))
@@ -3383,6 +3445,15 @@ fn friendly_name(folder: &str, app_names: &HashMap<String, String>) -> String {
     }
 }
 
+fn cache_warning_banner(ui: &mut Ui) {
+    ui.label(
+        RichText::new("Clearing some caches can break AI agents.")
+            .font(medium(15.0))
+            .color(ORE),
+    );
+    ui.label("Select all skips flagged folders. Click “May break tools” or “Check contents” to see why. Leave the folder unchecked to keep it.");
+}
+
 fn cache_explainer(ui: &mut Ui) {
     egui::Frame::new()
         .fill(SEAM)
@@ -3390,15 +3461,17 @@ fn cache_explainer(ui: &mut Ui) {
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            cache_warning_banner(ui);
+            ui.add_space(8.0);
             ui.columns(2, |columns| {
                 for (ui, (question, answer)) in columns.iter_mut().zip([
                     (
                         "What is a cache?",
-                        "Copies an app keeps so it can open things faster, like pictures from websites you have visited. Apps make new ones when they need them.",
+                        "Apps keep files here for reuse. Some install browsers, tools or AI models here.",
                     ),
                     (
                         "What is a log?",
-                        "A record an app keeps of what it did, mostly to help fix problems. Old logs are not needed by anything.",
+                        "A record of what an app did. Keep logs you need for troubleshooting.",
                     ),
                 ]) {
                     // Columns justify text by default; keep it ragged-right.
@@ -3408,13 +3481,6 @@ fn cache_explainer(ui: &mut Ui) {
                     });
                 }
             });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(
-                    "Your documents, photos, passwords, and settings are never listed here. Removing these files is safe; at worst an app opens a little slower the first time.",
-                )
-                .color(HEADLAMP),
-            );
         });
     ui.add_space(14.0);
 }
@@ -4042,8 +4108,8 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("What is a cache?");
         harness.get_by_label("What is a log?");
-        harness.get_by_label_contains("never listed here");
-        harness.get_by_label_contains("A cache is a set of copies");
+        harness.get_by_label("Clearing some caches can break AI agents.");
+        harness.get_by_label_contains("A cache is a set of files");
         harness.get_by_label("Show in Finder");
         shot(&mut harness, "caches");
 
@@ -4052,6 +4118,9 @@ mod tests {
         harness.get_by_label("Move 1 item to Trash…").click();
         harness.run_steps(2);
         harness.get_by_label("Move 1 item to Trash?");
+        assert!(harness
+            .query_by_label("Moving these files can break your AI tools.")
+            .is_none());
         harness.get_by_label("Cancel");
         shot(&mut harness, "confirm");
 
@@ -4476,11 +4545,12 @@ mod tests {
         let clean = harness.state().state.clean_items.clone();
         assert!(!clean.is_empty());
         let expected: u64 = clean.iter().map(|item| item.items.unwrap()).sum();
-        harness.get_by_label_contains(&format!(" in {}. Copies", items_text(expected)));
+        let warning = "Clearing some caches can break AI agents.";
+        harness.get_by_label_contains(&format!(" in {}. {warning}", items_text(expected)));
 
         harness.state_mut().state.clean_items[0].items = None;
         harness.run_steps(3);
-        let row = harness.get_by_label_contains("Copies and records apps keep");
+        let row = harness.get_by_label_contains(warning);
         let row = row.accesskit_node();
         let text = row.value().or(row.label()).unwrap_or_default();
         assert!(!text.contains("files and folders"), "{text}");
@@ -4690,6 +4760,115 @@ mod tests {
     }
 
     #[test]
+    fn cache_warning_survives_bulk_selection_and_cancel_at_minimum_size() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-tool-cache");
+        let browser = "Library/Caches/camoufox-mcp-260-b39/Camoufox.app/Contents/MacOS/camoufox";
+        plant(
+            &home,
+            &[
+                (browser, 15_000),
+                ("Library/Caches/com.example.safe/data", 90_000),
+            ],
+        );
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        harness.get_by_label_contains("Clearing some caches can break AI agents.");
+        nav(&mut harness, "Caches and logs");
+        settle(&mut harness);
+        harness.get_by_label("May break tools");
+        let bulk = "Select or clear items without warnings";
+        harness.get_by_label(bulk).click();
+        harness.run_steps(3);
+        let items = &harness.state().state.clean_items;
+        assert_eq!(items.len(), 2);
+        assert!(items
+            .iter()
+            .any(|item| item.selected && item.name == "com.example.safe"));
+        assert!(items
+            .iter()
+            .any(|item| !item.selected && item.name == "camoufox-mcp-260-b39"));
+        harness.get_by_label("Select camoufox-mcp-260-b39").click();
+        harness.run_steps(3);
+        harness.get_by_label("What can stop working");
+        harness.get_by_label_contains("Moving this folder removes the Camoufox browser.");
+        harness.get_by_label("Move 2 items to Trash…").click();
+        harness.run_steps(3);
+        let mixed = harness.state().state.confirmation.as_ref().unwrap();
+        assert_eq!(mixed.moves[0].0, "~/Library/Caches/camoufox-mcp-260-b39");
+        assert_eq!(mixed.moves[1].0, "~/Library/Caches/com.example.safe");
+        harness.key_press(Key::Escape);
+        harness.run_steps(3);
+        harness.get_by_label(bulk).click();
+        harness.run_steps(3);
+        harness.set_size(Vec2::new(980.0, 620.0));
+        harness.run_steps(3);
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(980.0, 620.0));
+        for label in [
+            "Clearing some caches can break AI agents.",
+            "May break tools",
+            "What can stop working",
+            "Move 1 item to Trash…",
+        ] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(viewport.contains_rect(rect), "{label} at {rect:?}");
+        }
+        harness.get_by_label("Move 1 item to Trash…").click();
+        harness.run_steps(3);
+        for label in [
+            "Moving these files can break your AI tools.",
+            "Cancel",
+            "Move to Trash",
+        ] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(viewport.contains_rect(rect), "{label} at {rect:?}");
+        }
+        harness.get_by_label_contains("use Put Back in the Trash");
+        let review = harness.state().state.confirmation.as_ref().unwrap();
+        assert_eq!(review.moves.len(), 1);
+        assert_eq!(review.moves[0].0, "~/Library/Caches/camoufox-mcp-260-b39");
+        let state::PendingAction::Items(_, warnings) = &review.action else {
+            panic!("expected item review");
+        };
+        assert!(warnings[&review.moves[0].0].contains("Camoufox browser"));
+        harness.key_press(Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().state.confirmation.is_none());
+        assert!(harness.state().state.activity.is_empty());
+        assert!(home.join(browser).is_file());
+    }
+
+    #[test]
+    fn ai_app_data_requires_individual_selection_and_a_warning() {
+        let home = fixture_home();
+        let mut harness = harness(home.clone());
+        settle(&mut harness);
+        let mut data = CleanItem::unselected(
+            home.join("Library/Application Support/Codex"),
+            CleanCategory::AiAppData,
+            "~/Library/Application Support/Codex".to_string(),
+        );
+        data.note = Some("Other tools may still use these files.".to_string());
+        let prune = Arc::new(state::fake_prune::FakePrune::new(Ok(PathBuf::from(
+            "/opt/homebrew/bin/uv",
+        ))));
+        harness.state_mut().state.inject_ai(prune, vec![data]);
+        nav(&mut harness, "AI leftovers");
+        harness.get_by_label("Check app data");
+        harness.state_mut().state.toggle_all(&[0]);
+        assert!(!harness.state().state.is_selected(0));
+        harness
+            .get_by_label("Select ~/Library/Application Support/Codex")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("Move 1 item to Trash…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Moving these files can break your AI tools.");
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(3);
+        assert!(harness.state().state.activity.is_empty());
+    }
+
+    #[test]
     fn ai_leftovers_list_groups_and_cancel_moves_nothing() {
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-ai-home");
         plant(
@@ -4734,25 +4913,39 @@ mod tests {
             .ai_items
             .iter()
             .all(|item| !item.selected));
-        assert!(harness.query_all_by_label("AI tool cache").count() >= 3);
+        assert!(harness.query_all_by_label("May break tools").count() >= 3);
         assert!(
             harness
-                .query_all_by_label_contains("Packages download again when needed.")
+                .query_all_by_label_contains("Removing the uv cache can stop AI tools")
                 .count()
                 >= 1
         );
         harness.state_mut().state.set_focus(0);
         harness.run_steps(2);
-        harness.get_by_label("Why it is listed");
+        harness.get_by_label("What can stop working");
         shot(&mut harness, "ai-leftovers");
 
         harness.get_by_label("Select ~/.cache/uv").click();
         harness.run_steps(2);
         harness.get_by_label("Select ~/.npm/_npx").click();
         harness.run_steps(2);
+        let npx_warning = "Removing the npx cache can stop MCP servers.";
+        let before_review = harness.query_all_by_label_contains(npx_warning).count();
         harness.get_by_label("Move 2 items to Trash…").click();
         harness.run_steps(3);
         harness.get_by_label("Move 2 items to Trash?");
+        harness.get_by_label("Moving these files can break your AI tools.");
+        assert_eq!(
+            harness.query_all_by_label_contains(npx_warning).count(),
+            before_review + 1
+        );
+        let review = harness.state().state.confirmation.as_ref().unwrap();
+        let state::PendingAction::Items(_, warnings) = &review.action else {
+            panic!("expected item review");
+        };
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings["~/.npm/_npx"].contains(npx_warning));
+        assert!(warnings["~/.cache/uv"].contains("Python environments"));
         let moves: Vec<String> = harness
             .state()
             .state
@@ -4828,6 +5021,9 @@ mod tests {
         assert!(!harness.state().state.is_selected(npx));
         harness.state_mut().state.toggle_all(&[uv, npx]);
         harness.run_steps(2);
+        assert!(!harness.state().state.is_selected(uv));
+        harness.get_by_label("Select ~/.cache/uv").click();
+        harness.run_steps(2);
         assert!(harness.state().state.is_selected(uv));
         assert!(
             !harness.state().state.is_selected(npx),
@@ -4836,7 +5032,7 @@ mod tests {
         harness.state_mut().state.set_focus(npx);
         harness.run_steps(2);
         assert_eq!(harness.query_all_by_label("In use").count(), 2);
-        harness.get_by_label_contains("A running program uses this cache");
+        harness.get_by_label_contains("A program may be using this cache");
         assert!(
             harness.query_by_label("Prune…").is_none(),
             "npx has no prune command"

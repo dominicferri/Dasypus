@@ -106,7 +106,7 @@ impl Section {
         match self {
             Self::Overview => &SectionSpec {
                 title: "Overview",
-                description: "Where your storage goes, and what you can safely clear.",
+                description: "Where your storage goes and what to review before clearing space.",
                 ..SectionSpec::BASE
             },
             Self::Storage => &SectionSpec {
@@ -117,10 +117,10 @@ impl Section {
             },
             Self::Clean => &SectionSpec {
                 title: "Caches and logs",
-                description: "Tick the items you want to clear, then move them to Trash.",
+                description: "Review each folder before moving it to the Trash.",
                 automatic: true,
                 third: Third::Category,
-                trash_note: "Apps rebuild caches when they need them. Close an app first if you are clearing its cache.",
+                trash_note: "Close the apps that use these files. Test your tools before emptying the Trash.",
                 scan: Some(("Scanning caches and logs", scan_cleanup)),
                 ..SectionSpec::ITEMS
             },
@@ -182,12 +182,12 @@ impl Section {
             },
             Self::AiLeftovers => &SectionSpec {
                 title: "AI leftovers",
-                description: "Caches and temporary files of AI tools, and data of AI apps that are not installed. Settings, keys, models, and saved conversations are never listed.",
+                description: "Review each folder separately. It may contain working tools, downloaded models or saved app data.",
                 not_scanned: Some("Scan checks a fixed list of AI tool caches and the data folders of AI apps, and compares them with the apps installed in the Applications folders."),
-                nothing_found: "No AI tool caches or data of removed AI apps were found.",
+                nothing_found: "No matching AI caches or app data were found.",
                 third: Third::Category,
                 row_note: true,
-                trash_note: "Caches come back by themselves; the tool that uses one is slower the next time it starts. App data does not come back. Put Back in the Trash restores any item.",
+                trash_note: "App data may be irreplaceable. Test your tools before emptying the Trash.",
                 scan: Some(("Looking for AI leftovers", scan_ai_leftovers)),
                 ..SectionSpec::ITEMS
             },
@@ -372,7 +372,7 @@ impl StatusMessage {
 
 #[derive(Clone, Debug)]
 pub enum PendingAction {
-    Items(Section),
+    Items(Section, HashMap<String, String>),
     Applications,
     Disk(Vec<DiskItem>, PathBuf),
     Homebrew(Vec<BrewItem>),
@@ -1587,18 +1587,22 @@ impl State {
             .unwrap_or(false)
     }
 
-    /// The rows of `indices` the person may tick.
-    pub fn tickable(&self, indices: &[usize]) -> Vec<usize> {
+    pub fn bulk_indices(&self, indices: &[usize]) -> Vec<usize> {
+        let items = self.items(self.section);
         indices
             .iter()
             .copied()
             .filter(|&index| self.can_tick(index))
+            .filter(|&index| {
+                items
+                    .and_then(|items| items.get(index))
+                    .is_none_or(|item| item.removal_warning().is_none())
+            })
             .collect()
     }
 
-    /// True when some of `indices` can be ticked and every one of those is.
     pub fn all_ticked(&self, indices: &[usize]) -> bool {
-        let tickable = self.tickable(indices);
+        let tickable = self.bulk_indices(indices);
         !tickable.is_empty() && tickable.iter().all(|&index| self.is_selected(index))
     }
 
@@ -1630,10 +1634,8 @@ impl State {
         }
     }
 
-    /// Selects every item in `indices` unless all are already selected, in
-    /// which case it clears them.
     pub fn toggle_all(&mut self, indices: &[usize]) {
-        let indices = self.tickable(indices);
+        let indices = self.bulk_indices(indices);
         let select = indices.iter().any(|&index| !self.is_selected(index));
         for &index in &indices {
             if self.is_selected(index) != select {
@@ -1774,14 +1776,24 @@ impl State {
                 let Some(items) = self.items(section) else {
                     return;
                 };
-                let moves: Vec<_> = items
+                let mut warnings = HashMap::new();
+                let mut moves: Vec<_> = items
                     .iter()
                     .filter(|item| item.selected)
-                    .map(|item| (tilde(&item.path), item.bytes))
+                    .map(|item| {
+                        let path = tilde(&item.path);
+                        if let Some(warning) = item.removal_warning() {
+                            warnings.insert(path.clone(), warning.to_string());
+                        }
+                        (path, item.bytes)
+                    })
                     .collect();
                 if moves.is_empty() {
                     self.set_message(MessageKind::Info, "Select at least one item first.");
                     return;
+                }
+                if !warnings.is_empty() {
+                    moves.sort_by_key(|(path, _)| !warnings.contains_key(path));
                 }
                 let mut notes = vec![section.spec().trash_note.to_string()];
                 if section == Section::Installers
@@ -1814,7 +1826,7 @@ impl State {
                     button: "Move to Trash".to_string(),
                     notes,
                     moves,
-                    action: PendingAction::Items(section),
+                    action: PendingAction::Items(section, warnings),
                 }
             }
         };
@@ -2022,10 +2034,10 @@ impl State {
         let home = self.home.clone();
         let moves = confirmation.moves;
         let (label, section): (&str, Section) = match &confirmation.action {
-            PendingAction::Items(Section::Clean) => {
+            PendingAction::Items(Section::Clean, _) => {
                 ("Moving caches and logs to Trash", Section::Clean)
             }
-            PendingAction::Items(section) => ("Moving items to Trash", *section),
+            PendingAction::Items(section, _) => ("Moving items to Trash", *section),
             PendingAction::Applications => ("Moving apps to Trash", Section::Applications),
             PendingAction::Disk(..) => ("Moving items to Trash", Section::Disk),
             PendingAction::Homebrew(_) => ("Uninstalling with Homebrew", Section::Homebrew),
@@ -2057,7 +2069,7 @@ impl State {
         let action = confirmation.action;
         self.start_job(label, true, vec![section], move |_| {
             let result = match action {
-                PendingAction::Items(_) => trash_items(&items, &home),
+                PendingAction::Items(..) => trash_items(&items, &home),
                 PendingAction::Applications => trash_apps(&apps, &home),
                 PendingAction::Disk(items, root) => trash_disk_items(&items, &root, &home),
                 PendingAction::Chats(chosen) => trash_conversations(&chosen, &home),
@@ -3275,6 +3287,29 @@ mod tests {
         state.cancel_confirmation();
         assert!(state.confirmation.is_none());
         assert!(state.busy.is_none());
+    }
+
+    #[test]
+    fn bulk_selection_skips_cache_folders_with_incomplete_measurements() {
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::Clean;
+        state.scan(Section::Clean);
+        wait_idle(&mut state);
+        let index = state
+            .clean_items
+            .iter()
+            .position(|item| item.name == "example")
+            .unwrap();
+        assert_eq!(state.bulk_indices(&[index]), [index]);
+        state.clean_items[index].complete = false;
+        state.toggle_all(&[index]);
+        assert!(!state.is_selected(index));
+        state.toggle(index);
+        assert!(state.is_selected(index));
+        assert!(state.clean_items[index]
+            .removal_warning()
+            .unwrap()
+            .contains("couldn't measure"));
     }
 
     #[test]
