@@ -105,6 +105,17 @@ pub fn trash_apps(apps: &[AppItem], home: &Path) -> OperationResult {
     trash_apps_with(apps, home, std::env::current_exe().ok(), &mut MacOs)
 }
 
+fn is_running_bundle(executable: &Path, bundle: &Path) -> bool {
+    let exe = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    let app = fs::canonicalize(bundle).unwrap_or_else(|_| bundle.to_path_buf());
+    match (exe.to_str(), app.to_str()) {
+        (Some(exe), Some(app)) => {
+            Path::new(&exe.to_lowercase()).starts_with(Path::new(&app.to_lowercase()))
+        }
+        _ => exe.starts_with(&app),
+    }
+}
+
 fn trash_apps_with(
     apps: &[AppItem],
     home: &Path,
@@ -126,7 +137,7 @@ fn trash_apps_with(
         }
         if current_executable
             .as_ref()
-            .is_some_and(|executable| executable.starts_with(&app.path))
+            .is_some_and(|executable| is_running_bundle(executable, &app.path))
         {
             result
                 .failures
@@ -1229,5 +1240,16 @@ mod tests {
                 folder.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    #[test]
+    fn self_uninstall_guard_matches_case_and_canonical_paths() {
+        let root = scratch_tree("self-uninstall-case");
+        let bundle = root.join("real/Dasypus.app");
+        let exe = bundle.join("Contents/MacOS/Dasypus");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "bin").unwrap();
+
+        assert!(is_running_bundle(&exe, &root.join("link/dasypus.app")));
     }
 }

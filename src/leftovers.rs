@@ -190,6 +190,9 @@ pub fn scan_leftovers(home: &Path, control: &Control) -> ScanResult<CleanItem> {
 fn scan_leftovers_in(roots: &LeftoverRoots, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
     let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
+    if control.is_stopped() {
+        return result;
+    }
     let helpers = roots.helper_folder();
     let home = roots.home();
     let mut found = Vec::new();
@@ -272,7 +275,9 @@ fn is_safe_leftover_path_in(path: &Path, category: CleanCategory, roots: &Leftov
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    if !is_plain_absolute_path(path) || fs::symlink_metadata(path).is_err() {
+    if !is_plain_absolute_path(path)
+        || !fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.file_type().is_symlink())
+    {
         return false;
     }
     let in_folder = |folders: &[PathBuf]| {
@@ -286,6 +291,7 @@ fn is_safe_leftover_path_in(path: &Path, category: CleanCategory, roots: &Leftov
             })
     };
     let launch = roots.launch_folders();
+    let helpers = roots.helper_folder();
     match category {
         CleanCategory::LaunchItem => {
             is_plist_file(path)
@@ -293,10 +299,25 @@ fn is_safe_leftover_path_in(path: &Path, category: CleanCategory, roots: &Leftov
                 && read_launch_job(path).is_some_and(|job| missing_target(&job).is_some())
         }
         CleanCategory::Leftover => {
-            let mut folders = launch.to_vec();
-            folders.push(roots.helper_folder());
+            let Some(bundle) = bundle_name(name) else {
+                return false;
+            };
+            let owners =
+                installed_owners(&roots.app_roots, &roots.extra_bundles, &Control::default());
+            if owners.owns(bundle) {
+                return false;
+            }
+            if in_folder(&launch) {
+                return is_plist_file(path)
+                    && read_launch_job(path).is_some_and(|job| {
+                        job.target
+                            .as_deref()
+                            .is_some_and(|target| target.starts_with(&helpers) && target != helpers)
+                    });
+            }
+            let mut folders = vec![helpers];
             folders.extend(roots.data_folders());
-            bundle_name(name).is_some() && in_folder(&folders)
+            in_folder(&folders)
         }
         _ => false,
     }
@@ -647,6 +668,89 @@ mod tests {
         assert_eq!(result.failures.len(), 1);
         assert_ne!(result, OperationResult::default());
         assert!(path.exists());
+    }
+
+    #[test]
+    fn stopped_scan_returns_no_false_positives_and_guard_rechecks_owners() {
+        let base = crate::test_support::fresh_scratch("leftovers-stopped-and-guard");
+        let home = base.join("home");
+        let apps = base.join("Applications");
+        let app_plist = apps.join("Live.app/Contents/Info.plist");
+        fs::create_dir_all(app_plist.parent().unwrap()).unwrap();
+        fs::write(
+            &app_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleIdentifier</key><string>com.example.live</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        let data = home.join("Library/Application Support/com.example.live");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("state.bin"), "x").unwrap();
+
+        let roots = LeftoverRoots {
+            user_library: home.join("Library"),
+            system_library: base.join("Library"),
+            app_roots: vec![apps.clone()],
+            extra_bundles: Vec::new(),
+        };
+
+        let stopped = Control::default();
+        stopped.stop();
+        assert!(scan_leftovers_in(&roots, &stopped).items.is_empty());
+
+        assert!(!is_safe_leftover_path_in(
+            &data,
+            CleanCategory::Leftover,
+            &roots
+        ));
+
+        let linked_target = base.join("Outside.app");
+        let linked_plist = linked_target.join("WrappedBundle/Info.plist");
+        fs::create_dir_all(linked_plist.parent().unwrap()).unwrap();
+        fs::write(
+            &linked_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleIdentifier</key><string>com.example.ioslink</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&linked_target, apps.join("Outside.app")).unwrap();
+        let ios_data = home.join("Library/Application Support/com.example.ioslink");
+        fs::create_dir_all(&ios_data).unwrap();
+        assert!(!is_safe_leftover_path_in(
+            &ios_data,
+            CleanCategory::Leftover,
+            &roots
+        ));
+
+        let launch_dir = home.join("Library/LaunchAgents");
+        fs::create_dir_all(&launch_dir).unwrap();
+        let non_helper_plist = launch_dir.join("com.example.agent.plist");
+        fs::write(
+            &non_helper_plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>Label</key><string>com.example.agent</string>\
+             <key>Program</key><string>/bin/sh</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        assert!(!is_safe_leftover_path_in(
+            &non_helper_plist,
+            CleanCategory::Leftover,
+            &roots
+        ));
+
+        let symlink_data = home.join("Library/Application Support/com.example.link");
+        std::os::unix::fs::symlink(&data, &symlink_data).unwrap();
+        assert!(!is_safe_leftover_path_in(
+            &symlink_data,
+            CleanCategory::Leftover,
+            &roots
+        ));
     }
 
     /// Reads this Mac's real folders and prints what the scan lists. Moves

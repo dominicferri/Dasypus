@@ -262,11 +262,12 @@ fn worker(
                 facts,
             };
             let seen = visit(root, id, &entry);
-            bytes = bytes.saturating_add(seen.bytes);
             items += seen.items;
             complete &= seen.complete;
             if seen.descend {
-                children.push(entry.path());
+                children.push((entry.path(), seen.bytes));
+            } else {
+                bytes = bytes.saturating_add(seen.bytes);
             }
             true
         });
@@ -274,20 +275,20 @@ fn worker(
         control.checked.fetch_add(entries, Ordering::Relaxed);
         let mut state = lock(queue);
         let node = &mut state.nodes[id];
-        node.bytes = bytes;
+        node.bytes = node.bytes.saturating_add(bytes);
         node.items = items;
         node.complete = complete;
         state.pending[root] = state.pending[root] + children.len() - 1;
         if state.pending[root] == 0 {
             control.finished(1);
         }
-        for path in children {
+        for (path, child_bytes) in children {
             let child = state.nodes.len();
             state.nodes.push(Node {
                 path,
                 parent: Some(id),
                 root,
-                bytes: 0,
+                bytes: child_bytes,
                 items: 0,
                 complete: true,
             });
@@ -552,7 +553,7 @@ impl DiskTree {
             let path = entry.path();
             let name = entry.file_name();
             let (size, nested) = match known.get(name.as_os_str()) {
-                Some(&node) if metadata.is_dir() => (
+                Some(&node) if metadata.is_dir() && self.nodes[node].is_directory => (
                     Size {
                         bytes: self.nodes[node].bytes,
                         complete: self.nodes[node].complete,
@@ -634,7 +635,16 @@ impl DiskTree {
             if node == 0 {
                 return;
             }
-            node = self.nodes[node].parent;
+            let up = self.nodes[node].parent;
+            let mut children = std::mem::take(&mut self.nodes[up].children);
+            children.sort_by(|&a, &b| {
+                self.nodes[b]
+                    .bytes
+                    .cmp(&self.nodes[a].bytes)
+                    .then_with(|| self.nodes[a].name.cmp(&self.nodes[b].name))
+            });
+            self.nodes[up].children = children;
+            node = up;
         }
     }
 }
@@ -1027,6 +1037,20 @@ const PROTECTED_SHARED_TREES: [&str; 7] = [
 ];
 
 /// ADR-0003: What the disk map may move outside the home folder
+fn holds_this_app(path: &Path) -> bool {
+    let Some(resolved) = with_resolved_parent(path) else {
+        return false;
+    };
+    let Some(resolved_lower) = resolved.to_str().map(str::to_lowercase) else {
+        return false;
+    };
+    std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|program| program.to_str().map(str::to_lowercase))
+        .is_some_and(|program| Path::new(&program).starts_with(Path::new(&resolved_lower)))
+}
+
 fn is_movable_shared_path(path: &Path) -> bool {
     let Some(resolved) = with_resolved_parent(path) else {
         return false;
@@ -1043,10 +1067,7 @@ fn is_movable_shared_path(path: &Path) -> bool {
     let in_protected_tree = PROTECTED_SHARED_TREES
         .iter()
         .any(|tree| lowercase.starts_with(tree));
-    let holds_this_app = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .is_ok_and(|program| program.starts_with(&resolved));
-    deep_enough && !in_protected_tree && !holds_this_app
+    deep_enough && !in_protected_tree && !holds_this_app(path)
 }
 
 /// Items the disk map must never offer to move to Trash. Inside the home
@@ -1071,6 +1092,9 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
         ".zshrc",
         ".zprofile",
     ];
+    if holds_this_app(path) {
+        return true;
+    }
     let Some(relative) = home_relative_lowercase(path, home) else {
         return !is_movable_shared_path(path);
     };
@@ -1106,13 +1130,13 @@ pub fn scan_apps(home: &Path, control: &Control) -> ScanResult<AppItem> {
 
 fn collect_apps(root: &Path, depth: usize, found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
     for_each_entry(root, errors, |entry, errors| {
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            return;
+        }
         let path = entry.path();
         if path.extension().is_some_and(|extension| extension == "app") {
             found.push(path);
-        } else if depth > 0
-            && entry.file_type().is_ok_and(|file_type| file_type.is_dir())
-            && !entry.file_name().to_string_lossy().starts_with('.')
-        {
+        } else if depth > 0 && !entry.file_name().to_string_lossy().starts_with('.') {
             collect_apps(&path, depth - 1, found, errors);
         }
     });
@@ -1389,7 +1413,10 @@ pub fn scan_large_files(
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= min_age);
         if facts.is_file && facts.allocated >= min_bytes && old {
-            add(entry.path());
+            let path = entry.path();
+            if !is_protected_disk_path(&path, home) {
+                add(path);
+            }
         }
         false
     };
@@ -1628,7 +1655,7 @@ pub(crate) fn is_safe_cleanup_path(path: &Path, home: &Path) -> bool {
 pub(crate) fn is_safe_app_path(path: &Path, home: &Path) -> bool {
     if !is_plain_absolute_path(path)
         || path.extension().is_none_or(|extension| extension != "app")
-        || fs::symlink_metadata(path).is_err()
+        || !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
     {
         return false;
     }
@@ -2606,5 +2633,48 @@ mod tests {
             assert!(made.success());
         }
         assert!(with_plist(&fifo, |_| ()).is_none());
+    }
+
+    #[test]
+    fn symlinked_apps_and_protected_large_files_are_excluded() {
+        let home = fresh_scratch("symlink-app-and-protected-large");
+        let apps = home.join("Applications");
+        let target = home.join("Outside/Real.app");
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(target.join("Contents")).unwrap();
+        let link = apps.join("Real.app");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        collect_apps(&apps, 1, &mut found, &mut errors);
+        assert!(found.is_empty());
+        assert!(!is_safe_app_path(&link, &home));
+
+        let ssh = home.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        let key = ssh.join("big_key");
+        fs::write(&key, vec![b'a'; 8192]).unwrap();
+        let result = scan_large_files(&home, 1, Duration::ZERO, &Control::default());
+        assert!(result.items.iter().all(|item| item.path != key));
+    }
+
+    #[test]
+    fn disk_tree_remove_re_sorts_children() {
+        let root = fresh_scratch("disk-tree-resort");
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("big.bin"), vec![b'x'; 2_000_000]).unwrap();
+        fs::write(b.join("mid.bin"), vec![b'y'; 1_500_000]).unwrap();
+
+        let mut tree = measure_tree(&root, &Control::default()).unwrap();
+        let before = tree.list(&root, &root).unwrap();
+        assert_eq!(before.items[0].name, "a");
+
+        tree.remove(&a.join("big.bin"), 2_000_000);
+        let top_nested = tree.nested(0, &root, 1);
+        assert_eq!(top_nested[0].name, "b");
     }
 }

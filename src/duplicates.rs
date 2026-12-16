@@ -292,6 +292,14 @@ fn is_in_duplicate_roots(path: &Path, home: &Path) -> bool {
     else {
         return false;
     };
+    let canonical_home = fs::canonicalize(home).ok();
+    if parent
+        .ancestors()
+        .take_while(|folder| canonical_home.as_deref() != Some(*folder) && *folder != home)
+        .any(is_tool_folder)
+    {
+        return false;
+    }
     duplicate_roots(home).iter().any(|root| {
         fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir())
             && fs::canonicalize(root).is_ok_and(|root| parent.starts_with(root))
@@ -762,6 +770,18 @@ mod tests {
 
     /// Scans the real home folder read-only and prints counts and sizes:
     /// `cargo test live_duplicates -- --ignored --nocapture`.
+    #[test]
+    fn guard_refuses_symlink_into_tool_folder() {
+        let home = crate::test_support::fresh_scratch("duplicates-symlink-tool");
+        let docs = home.join("Documents");
+        let git_objects = docs.join("repo/.git/objects");
+        fs::create_dir_all(&git_objects).unwrap();
+        fs::write(git_objects.join("blob.bin"), "data").unwrap();
+        let link = docs.join("link");
+        std::os::unix::fs::symlink(&git_objects, &link).unwrap();
+        assert!(!is_in_duplicate_roots(&link.join("blob.bin"), &home));
+    }
+
     #[test]
     #[ignore]
     fn live_duplicates_prints_counts_and_moves_nothing() {

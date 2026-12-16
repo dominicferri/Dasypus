@@ -813,6 +813,9 @@ impl State {
         if !self.can_start() {
             return;
         }
+        if section == Section::Homebrew && self.brew.is_none() {
+            return;
+        }
         self.loaded[section.index()] = true;
         let home = self.home.clone();
         if let Some((label, scan)) = section.spec().scan {
@@ -1284,13 +1287,17 @@ impl State {
                 .map(|item| item.bytes)
         };
         let sizes: Option<Vec<u64>> = moved.iter().map(size).collect();
+        let mut disk_stale = false;
         match (self.disk_tree.as_mut().and_then(Arc::get_mut), sizes) {
             (Some(tree), Some(sizes)) => {
                 for (path, bytes) in moved.iter().zip(sizes) {
                     tree.remove(path, bytes);
                 }
             }
-            _ => self.disk_tree = None,
+            _ => {
+                self.disk_tree = None;
+                disk_stale = moved.iter().any(|path| path.starts_with(&self.disk_root));
+            }
         }
         let gone = |path: &Path| moved.iter().any(|moved| path.starts_with(moved));
         for section in Section::ALL {
@@ -1299,7 +1306,21 @@ impl State {
                 Section::TerminalChats => drop_rows(&mut self.chats, |chat| {
                     chat.paths.iter().any(|item| gone(&item.path))
                 }),
-                Section::Disk => drop_rows(&mut self.disk_items, |item| gone(&item.path)),
+                Section::Disk => {
+                    if disk_stale {
+                        self.loaded[Section::Disk.index()] = false;
+                        let had_items = !self.disk_items.is_empty();
+                        self.disk_items.clear();
+                        had_items
+                    } else {
+                        drop_rows(&mut self.disk_items, |item| gone(&item.path))
+                    }
+                }
+                Section::Duplicates => {
+                    let dropped = drop_rows(&mut self.duplicate_items, |item| gone(&item.path));
+                    let pruned = prune_orphan_duplicate_groups(&mut self.duplicate_items);
+                    dropped || pruned
+                }
                 _ => self
                     .items_mut(section)
                     .is_some_and(|items| drop_rows(items, |item| gone(&item.path))),
@@ -2503,6 +2524,24 @@ fn drop_rows<T>(rows: &mut Vec<T>, gone: impl Fn(&T) -> bool) -> bool {
     let count = rows.len();
     rows.retain(|row| !gone(row));
     rows.len() != count
+}
+
+fn prune_orphan_duplicate_groups(rows: &mut Vec<CleanItem>) -> bool {
+    let mut counts: HashMap<String, (usize, bool)> = HashMap::new();
+    for item in rows.iter() {
+        let entry = counts.entry(item.id.clone()).or_insert((0, false));
+        entry.0 += 1;
+        if item.category == dasypus::model::CleanCategory::KeptCopy {
+            entry.1 = true;
+        }
+    }
+    let before = rows.len();
+    rows.retain(|item| {
+        counts
+            .get(&item.id)
+            .is_some_and(|&(count, has_kept)| count >= 2 && has_kept)
+    });
+    rows.len() != before
 }
 
 /// Installed app names by lowercased bundle ID.
@@ -3725,5 +3764,60 @@ mod tests {
             line.ends_with(" · ~/.claude/projects/-p/id.jsonl"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn invalidate_prunes_orphan_duplicates_and_marks_stale_disk_unloaded() {
+        let home = PathBuf::from("/Users/me");
+        let mut state = State::new(home.clone(), None);
+        state.loaded[Section::Disk.index()] = true;
+        state.disk_root = home.clone();
+        state.disk_items.push(DiskItem {
+            name: "Downloads".to_string(),
+            path: home.join("Downloads"),
+            bytes: 100,
+            is_directory: true,
+            complete: true,
+            protected: true,
+            identity: None,
+            modified: None,
+            selected: false,
+            nested: Vec::new(),
+        });
+
+        let kept = CleanItem {
+            id: "grp-1".to_string(),
+            category: dasypus::model::CleanCategory::KeptCopy,
+            name: "a.iso".to_string(),
+            path: home.join("Desktop/a.iso"),
+            bytes: 50,
+            selected: false,
+            complete: true,
+            items: None,
+            identity: None,
+            modified: None,
+            note: None,
+        };
+        let copy = CleanItem {
+            id: "grp-1".to_string(),
+            category: dasypus::model::CleanCategory::Duplicate,
+            name: "a.iso".to_string(),
+            path: home.join("Downloads/a.iso"),
+            bytes: 50,
+            selected: false,
+            complete: true,
+            items: None,
+            identity: None,
+            modified: None,
+            note: None,
+        };
+        state.duplicate_items = vec![kept, copy];
+        state.invalidate(&[home.join("Desktop/a.iso")]);
+        assert!(state.duplicate_items.is_empty());
+        assert!(!state.loaded[Section::Disk.index()]);
+        assert!(state.disk_items.is_empty());
+
+        state.start_scan(Section::Homebrew);
+        assert!(!state.loaded[Section::Homebrew.index()]);
     }
 }

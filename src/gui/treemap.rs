@@ -20,7 +20,7 @@ pub fn layout(weights: &[u64], area: Rect) -> Vec<Rect> {
 
     let mut free = area;
     let mut start = 0;
-    while start < positive {
+    while start < positive && free.width() > 0.0 && free.height() > 0.0 {
         let side = f64::from(free.width().min(free.height()));
         let mut end = start + 1;
         while end < positive && worst(&areas[start..=end], side) <= worst(&areas[start..end], side)
@@ -45,20 +45,23 @@ fn worst(row: &[f64], side: f64) -> f64 {
 
 fn place_row(row: &[f64], free: Rect, out: &mut [Rect]) -> Rect {
     let sum: f64 = row.iter().sum();
+    if sum <= 0.0 || free.width() <= 0.0 || free.height() <= 0.0 {
+        return Rect::NOTHING;
+    }
     if free.width() >= free.height() {
-        let width = (sum / f64::from(free.height())) as f32;
+        let width = ((sum / f64::from(free.height())) as f32).clamp(0.0, free.width());
         let mut y = free.top();
         for (value, rect) in row.iter().zip(out.iter_mut()) {
-            let height = (value / sum) as f32 * free.height();
+            let height = ((value / sum) as f32 * free.height()).clamp(0.0, free.bottom() - y);
             *rect = Rect::from_min_max(pos2(free.left(), y), pos2(free.left() + width, y + height));
             y += height;
         }
         Rect::from_min_max(pos2(free.left() + width, free.top()), free.max)
     } else {
-        let height = (sum / f64::from(free.width())) as f32;
+        let height = ((sum / f64::from(free.width())) as f32).clamp(0.0, free.height());
         let mut x = free.left();
         for (value, rect) in row.iter().zip(out.iter_mut()) {
-            let width = (value / sum) as f32 * free.width();
+            let width = ((value / sum) as f32 * free.width()).clamp(0.0, free.right() - x);
             *rect = Rect::from_min_max(pos2(x, free.top()), pos2(x + width, free.top() + height));
             x += width;
         }
@@ -113,5 +116,21 @@ mod tests {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
         assert!(layout(&[], area).is_empty());
         assert!(layout(&[0, 0], area).iter().all(|rect| !rect.is_positive()));
+    }
+
+    #[test]
+    fn extreme_weight_ratios_stay_finite_and_inside_area() {
+        let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(600.0, 400.0));
+        let rects = layout(&[100_000_000_000, 1, 1], area);
+        assert_eq!(rects.len(), 3);
+        for rect in rects {
+            if rect == Rect::NOTHING {
+                continue;
+            }
+            assert!(rect.min.x.is_finite() && rect.min.y.is_finite(), "{rect:?}");
+            assert!(rect.max.x.is_finite() && rect.max.y.is_finite(), "{rect:?}");
+            assert!(rect.width() >= 0.0 && rect.height() >= 0.0, "{rect:?}");
+            assert!(area.expand(0.01).contains_rect(rect), "{rect:?}");
+        }
     }
 }

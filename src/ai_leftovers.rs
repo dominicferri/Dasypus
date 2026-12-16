@@ -11,6 +11,7 @@ use crate::scanner::{
 use crate::system::{running_processes, ProcessInfo};
 use crate::terminal_chats::{chat_store_roots, process_alive};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -495,8 +496,12 @@ fn listable(path: &Path, home: &Path) -> Option<PathBuf> {
         return None;
     }
     let relative = home_relative_lowercase(path, home)?;
-    (!is_protected(&relative) && fs::symlink_metadata(path.join("models")).is_err())
-        .then_some(relative)
+    (!is_protected(&relative)
+        && matches!(
+            fs::symlink_metadata(path.join("models")),
+            Err(error) if error.kind() == ErrorKind::NotFound
+        ))
+    .then_some(relative)
 }
 
 fn same(listed: &str, relative: &Path) -> bool {
@@ -518,6 +523,9 @@ fn missing_app_for(relative: &Path, roots: &AiRoots, control: &Control) -> Optio
         .iter()
         .find(|app| app.data.iter().any(|data| same(data, relative)))?;
     let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
+    if control.is_stopped() {
+        return None;
+    }
     (!is_installed(app, &owners, roots)).then_some(app)
 }
 
@@ -576,6 +584,9 @@ fn scan_ai_leftovers_in(roots: &AiRoots, control: &Control) -> ScanResult<CleanI
     }
 
     let owners = installed_owners(&roots.app_roots, &roots.extra_bundles, control);
+    if control.is_stopped() {
+        return result;
+    }
     for app in AI_APPS
         .iter()
         .filter(|app| !is_installed(app, &owners, roots))

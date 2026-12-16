@@ -95,10 +95,19 @@ fn find_bundles(folder: &Path, depth: usize, embed: usize, owners: &mut Owners, 
         return;
     };
     for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_symlink() {
+            if is_bundle(&path) && fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+                add_bundle(&path, embed, owners, control);
+            }
             continue;
         }
-        let path = entry.path();
+        if !file_type.is_dir() {
+            continue;
+        }
         if is_bundle(&path) {
             add_bundle(&path, embed, owners, control);
         } else if depth > 1 && !entry.file_name().to_string_lossy().starts_with('.') {
@@ -108,7 +117,15 @@ fn find_bundles(folder: &Path, depth: usize, embed: usize, owners: &mut Owners, 
 }
 
 fn add_bundle(bundle: &Path, embed: usize, owners: &mut Owners, control: &Control) {
-    let info = bundle.join("Contents/Info.plist");
+    let contents_info = bundle.join("Contents/Info.plist");
+    let wrapped_info = bundle.join("WrappedBundle/Info.plist");
+    let info = if matches!(fs::metadata(&contents_info), Err(error) if error.kind() == ErrorKind::NotFound)
+        && !matches!(fs::metadata(&wrapped_info), Err(error) if error.kind() == ErrorKind::NotFound)
+    {
+        wrapped_info
+    } else {
+        contents_info
+    };
     let read = with_plist(&info, |dictionary| {
         (
             plist_text(dictionary, ns_string!("CFBundleIdentifier")),

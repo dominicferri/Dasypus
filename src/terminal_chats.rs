@@ -613,14 +613,20 @@ fn reasonix_prefix(name: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    let dot = 26 + name.get(26..)?.find('.')?;
+    let tail = name.get(26..)?;
+    let rest = REASONIX_SIDES
+        .iter()
+        .copied()
+        .chain(std::iter::once(".jsonl"))
+        .find(|suffix| tail.ends_with(suffix))?;
+    let dot = name.len() - rest.len();
     let model = name.get(26..dot)?;
-    let rest = name.get(dot..)?;
     (!model.is_empty()
+        && !model.starts_with('.')
+        && !model.ends_with('.')
         && model
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && (rest == ".jsonl" || REASONIX_SIDES.contains(&rest)))
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
     .then(|| (name.get(..dot).unwrap_or_default(), rest))
 }
 
@@ -1665,10 +1671,11 @@ fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Opt
     });
     side.push(main.clone());
     let newest = newest_file_change(&side);
+    let last_change = newest.flatten().or_else(|| metadata.modified().ok());
     in_use |= match newest {
         None => true,
-        Some(None) => false,
         Some(Some(when)) => probe.recent(when, IN_USE_AGE),
+        Some(None) => last_change.is_none_or(|when| probe.recent(when, IN_USE_AGE)),
     };
     let started = found.started.or_else(|| metadata.created().ok());
     Some(Conversation {
@@ -1683,7 +1690,7 @@ fn build(tool: ChatTool, main: PathBuf, probe: &mut Probe, details: bool) -> Opt
             .map(|text| display_text(&text))
             .filter(|text| !text.is_empty()),
         started,
-        changed: newest.flatten().or_else(|| metadata.modified().ok()),
+        changed: last_change,
         bytes: 0,
         complete: false,
         main,
@@ -3065,5 +3072,26 @@ mod tests {
         let chat = find(&rows, ChatTool::ClaudeCode);
         assert_eq!(chat.project, "/Users/me/proj");
         assert_eq!(chat.title.as_deref(), Some("Fix the build"));
+    }
+
+    #[test]
+    fn reasonix_prefix_accepts_dotted_models_and_empty_recent_folder_is_in_use() {
+        assert_eq!(
+            reasonix_prefix("20260809-151857.123456789-claude-3.5-sonnet.jsonl"),
+            Some(("20260809-151857.123456789-claude-3.5-sonnet", ".jsonl"))
+        );
+        assert_eq!(
+            reasonix_prefix("20260809-151857.123456789-gpt-4.1.events.jsonl"),
+            Some(("20260809-151857.123456789-gpt-4.1", ".events.jsonl"))
+        );
+
+        let home = crate::test_support::fresh_scratch("chats-empty-recent");
+        let session = home.join(format!(
+            ".cursor/projects/Users-me-cur/agent-transcripts/{U1}"
+        ));
+        fs::create_dir_all(&session).unwrap();
+        let rows = scan(&home);
+        let cursor = find(&rows, ChatTool::Cursor);
+        assert_eq!(cursor.state, ChatState::InUse);
     }
 }

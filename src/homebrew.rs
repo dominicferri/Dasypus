@@ -695,13 +695,31 @@ fn app_names(artifacts: Option<&Value>) -> Vec<String> {
 }
 
 fn app_paths(artifacts: Option<&Value>) -> Vec<PathBuf> {
-    array(artifacts)
-        .iter()
-        .filter(|artifact| artifact.get("app").is_some())
-        .filter_map(|artifact| text(artifact, "target"))
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .collect()
+    let mut paths = Vec::new();
+    for artifact in array(artifacts) {
+        let Some(apps) = artifact.get("app") else {
+            continue;
+        };
+        if let Some(apps) = apps.as_array() {
+            for app in apps {
+                if let Some(target) = text(app, "target") {
+                    let path = PathBuf::from(target);
+                    if path.is_absolute() {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        if let Some(target) = text(artifact, "target") {
+            let path = PathBuf::from(target);
+            if path.is_absolute() {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn directive_values(value: &Value) -> Option<Vec<String>> {
@@ -3018,6 +3036,22 @@ mod tests {
         assert!(find_trusted_brew_in(&none, mine)
             .unwrap_err()
             .starts_with("Dasypus looks for brew in"));
+    }
+
+    #[test]
+    fn app_paths_reads_nested_target_inside_app_array() {
+        let artifacts = serde_json::json!([
+            {
+                "app": [
+                    "Source.app",
+                    { "target": "/Applications/Subdir/Target.app" }
+                ]
+            }
+        ]);
+        assert_eq!(
+            app_paths(Some(&artifacts)),
+            vec![PathBuf::from("/Applications/Subdir/Target.app")]
+        );
     }
 
     #[test]
