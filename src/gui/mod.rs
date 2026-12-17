@@ -161,6 +161,7 @@ impl Dasypus {
             return;
         }
         let typing = ctx.memory(|memory| memory.focused().is_some());
+        let popup_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|input| {
             for (index, key) in [
                 Key::Num1,
@@ -184,7 +185,7 @@ impl Dasypus {
             if input.consume_key(Modifiers::COMMAND, Key::R) {
                 self.state.scan(self.state.section);
             }
-            if input.consume_key(Modifiers::NONE, Key::Escape) {
+            if !popup_open && input.consume_key(Modifiers::NONE, Key::Escape) {
                 let storage_open = self.storage_focus.is_some()
                     && matches!(self.state.section, Section::Overview | Section::Storage);
                 if storage_open {
@@ -776,8 +777,28 @@ impl Dasypus {
                                     }
                                     _ => "Check contents",
                                 };
-                                ui.label(RichText::new(label).font(medium(13.0)).color(ORE))
-                                    .on_hover_text(warning);
+                                let chip = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(label)
+                                                .font(medium(13.0))
+                                                .color(ORE)
+                                                .underline(),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Click to see why");
+                                if chip.clicked() {
+                                    focus = Some(index);
+                                }
+                                egui::Popup::from_toggle_button_response(&chip)
+                                    .width(280.0)
+                                    .show(|ui| {
+                                        ui.label(warning);
+                                        ui.add_space(6.0);
+                                        ui.label("Leave the folder unchecked to keep it.");
+                                    });
                             } else {
                                 ui.label(RichText::new(third_text).color(silt(ui)));
                             }
@@ -4838,6 +4859,45 @@ mod tests {
     }
 
     #[test]
+    fn warning_chip_click_explains_without_selecting() {
+        let home =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-warning-chip");
+        let browser = "Library/Caches/camoufox-mcp-260-b39/Camoufox.app/Contents/MacOS/camoufox";
+        plant(&home, &[(browser, 15_000)]);
+        let mut harness = harness(home);
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        settle(&mut harness);
+        let why = "Moving this folder removes the Camoufox browser.";
+        let keep = "Leave the folder unchecked to keep it.";
+        assert_eq!(harness.query_all_by_label(keep).count(), 0);
+        let chip = harness
+            .get_by_role_and_label(egui::Role::Button, "May break tools")
+            .rect();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "May break tools")
+            .click();
+        harness.run_steps(3);
+        let below_chip = |rect: Rect| rect.top() >= chip.bottom() && rect.left() < chip.right();
+        assert!(harness
+            .query_all_by_label_contains(why)
+            .any(|node| below_chip(node.rect())));
+        assert!(below_chip(harness.get_by_label(keep).rect()));
+        harness.get_by_label("What can stop working");
+        assert_eq!(harness.state().state.focus_index(), Some(0));
+        assert!(!harness.state().state.is_selected(0));
+        shot(&mut harness, "warning-chip-open");
+        harness.key_press(Key::Escape);
+        harness.run_steps(3);
+        assert_eq!(harness.query_all_by_label(keep).count(), 0);
+        assert!(!harness
+            .query_all_by_label_contains(why)
+            .any(|node| below_chip(node.rect())));
+        harness.get_by_label("What can stop working");
+        assert!(!harness.state().state.is_selected(0));
+    }
+
+    #[test]
     fn ai_app_data_requires_individual_selection_and_a_warning() {
         let home = fixture_home();
         let mut harness = harness(home.clone());
@@ -4853,7 +4913,14 @@ mod tests {
         ))));
         harness.state_mut().state.inject_ai(prune, vec![data]);
         nav(&mut harness, "AI leftovers");
-        harness.get_by_label("Check app data");
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Check app data")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Leave the folder unchecked to keep it.");
+        assert!(!harness.state().state.is_selected(0));
+        harness.key_press(Key::Escape);
+        harness.run_steps(3);
         harness.state_mut().state.toggle_all(&[0]);
         assert!(!harness.state().state.is_selected(0));
         harness
