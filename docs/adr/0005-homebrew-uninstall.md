@@ -74,7 +74,7 @@ Moving a keg or a Caskroom folder to the Trash leaves some things pointing at fi
 
 - An uninstall cannot be undone from the Trash. The dialog says so, and the Activity log records each command, its exit status and brew's output.
 - A script can need a formula that no Homebrew record names. That formula can be offered if it is a large leaf and not on the list. The list is the place to add it.
-- Casks that need an administrator password to uninstall fail without one, because brew runs with no terminal. The failure is shown in the Activity log and the other commands still run.
+- Casks that need an administrator password to uninstall get it from Dasypus's password dialog or Touch ID through `SUDO_ASKPASS` (see [ADR-0012](0012-launch-lock-and-admin-prompts.md)). If you cancel, the command fails, the failure is shown in the Activity log and the other commands still run.
 - An app that was renamed or moved outside its recorded path and the app folders counts as missing, so its cask can be listed. The row's detail says so, and `brew uninstall --cask` removes the rest of the cask.
 - One unreadable item anywhere blocks every formula, cask and tap until it is fixed. Cleanup stays available because it is checked by its own dry run.
 - A formula with more than one version in the Cellar counts as removed only when its whole keg folder is gone.

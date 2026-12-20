@@ -85,7 +85,9 @@ The app is built for Apple silicon only.
 
 - **Every item is checked again right before it moves.** Its path must still match the place and shape the scan found, and the file must be the same one. Dasypus skips and reports any item that changed.
 
-- **It never runs as root and never quits an app on its own.** It runs no privileged commands. The only processes it stops are the ones you pick with Quit in AI leftovers, after two confirmations. Close an app before removing its caches or uninstalling it.
+- **It asks for Touch ID or your password at launch.** This lock only confirms that it is you; it gives Dasypus no extra rights. When macOS has not given Dasypus Full Disk Access, Overview says so and opens the right page in System Settings. Only you can turn it on there.
+
+- **It never runs as root and never quits an app on its own.** It runs no privileged commands. When a Homebrew uninstall needs `sudo`, Dasypus asks for your password or Touch ID for brew and does not keep it. The only processes it stops are the ones you pick with Quit in AI leftovers, after two confirmations. Close an app before removing its caches or uninstalling it.
 
 [docs/safety.md](docs/safety.md) lists every guard behind these promises, for each kind of item.
 
@@ -243,7 +245,7 @@ Dasypus was named MacCleanUp before version 0.8.0.
 
 [Mole](https://github.com/tw93/Mole) 1.74.0 (GPL-3.0) supplied the behavior and safety requirements reviewed for this independent implementation. No Mole code is included, and no Mole scripts or binaries are bundled or invoked.
 
-Version 0.9.2 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, Touch ID, update, or administrator-only workflows.
+Version 0.9.2 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, update, or administrator-only workflows. Touch ID guards only the launch, and the password prompt serves only `sudo` for brew.
 
 ## License
 

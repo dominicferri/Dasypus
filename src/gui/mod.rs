@@ -49,6 +49,10 @@ impl Dasypus {
         }
     }
 
+    pub fn show_full_disk_banner_if_refused(&mut self) {
+        self.state.show_full_disk_banner_if_refused();
+    }
+
     /// Draws one frame. Separate from `eframe::App` so tests can drive it.
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -318,8 +322,54 @@ impl Dasypus {
         }
     }
 
+    fn full_disk_banner(&mut self, ui: &mut Ui) {
+        let mut open = false;
+        let mut check = false;
+        let mut close = false;
+        egui::Frame::new()
+            .fill(SEAM)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Dasypus does not have Full Disk Access.")
+                        .font(medium(15.0))
+                        .color(ORE),
+                );
+                ui.label("macOS keeps Mail, Messages, device backups, the Trash and some Library folders from Dasypus, so their sizes are left out. Turn on Dasypus under Full Disk Access in System Settings, Privacy & Security. Only you can turn it on there.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    open = ui.button("Open Full Disk Access settings").clicked();
+                    check = ui.button("Check again").clicked();
+                    close = ui.button("Not now").clicked();
+                });
+            });
+        ui.add_space(12.0);
+        if open {
+            if let Err(error) = run_open(
+                Path::new(OPEN),
+                &[std::ffi::OsStr::new(FULL_DISK_ACCESS_SETTINGS)],
+            ) {
+                self.state.set_message(
+                    state::MessageKind::Error,
+                    format!("System Settings did not open: {error}. Open it from the Apple menu."),
+                );
+            }
+        }
+        if check {
+            self.state.check_full_disk_access();
+        }
+        if close {
+            self.state.full_disk_banner = false;
+        }
+    }
+
     fn overview(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Overview);
+        if self.state.full_disk_banner {
+            self.full_disk_banner(ui);
+        }
         let state = &self.state;
         let clean: u64 = state.clean_items.iter().map(|item| item.bytes).sum();
         let installers: u64 = state.installer_items.iter().map(|item| item.bytes).sum();
@@ -4027,6 +4077,8 @@ fn selection_action(section: Section, count: usize) -> String {
 }
 
 const OPEN: &str = "/usr/bin/open";
+const FULL_DISK_ACCESS_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
 fn open_in_finder(path: &Path) -> std::io::Result<()> {
     run_open(Path::new(OPEN), &[path.as_os_str()])
@@ -4109,7 +4161,27 @@ mod tests {
         harness.get_by_label("Find installers");
         harness.get_by_label("Review caches");
         assert!(!harness.state().state.is_loaded(Section::Installers));
+        assert!(harness
+            .query_by_label_contains("does not have Full Disk Access")
+            .is_none());
         shot(&mut harness, "overview");
+    }
+
+    #[test]
+    fn the_full_disk_banner_offers_settings_and_not_now_closes_it() {
+        let mut harness = harness(fixture_home());
+        harness.state_mut().state.full_disk_banner = true;
+        settle(&mut harness);
+        harness.get_by_label("Dasypus does not have Full Disk Access.");
+        harness.get_by_label("Open Full Disk Access settings");
+        harness.get_by_label("Check again");
+        shot(&mut harness, "full-disk-banner");
+        harness.get_by_label("Not now").click();
+        harness.run_steps(2);
+        assert!(!harness.state().state.full_disk_banner);
+        assert!(harness
+            .query_by_label("Dasypus does not have Full Disk Access.")
+            .is_none());
     }
 
     #[test]

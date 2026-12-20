@@ -4,6 +4,8 @@
 //! Each move checks the item again and refuses one that changed since the scan.
 
 pub mod ai_leftovers;
+/// The Touch ID or password check before the window opens.
+pub mod app_lock;
 /// Groups of identical files in Desktop, Documents, and Downloads, with the oldest copy kept.
 pub mod duplicates;
 pub(crate) mod entries;

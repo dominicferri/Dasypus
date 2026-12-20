@@ -19,7 +19,7 @@ use dasypus::scanner::{
     scan_installers, scan_large_files, DiskTree, ScanResult, LARGE_FILE_AGE, LARGE_FILE_BYTES,
 };
 use dasypus::system::{
-    self, Breakdown, CpuSample, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
+    self, Breakdown, CpuSample, FullDiskAccess, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
 };
 use dasypus::terminal_chats::{scan_terminal_chats, Conversation};
 use dasypus::trash::{
@@ -545,6 +545,8 @@ pub struct State {
     pub busy: Option<Busy>,
     pub confirmation: Option<Confirmation>,
     pub notice: Option<Notice>,
+    pub full_disk_banner: bool,
+    pub privacy_probe: PathBuf,
     pub scan_errors: [Vec<String>; Section::COUNT],
     pub activity: Vec<ActivityEntry>,
     pub path_draft: String,
@@ -615,6 +617,8 @@ impl State {
             busy: None,
             confirmation: None,
             notice: None,
+            full_disk_banner: false,
+            privacy_probe: PathBuf::from(system::PRIVACY_DATABASE),
             scan_errors: Default::default(),
             activity: Vec::new(),
             disk_tree: None,
@@ -652,6 +656,34 @@ impl State {
     }
 
     /// Replaces the status bar message.
+    pub fn show_full_disk_banner_if_refused(&mut self) {
+        self.full_disk_banner =
+            system::full_disk_access(&self.privacy_probe) == FullDiskAccess::Missing;
+    }
+
+    pub fn check_full_disk_access(&mut self) {
+        match system::full_disk_access(&self.privacy_probe) {
+            FullDiskAccess::Missing => self.set_message(
+                MessageKind::Info,
+                "Full Disk Access is still off. Turn on Dasypus in the list, then check again.",
+            ),
+            FullDiskAccess::Granted => {
+                self.full_disk_banner = false;
+                self.set_message(
+                    MessageKind::Info,
+                    "Full Disk Access is on. Measure again to include the protected folders.",
+                );
+            }
+            FullDiskAccess::Unknown => {
+                self.full_disk_banner = false;
+                self.set_message(
+                    MessageKind::Info,
+                    "Dasypus could not check Full Disk Access. System Settings shows whether it is on.",
+                );
+            }
+        }
+    }
+
     pub fn set_message(&mut self, kind: MessageKind, text: impl Into<String>) {
         self.message = StatusMessage {
             text: text.into(),
@@ -3819,5 +3851,71 @@ mod tests {
 
         state.start_scan(Section::Homebrew);
         assert!(!state.loaded[Section::Homebrew.index()]);
+    }
+
+    fn probe_state(name: &str, mode: Option<u32>) -> State {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-scratch")
+            .join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let probe = folder.join("TCC.db");
+        if let Some(mode) = mode {
+            std::fs::write(&probe, b"").unwrap();
+            std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let mut state = State::new(fixture_home(), None);
+        state.privacy_probe = probe;
+        state
+    }
+
+    #[test]
+    fn the_full_disk_banner_shows_at_launch_only_when_macos_refuses_the_probe() {
+        let banner = |name, mode| {
+            let mut state = probe_state(name, mode);
+            assert!(!state.full_disk_banner);
+            state.show_full_disk_banner_if_refused();
+            state.full_disk_banner
+        };
+        assert!(banner("fda-refused", Some(0o000)));
+        assert!(!banner("fda-open", Some(0o600)));
+        assert!(!banner("fda-gone", None));
+    }
+
+    #[test]
+    fn checking_again_keeps_the_banner_until_access_is_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut state = probe_state("fda-check", Some(0o000));
+        state.full_disk_banner = true;
+        state.check_full_disk_access();
+        assert!(state.full_disk_banner);
+        assert!(
+            state.message.text.contains("still off"),
+            "{}",
+            state.message.text
+        );
+
+        let probe = state.privacy_probe.clone();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o600)).unwrap();
+        state.check_full_disk_access();
+        assert!(!state.full_disk_banner);
+        assert!(
+            state.message.text.contains("is on"),
+            "{}",
+            state.message.text
+        );
+    }
+
+    #[test]
+    fn checking_again_without_a_probe_closes_the_banner_and_says_so() {
+        let mut state = probe_state("fda-unknown", None);
+        state.full_disk_banner = true;
+        state.check_full_disk_access();
+        assert!(!state.full_disk_banner);
+        assert!(
+            state.message.text.contains("could not check"),
+            "{}",
+            state.message.text
+        );
     }
 }

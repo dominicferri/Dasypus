@@ -10,7 +10,7 @@ Free space, and a storage bar. At launch the bar shows macOS (the System, Preboo
 
 **Measure your files and more** adds Your files (Desktop, Documents, Downloads, Movies, Music, Public, and Pictures without the Photos library), Developer tools (`~/Library/Developer`, `.cargo`, `.rustup`, `.npm`, and Homebrew, without the caches already listed), iPhone and iPad backups, Mail and Messages, and the Trash. The rest is System Data and other files.
 
-A part that macOS does not let Dasypus read is left out and named under the bar; Full Disk Access includes it. Below the bar, each cleanup area has its total and a button to review it.
+A part that macOS does not let Dasypus read is left out and named under the bar; Full Disk Access includes it. When Dasypus has no Full Disk Access at launch, a banner at the top of Overview says so, with Open Full Disk Access settings, Check again, and Not now. Below the bar, each cleanup area has its total and a button to review it.
 
 Beside the used space, Overview shows how many files and folders the startup disk holds: the System and Data volumes' own count of used entries, links included. In the legend and in the cleanup areas, a measured part shows the files and folders inside it, counted by the same walk that measured its size (each hard-linked file once). macOS, Developer tools, Swap and sleep image, Purgeable, and System Data and other files show no count, and neither does an area where any item was not measured.
 

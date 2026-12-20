@@ -770,9 +770,72 @@ fn sysctl_string(name: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// Whether macOS gives Dasypus Full Disk Access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullDiskAccess {
+    Granted,
+    Missing,
+    /// The probe file is gone or could not be opened for another reason.
+    Unknown,
+}
+
+/// The privacy database of the Mac. macOS lets only apps with Full Disk
+/// Access open it, although its file mode lets everyone read it.
+pub const PRIVACY_DATABASE: &str = "/Library/Application Support/com.apple.TCC/TCC.db";
+
+/// Opens and closes `probe`, normally `PRIVACY_DATABASE`. Nothing is read.
+pub fn full_disk_access(probe: &Path) -> FullDiskAccess {
+    match std::fs::File::open(probe) {
+        Ok(_) => FullDiskAccess::Granted,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            FullDiskAccess::Missing
+        }
+        Err(_) => FullDiskAccess::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::fresh_scratch;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_probe_that_opens_means_access_is_granted() {
+        let file = fresh_scratch("fda-granted").join("TCC.db");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(full_disk_access(&file), FullDiskAccess::Granted);
+    }
+
+    #[test]
+    fn a_probe_that_is_refused_means_access_is_missing() {
+        let file = fresh_scratch("fda-missing").join("TCC.db");
+        std::fs::write(&file, b"").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let access = full_disk_access(&file);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(access, FullDiskAccess::Missing);
+    }
+
+    #[test]
+    fn a_probe_that_is_gone_says_nothing_about_access() {
+        let folder = fresh_scratch("fda-unknown");
+        assert_eq!(
+            full_disk_access(&folder.join("TCC.db")),
+            FullDiskAccess::Unknown
+        );
+    }
+
+    #[test]
+    #[ignore]
+    /// Reads the real Mac. Passes only for a process that has Full Disk
+    /// Access: `cargo test -- --ignored the_real_probe`.
+    fn the_real_probe_opens_for_a_process_with_full_disk_access() {
+        assert_eq!(
+            full_disk_access(Path::new(PRIVACY_DATABASE)),
+            FullDiskAccess::Granted
+        );
+    }
 
     #[test]
     fn cpu_time_rejects_values_that_overflow() {

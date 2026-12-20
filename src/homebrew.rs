@@ -215,6 +215,7 @@ pub trait BrewRunner: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct SystemBrew {
     path: PathBuf,
+    askpass: Option<PathBuf>,
 }
 
 impl SystemBrew {
@@ -222,6 +223,15 @@ impl SystemBrew {
     /// the ownership check, or None.
     pub fn find() -> Option<Self> {
         find_brew().ok()
+    }
+
+    /// When brew runs `sudo`, sudo starts `program` with its prompt to ask
+    /// for the administrator password, unless Touch ID answers first.
+    pub fn with_askpass(self, program: PathBuf) -> Self {
+        Self {
+            askpass: Some(program),
+            ..self
+        }
     }
 
     #[cfg(test)]
@@ -236,7 +246,10 @@ pub fn find_brew() -> Result<SystemBrew, String> {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let paths: Vec<PathBuf> = BREW_PATHS.iter().map(PathBuf::from).collect();
-    find_trusted_brew_in(&paths, uid).map(|path| SystemBrew { path })
+    find_trusted_brew_in(&paths, uid).map(|path| SystemBrew {
+        path,
+        askpass: None,
+    })
 }
 
 fn find_brew_in(paths: &[PathBuf]) -> Option<PathBuf> {
@@ -286,13 +299,49 @@ pub(crate) fn brew_trust_problem(path: &Path, uid: u32) -> Option<String> {
     }
 }
 
-fn brew_command(path: &Path, args: &[String]) -> Command {
+pub const PASSWORD_REASON: &str = "Homebrew needs your administrator password to finish. Dasypus hands it to sudo and does not keep it.";
+
+const PASSWORD_DIALOG: [&str; 3] = [
+    "on run argv",
+    "return text returned of (display dialog (item 1 of argv) default answer \"\" with hidden answer with title \"Dasypus\" with icon caution buttons {\"Cancel\", \"OK\"} default button \"OK\" cancel button \"Cancel\")",
+    "end run",
+];
+
+/// Shows the password dialog with `osascript` and returns what was typed.
+/// `PASSWORD_REASON` goes to the script as an argument, never as script text.
+pub fn ask_password(osascript: &Path) -> Result<String, String> {
+    let mut command = Command::new(osascript);
+    for line in PASSWORD_DIALOG {
+        command.arg("-e").arg(line);
+    }
+    let output = command
+        .arg(PASSWORD_REASON)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("{} did not start: {error}", osascript.display()))?;
+    if !output.status.success() {
+        return Err(
+            "No password was given, so Homebrew did not get administrator rights.".to_string(),
+        );
+    }
+    let mut password =
+        String::from_utf8(output.stdout).map_err(|_| "The password was not text.".to_string())?;
+    if password.ends_with('\n') {
+        password.pop();
+    }
+    Ok(password)
+}
+
+fn brew_command(path: &Path, askpass: Option<&Path>, args: &[String]) -> Command {
     let mut command = Command::new(path);
     command.args(args).env_clear().stdin(Stdio::null());
     for name in PASSED_ENV {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
+    }
+    if let Some(program) = askpass {
+        command.env("SUDO_ASKPASS", program);
     }
     let search_path = if path.starts_with("/usr/local") {
         BREW_PATH_INTEL
@@ -360,7 +409,7 @@ impl BrewRunner for SystemBrew {
                 ..CommandOutput::default()
             };
         }
-        let output = brew_command(&self.path, args).output();
+        let output = brew_command(&self.path, self.askpass.as_deref(), args).output();
         match output {
             Ok(output) => CommandOutput {
                 success: output.status.success(),
@@ -1590,6 +1639,7 @@ mod tests {
     fn brew_that_cannot_start_is_named_with_what_to_do() {
         let brew = SystemBrew {
             path: PathBuf::from("/nonexistent/brew"),
+            askpass: None,
         };
         let mut errors = Vec::new();
         assert!(read(&brew, &["leaves"], &mut errors).is_none());
@@ -2223,7 +2273,7 @@ mod tests {
             args(&["untap", "--", "exoscale/tap"]),
             args(&["cleanup"]),
         ] {
-            let command = brew_command(Path::new("/opt/homebrew/bin/brew"), &arguments);
+            let command = brew_command(Path::new("/opt/homebrew/bin/brew"), None, &arguments);
             let envs: Vec<(String, Option<String>)> = command
                 .get_envs()
                 .map(|(key, value)| {
@@ -2248,12 +2298,69 @@ mod tests {
             assert!(!envs
                 .iter()
                 .any(|(key, value)| key == "HOMEBREW_DEVELOPER" && value.is_some()));
+            assert!(!envs.iter().any(|(key, _)| key == "SUDO_ASKPASS"));
             let passed: Vec<String> = command
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             assert_eq!(passed, arguments);
         }
+    }
+
+    #[test]
+    fn sudo_gets_the_askpass_program_only_when_one_is_set() {
+        let askpass = Path::new("/Applications/Dasypus.app/Contents/MacOS/Dasypus");
+        let command = brew_command(
+            Path::new("/opt/homebrew/bin/brew"),
+            Some(askpass),
+            &["uninstall".to_string()],
+        );
+        let value = command
+            .get_envs()
+            .find(|(key, _)| *key == "SUDO_ASKPASS")
+            .and_then(|(_, value)| value);
+        assert_eq!(value, Some(askpass.as_os_str()));
+
+        let brew = SystemBrew {
+            path: PathBuf::from("/opt/homebrew/bin/brew"),
+            askpass: None,
+        }
+        .with_askpass(askpass.to_path_buf());
+        assert_eq!(brew.askpass.as_deref(), Some(askpass));
+    }
+
+    fn fake_osascript(name: &str, body: &str) -> PathBuf {
+        let script = scratch(name).join("osascript");
+        fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[test]
+    fn the_password_comes_back_without_the_newline_and_the_reason_is_an_argument() {
+        assert!(!PASSWORD_REASON.contains('\''));
+        let script = fake_osascript(
+            "askpass-typed",
+            &format!(
+                "[ $# = 7 ] && [ \"$1\" = -e ] && [ \"$2\" = 'on run argv' ] && [ \"$7\" = '{PASSWORD_REASON}' ] && printf 'pa ss\\n'"
+            ),
+        );
+        assert_eq!(ask_password(&script), Ok("pa ss".to_string()));
+        let wrong = fake_osascript("askpass-wrong", "[ \"$7\" = 'other' ] && printf 'x\\n'");
+        assert!(ask_password(&wrong).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_or_missing_dialog_gives_no_password() {
+        let cancelled = fake_osascript("askpass-cancel", "echo 'User canceled.' >&2; exit 1");
+        assert!(ask_password(&cancelled)
+            .unwrap_err()
+            .contains("No password was given"));
+        let missing = ask_password(Path::new("/nonexistent/osascript")).unwrap_err();
+        assert!(
+            missing.starts_with("/nonexistent/osascript did not start"),
+            "{missing}"
+        );
     }
 
     #[test]
@@ -2290,6 +2397,7 @@ mod tests {
         fs::write(base.join("bin/brew"), "").unwrap();
         let brew = SystemBrew {
             path: base.join("bin/brew"),
+            askpass: None,
         };
         assert!(brew_env_files(brew.path()).contains(&file));
         let output = brew.run(&args(&["--version"]));
@@ -2839,8 +2947,21 @@ mod tests {
         let script = base.join("bin/brew");
         fs::write(&script, "#!/bin/sh\n/usr/bin/env\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let output = SystemBrew { path: script }.run(&args(&["--version"]));
+        let brew = SystemBrew {
+            path: script,
+            askpass: None,
+        };
+        let output = brew.run(&args(&["--version"]));
         assert!(output.success, "{}", output.stderr);
+        let asked = brew
+            .with_askpass(PathBuf::from(
+                "/Applications/Dasypus.app/Contents/MacOS/Dasypus",
+            ))
+            .run(&args(&["--version"]));
+        assert!(asked
+            .stdout
+            .lines()
+            .any(|line| line == "SUDO_ASKPASS=/Applications/Dasypus.app/Contents/MacOS/Dasypus"));
         let keys: Vec<&str> = output
             .stdout
             .lines()
