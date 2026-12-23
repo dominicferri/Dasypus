@@ -170,7 +170,7 @@ fn trash_apps_with(
     let retained: HashSet<_> = apps
         .iter()
         .filter(|app| !moved.contains(&app.path))
-        .filter_map(|app| app.bundle_id.as_deref())
+        .filter_map(data_owner)
         .collect();
     let mut held_related = Vec::new();
     let mut scheduled = HashSet::new();
@@ -178,7 +178,7 @@ fn trash_apps_with(
         let Some(bundle_id) = app.bundle_id.as_deref() else {
             continue;
         };
-        if retained.contains(bundle_id) {
+        if data_owner(app).is_some_and(|owner| retained.contains(&owner)) {
             result.notes.push(format!(
                 "Kept caches and app data for {bundle_id}: another installed copy uses them."
             ));
@@ -361,8 +361,14 @@ fn disk_refusal(item: &DiskItem, analyzed_root: &Path, home: &Path) -> Option<St
 }
 
 fn has_unselected_sibling(apps: &[AppItem], app: &AppItem) -> bool {
-    apps.iter()
-        .any(|other| !other.selected && other.path != app.path && other.bundle_id == app.bundle_id)
+    apps.iter().any(|other| {
+        !other.selected && other.path != app.path && data_owner(other) == data_owner(app)
+    })
+}
+
+/// The bundle ID as macOS compares it in a file name: without letter case.
+fn data_owner(app: &AppItem) -> Option<String> {
+    app.bundle_id.as_deref().map(str::to_lowercase)
 }
 
 trait Mover {
@@ -837,6 +843,44 @@ mod tests {
     }
 
     #[test]
+    fn data_stays_while_a_copy_with_other_letter_case_in_its_bundle_id_is_installed() {
+        let home = fresh_scratch("bundle-id-case");
+        fs::create_dir_all(home.join("Applications/Copy")).unwrap();
+        fs::create_dir_all(home.join("Library/Caches")).unwrap();
+        let cache = home.join("Library/Caches/com.example.alpha");
+        fs::write(&cache, "shared").unwrap();
+        let app = |folder: &str, bundle_id: &str, selected: bool| {
+            let path = home.join(folder).join("Alpha.app");
+            fs::create_dir(&path).unwrap();
+            AppItem {
+                name: "Alpha".to_string(),
+                bundle_id: Some(bundle_id.to_string()),
+                identity: item_identity(&path),
+                path,
+                selected,
+                related: vec![RelatedPath {
+                    identity: item_identity(&cache),
+                    path: cache.clone(),
+                    bytes: 6,
+                }],
+                ..AppItem::default()
+            }
+        };
+        let apps = [
+            app("Applications", "com.example.alpha", true),
+            app("Applications/Copy", "com.Example.Alpha", false),
+        ];
+        let mut mover = FakeMover::new(&home);
+        let result = trash_apps_with(&apps, &home, None, &mut mover);
+        assert_eq!(result.moved_paths, [apps[0].path.clone()]);
+        assert_eq!(
+            result.notes,
+            ["Kept caches and app data for com.example.alpha: another installed copy uses them."]
+        );
+        assert!(cache.exists());
+    }
+
+    #[test]
     fn refused_disk_items_go_to_finder_together() {
         let home = fresh_scratch("finder-disk");
         let folder = home.join("analyzed");
@@ -1077,32 +1121,46 @@ mod tests {
 
         let mut copy = app.clone();
         copy.path = home.join("Applications/Copy/Example.app");
-        let related = related_app_data(&[app.clone(), copy], &app);
+        let related = related_app_data(&[app.clone(), copy.clone()], &app);
         assert!(related.kept_shared);
+        assert!(related.paths.is_empty());
+
+        copy.bundle_id = Some("com.Example.Alpha".to_string());
+        let related = related_app_data(&[app.clone(), copy], &app);
+        assert!(related.kept_shared, "~/Library ignores letter case");
         assert!(related.paths.is_empty());
     }
 
     #[test]
     fn analyzer_refuses_non_child_paths() {
+        let home = fresh_scratch("disk-non-child");
+        let folder = home.join("analyzed");
+        fs::create_dir(&folder).unwrap();
+        let path = home.join("elsewhere.bin");
+        fs::write(&path, "kept").unwrap();
         let item = DiskItem {
-            name: "hosts".to_string(),
-            path: PathBuf::from("/etc/hosts"),
-            bytes: 1,
+            name: "elsewhere.bin".to_string(),
+            identity: item_identity(&path),
+            path,
+            bytes: 4,
             is_directory: false,
             complete: true,
-            identity: None,
             modified: None,
             selected: true,
             protected: false,
             nested: Vec::new(),
         };
-        let result = trash_disk_items(
-            std::slice::from_ref(&item),
-            Path::new("/tmp"),
-            Path::new("/tmp"),
+        let mut mover = FakeMover::new(&home);
+        let result = trash_disk_items_with(std::slice::from_ref(&item), &folder, &home, &mut mover);
+        assert_eq!(
+            result.failures,
+            [format!(
+                "{}: path changed or is outside the analyzed folder",
+                item.path.display()
+            )]
         );
-        assert_eq!(result.moved, 0);
-        assert_eq!(result.failures.len(), 1);
+        assert_eq!((result.moved, mover.thrown), (0, 0));
+        assert!(mover.requests.is_empty());
         assert!(item.path.exists());
     }
 
