@@ -36,6 +36,7 @@ pub struct Dasypus {
     arrow_row: Option<usize>,
     was_typing: bool,
     in_sidebar: bool,
+    sidebar_shown: Option<(Section, f32)>,
     initialized: bool,
     order: Vec<usize>,
     storage_focus: Option<Part>,
@@ -50,6 +51,7 @@ impl Dasypus {
             arrow_row: None,
             was_typing: false,
             in_sidebar: false,
+            sidebar_shown: None,
             initialized: false,
             order: Vec::new(),
             storage_focus: None,
@@ -263,9 +265,13 @@ impl Dasypus {
                 .color(silt(ui)),
         );
         ui.add_space(14.0);
+        let height = ui.available_height() - NAVIGATION_FOOTER;
+        let shown = Some((self.state.section, height));
+        let moved = self.sidebar_shown != shown;
+        self.sidebar_shown = shown;
         egui::ScrollArea::vertical()
             .id_salt("navigation_rows")
-            .max_height(ui.available_height() - NAVIGATION_FOOTER)
+            .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 self.in_sidebar = false;
@@ -278,6 +284,9 @@ impl Dasypus {
                     let hint = self.nav_hint(section);
                     let active = self.state.section == section;
                     let row = nav_row(ui, section.spec().title, &hint, active);
+                    if (active && moved) || row.gained_focus() {
+                        row.scroll_to_me(None);
+                    }
                     self.in_sidebar |= row.has_focus();
                     if row.clicked() {
                         self.state.select_section(section);
@@ -740,6 +749,11 @@ impl Dasypus {
         let third = section.spec().third.header();
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
+        let [name_width, third_width, size_width, changed_width] = if ui.available_width() < 560.0 {
+            [96.0, 140.0, 70.0, 96.0]
+        } else {
+            [160.0, 150.0, 86.0, 104.0]
+        };
         egui::Frame::new().fill(rows).show(ui, |ui| {
             following(TableBuilder::new(ui), self.arrow_row)
                 .id_salt(section.index())
@@ -747,10 +761,10 @@ impl Dasypus {
                 .sense(Sense::CLICK)
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(Column::exact(28.0))
-                .column(Column::remainder().at_least(160.0).clip(true))
-                .column(Column::exact(150.0).clip(true))
-                .column(Column::exact(86.0))
-                .column(Column::exact(104.0))
+                .column(Column::remainder().at_least(name_width).clip(true))
+                .column(Column::exact(third_width).clip(true))
+                .column(Column::exact(size_width))
+                .column(Column::exact(changed_width))
                 .header(28.0, |mut header| {
                     header.col(|ui| {
                         if section == Section::AiLeftovers {
@@ -1798,6 +1812,11 @@ impl Dasypus {
         let mut focus = None;
         let focused = self.state.focus_index();
         let rows = self.surface.fills().rows;
+        let kind_width = if ui.available_width() < 600.0 {
+            180.0
+        } else {
+            300.0
+        };
         let items = &self.state.homebrew;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for group in Group::ALL {
@@ -1822,7 +1841,7 @@ impl Dasypus {
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
                         .column(Column::remainder().at_least(160.0).clip(true))
-                        .column(Column::exact(300.0).clip(true))
+                        .column(Column::exact(kind_width).clip(true))
                         .column(Column::exact(86.0))
                         .body(|body| {
                             body.rows(30.0, indices.len(), |mut row| {
@@ -1973,6 +1992,7 @@ impl Dasypus {
         let mut reveal = None;
         let focused = self.state.focus_index();
         let rows = self.surface.fills().rows;
+        let shows_project = ui.available_width() >= 620.0;
         let mut all = ticked(&visible);
         if tick_box(
             ui,
@@ -2015,17 +2035,20 @@ impl Dasypus {
                 });
                 ui.add_space(4.0);
                 egui::Frame::new().fill(rows).show(ui, |ui| {
-                    TableBuilder::new(ui)
+                    let mut table = TableBuilder::new(ui)
                         .id_salt(("chats", tool))
                         .vscroll(false)
                         .sense(Sense::CLICK)
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
-                        .column(Column::remainder().at_least(120.0).clip(true))
-                        .column(Column::exact(130.0).clip(true))
-                        .column(Column::exact(92.0))
-                        .column(Column::exact(76.0))
-                        .column(Column::exact(112.0))
+                        .column(Column::remainder().at_least(120.0).clip(true));
+                    if shows_project {
+                        table = table.column(Column::exact(130.0).clip(true));
+                    }
+                    table
+                        .column(Column::exact(96.0))
+                        .column(Column::exact(58.0))
+                        .column(Column::exact(120.0))
                         .body(|body| {
                             body.rows(30.0, indices.len(), |mut row| {
                                 let index = indices[row.index()];
@@ -2067,9 +2090,11 @@ impl Dasypus {
                                         );
                                     }
                                 });
-                                row.col(|ui| {
-                                    ui.label(RichText::new(&chat.project).color(silt(ui)));
-                                });
+                                if shows_project {
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(&chat.project).color(silt(ui)));
+                                    });
+                                }
                                 row.col(|ui| {
                                     ui.label(RichText::new(age(chat.changed)).color(silt(ui)));
                                 });
@@ -2701,7 +2726,13 @@ impl Dasypus {
         let mut toggle_data = false;
         let mut prune = false;
         let mut quit: Option<(Vec<i32>, QuitSignal)> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| match state.section {
+        let buttons = if state.section == Section::Disk {
+            DISK_BUTTONS
+        } else {
+            0.0
+        };
+        let facts = egui::ScrollArea::vertical().max_height(ui.available_height() - buttons);
+        facts.show(ui, |ui| match state.section {
             section if section.spec().clean_items => {
                 let item = &state.items(section).expect("list section")[index];
                 let shown = if section == Section::Clean {
@@ -3762,6 +3793,7 @@ fn draw_nested<'a>(
 }
 
 const NAVIGATION_FOOTER: f32 = 56.0;
+const DISK_BUTTONS: f32 = 98.0;
 const BAR_HEIGHT: f32 = 24.0;
 const BAR_GAP: f32 = 2.0;
 
@@ -5164,10 +5196,256 @@ mod tests {
         assert_eq!(unnamed, []);
     }
 
+    fn smallest_window() -> Harness<'static, Dasypus> {
+        let mut harness = harness(fixture_home());
+        harness.set_size(Vec2::new(980.0, 620.0));
+        settle(&mut harness);
+        harness
+    }
+
+    fn status_bar_top(harness: &Harness<'static, Dasypus>) -> f32 {
+        const TEST_MARGIN: f32 = 8.0;
+        harness.ctx.content_rect().bottom() - TEST_MARGIN - 34.0
+    }
+
+    #[test]
+    fn the_disk_map_buttons_stay_above_the_status_bar_in_the_smallest_window() {
+        let mut harness = smallest_window();
+        harness.state_mut().state.select_section(Section::Disk);
+        harness.state_mut().state.open_home();
+        settle(&mut harness);
+        let name = "Quarterly planning archive with exported meeting recordings and transcripts";
+        let state = &mut harness.state_mut().state;
+        let folder = &mut state.disk_items[0];
+        folder.name = name.to_string();
+        folder.path = fixture_home()
+            .join("Library/Application Support")
+            .join(name);
+        folder.is_directory = true;
+        folder.protected = true;
+        state.set_focus(0);
+        harness.run_steps(3);
+        shot(&mut harness, "smallest-disk");
+        for label in ["Open folder", "Move this item to Trash…"] {
+            let button = harness.get_by_label(label).rect();
+            let panel_margin = 22.0;
+            assert!(
+                button.bottom() <= status_bar_top(&harness) - panel_margin,
+                "{label}: {button:?}"
+            );
+        }
+    }
+
+    fn sidebar_shows(harness: &Harness<'static, Dasypus>, title: &str) -> bool {
+        let footer = harness.get_by_label_contains("Items move to Trash, or Homebrew items");
+        harness
+            .query_by_role_and_label(egui::Role::Button, title)
+            .is_some_and(|row| {
+                let rect = row.rect();
+                rect.top() >= 110.0 && rect.bottom() <= footer.rect().top()
+            })
+    }
+
+    #[test]
+    fn the_sidebar_scrolls_to_the_open_page_in_the_smallest_window() {
+        let mut harness = smallest_window();
+        assert!(sidebar_shows(&harness, "Overview"));
+        assert!(!sidebar_shows(&harness, "Activity"));
+        harness.state_mut().state.select_section(Section::Activity);
+        harness.run_steps(30);
+        shot(&mut harness, "smallest-sidebar");
+        assert!(sidebar_shows(&harness, "Activity"));
+    }
+
+    #[test]
+    fn the_sidebar_keeps_the_open_page_in_view_when_the_window_shrinks() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Activity");
+        harness.set_size(Vec2::new(980.0, 620.0));
+        harness.run_steps(30);
+        assert!(sidebar_shows(&harness, "Activity"));
+    }
+
+    #[test]
+    fn the_sidebar_scrolls_to_the_row_that_gets_the_keyboard_focus() {
+        let mut harness = smallest_window();
+        tab_to(&mut harness, "Activity");
+        harness.run_steps(30);
+        assert!(sidebar_shows(&harness, "Activity"));
+    }
+
+    #[derive(Debug)]
+    struct PageText {
+        text: String,
+        in_full: bool,
+    }
+
+    fn page_texts(harness: &Harness<'static, Dasypus>) -> Vec<PageText> {
+        fn collect(shape: &egui::Shape, clip: Rect, texts: &mut Vec<(PageText, Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| collect(shape, clip, texts));
+                }
+                egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                    let rect = text.visual_bounding_rect();
+                    let page_text = PageText {
+                        text: text.galley.text().to_string(),
+                        in_full: !text.galley.elided && rect.right() <= clip.right(),
+                    };
+                    texts.push((page_text, rect.intersect(clip).shrink(1.0)));
+                }
+                _ => {}
+            }
+        }
+        const SIDE_PANEL: f32 = 222.0;
+        let page = harness.ctx.content_rect().shrink2(Vec2::X * SIDE_PANEL);
+        let mut texts = Vec::new();
+        for clipped in &harness.output().shapes {
+            collect(&clipped.shape, clipped.clip_rect, &mut texts);
+        }
+        texts.retain(|(_, visible)| visible.is_positive() && page.contains_rect(*visible));
+        for index in 0..texts.len() {
+            let (_, visible) = texts[index];
+            if texts[index + 1..]
+                .iter()
+                .any(|(_, over)| over.intersects(visible))
+            {
+                texts[index].0.in_full = false;
+            }
+        }
+        texts.into_iter().map(|(text, _)| text).collect()
+    }
+
+    fn assert_page_shows_in_full(harness: &Harness<'static, Dasypus>, expected: &[&str]) {
+        let page = page_texts(harness);
+        for expected in expected {
+            let mut copies = page.iter().filter(|text| text.text == *expected).peekable();
+            assert!(copies.peek().is_some(), "{expected} is not drawn: {page:?}");
+            assert!(copies.all(|text| text.in_full), "{expected}: {page:?}");
+        }
+    }
+
+    fn widest_age() -> Option<SystemTime> {
+        let widest = SystemTime::now() - Duration::from_secs(729 * 86_400);
+        assert_eq!(age(Some(widest)), "24 months ago");
+        Some(widest)
+    }
+
+    #[test]
+    fn a_list_shows_every_type_and_date_in_full() {
+        use CleanCategory::*;
+        for size in [Vec2::new(1240.0, 800.0), Vec2::new(980.0, 620.0)] {
+            let mut harness = harness(fixture_home());
+            harness.set_size(size);
+            settle(&mut harness);
+            harness.state_mut().state.select_section(Section::Leftovers);
+            harness.state_mut().state.scan(Section::Leftovers);
+            settle(&mut harness);
+            for categories in [
+                &[
+                    Cache, ToolCache, Log, Temporary, Developer, LaunchItem, Leftover,
+                ][..],
+                &[
+                    AiCache,
+                    AiCacheInUse,
+                    AiAppData,
+                    ContainerData,
+                    VirtualMachine,
+                    Simulator,
+                ],
+            ] {
+                let state = &mut harness.state_mut().state;
+                let template = state.clean_items[0].clone();
+                state.leftover_items = categories
+                    .iter()
+                    .map(|&category| {
+                        let mut item = template.clone();
+                        item.category = category;
+                        item.name = "name".to_string();
+                        item.bytes = 88_800_000;
+                        item.modified = widest_age();
+                        item
+                    })
+                    .collect();
+                harness.run_steps(3);
+                shot(&mut harness, &format!("types-{}", size.x));
+                let page = page_texts(&harness);
+                assert!(page.iter().all(|text| text.in_full), "{size:?}: {page:?}");
+                for column in ["88.8 MB", "24 months ago"] {
+                    let rows = page.iter().filter(|text| text.text == column).count();
+                    assert_eq!(rows, categories.len(), "{size:?}: {column}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_columns_of_a_conversation_fit_the_window() {
+        let mut harness = scanned_chats(&chats_home());
+        for chat in &mut harness.state_mut().state.chats {
+            chat.changed = widest_age();
+            chat.bytes = 88_800_000;
+        }
+        for size in [Vec2::new(1240.0, 800.0), Vec2::new(980.0, 620.0)] {
+            harness.set_size(size);
+            harness.run_steps(3);
+            shot(&mut harness, &format!("chat-columns-{}", size.x));
+            assert_page_shows_in_full(
+                &harness,
+                &[
+                    "Show in Finder",
+                    "In use",
+                    "Conversation cccccccc",
+                    "24 months ago",
+                    "88.8 MB",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn sizes_and_dates_fit_the_smallest_window_on_the_other_pages() {
+        let mut harness = smallest_window();
+        let state = &mut harness.state_mut().state;
+        state.inject_homebrew(
+            Arc::new(state::fake_brew::FakeBrew::default()),
+            state::fake_brew::scan(),
+        );
+        state.select_section(Section::Disk);
+        state.open_home();
+        settle(&mut harness);
+        harness.state_mut().state.scan(Section::Duplicates);
+        settle(&mut harness);
+        duplicate_groups(&mut harness, 3);
+        let state = &mut harness.state_mut().state;
+        for item in &mut state.disk_items {
+            item.modified = widest_age();
+            item.bytes = 88_800_000;
+        }
+        for item in &mut state.homebrew {
+            item.bytes = 88_800_000;
+        }
+        for item in &mut state.duplicate_items {
+            item.modified = widest_age();
+        }
+        let date = state::local_date(widest_age());
+        for (section, expected) in [
+            (Section::Disk, vec!["88.8 MB", "24 months ago"]),
+            (Section::Duplicates, vec![date.as_str(), "Kept"]),
+            (Section::Homebrew, vec!["88.8 MB", "Formula"]),
+        ] {
+            harness.state_mut().state.select_section(section);
+            harness.run_steps(3);
+            shot(&mut harness, &format!("smallest-{section:?}"));
+            assert_page_shows_in_full(&harness, &expected);
+        }
+    }
+
     fn row_is_on_screen(harness: &Harness<'static, Dasypus>, label: &str) -> bool {
         harness.query_by_label(label).is_some_and(|row| {
             let rect = row.rect();
-            rect.top() >= 100.0 && rect.bottom() <= 800.0 - 34.0
+            rect.top() >= 100.0 && rect.bottom() <= status_bar_top(harness)
         })
     }
 
@@ -5360,10 +5638,7 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(harness.state().visible_order(), [0, 2, 1]);
         assert!(
-            harness
-                .query_all_by_label("Startup item, program gone")
-                .count()
-                >= 2,
+            harness.query_all_by_label("Broken startup item").count() >= 2,
             "row and details panel name the kind"
         );
         assert_eq!(harness.query_all_by_label("Possible leftover").count(), 2);

@@ -126,7 +126,7 @@ impl CleanCategory {
             Self::Installer => "Installer",
             Self::LargeFile => "Large file",
             Self::BuildFolder => "Build folder",
-            Self::LaunchItem => "Startup item, program gone",
+            Self::LaunchItem => "Broken startup item",
             Self::Leftover => "Possible leftover",
             Self::AiCache => "AI tool cache",
             Self::AiCacheInUse => "AI tool cache, in use",
