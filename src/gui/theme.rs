@@ -175,7 +175,7 @@ pub fn install(ctx: &egui::Context, surface: Surface) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn luminance(color: [f32; 3]) -> f32 {
@@ -196,7 +196,7 @@ mod tests {
         [r, g, b].map(|channel| alpha * f32::from(channel) + (1.0 - alpha) * backdrop)
     }
 
-    fn contrast(text: Color32, background: [f32; 3]) -> f32 {
+    pub fn contrast(text: Color32, background: [f32; 3]) -> f32 {
         let text = luminance([text.r(), text.g(), text.b()].map(f32::from));
         let background = luminance(background);
         (text.max(background) + 0.05) / (text.min(background) + 0.05)
@@ -229,7 +229,7 @@ mod tests {
         assert!(luminance(rgb(FROSTED_SILT)) > luminance(rgb(SILT)));
     }
 
-    fn rgb(color: Color32) -> [f32; 3] {
+    pub fn rgb(color: Color32) -> [f32; 3] {
         [color.r(), color.g(), color.b()].map(f32::from)
     }
 

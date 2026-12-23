@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use theme::{
     condensed, medium, Surface, BEDROCK, CHALK, DIVIDER, EDGE, FLARE, HEADLAMP, ORE, RIDGE, SEAM,
-    SHALE, STRATA, TITLE_STRIP, WELL, WINDOW_CORNER,
+    SHALE, SILT, STRATA, TITLE_STRIP, WELL, WINDOW_CORNER,
 };
 
 const SCANNING: &str = "Scanning…";
@@ -35,6 +35,7 @@ pub struct Dasypus {
     focus_cancel: bool,
     arrow_row: Option<usize>,
     was_typing: bool,
+    in_sidebar: bool,
     initialized: bool,
     order: Vec<usize>,
     storage_focus: Option<Part>,
@@ -48,6 +49,7 @@ impl Dasypus {
             focus_cancel: false,
             arrow_row: None,
             was_typing: false,
+            in_sidebar: false,
             initialized: false,
             order: Vec::new(),
             storage_focus: None,
@@ -81,7 +83,7 @@ impl Dasypus {
         let strip = ui.interact(
             title_strip,
             Id::unique("title_strip"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         );
         if strip.double_clicked() {
             let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
@@ -172,7 +174,7 @@ impl Dasypus {
         if self.state.confirmation.is_some() || self.state.notice.is_some() {
             return;
         }
-        let typing = ctx.memory(|memory| memory.focused().is_some());
+        let typing = ctx.text_edit_focused();
         let popup_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|input| {
             for (index, key) in [
@@ -209,7 +211,7 @@ impl Dasypus {
             }
         });
         let order = match self.state.section {
-            _ if typing => return,
+            _ if typing || self.in_sidebar => return,
             Section::Disk => (0..self.state.disk_items.len()).collect(),
             section if section.spec().list => self.visible_order(),
             _ => return,
@@ -221,13 +223,17 @@ impl Dasypus {
             .state
             .focus_index()
             .and_then(|focus| order.iter().position(|&index| index == focus));
+        let control = ctx.memory(|memory| memory.focused());
         let (down, up, space) = ctx.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::ArrowDown),
                 input.consume_key(Modifiers::NONE, Key::ArrowUp),
-                input.consume_key(Modifiers::NONE, Key::Space),
+                control.is_none() && input.consume_key(Modifiers::NONE, Key::Space),
             )
         });
+        if let Some(control) = control.filter(|_| down || up) {
+            ctx.memory_mut(|memory| memory.surrender_focus(control));
+        }
         if down {
             let next = position.map_or(0, |position| (position + 1).min(order.len() - 1));
             self.state.set_focus(order[next]);
@@ -262,6 +268,7 @@ impl Dasypus {
             .max_height(ui.available_height() - NAVIGATION_FOOTER)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                self.in_sidebar = false;
                 for section in Section::ALL {
                     if section == Section::Status {
                         ui.add_space(10.0);
@@ -269,14 +276,10 @@ impl Dasypus {
                         ui.add_space(6.0);
                     }
                     let hint = self.nav_hint(section);
-                    if nav_row(
-                        ui,
-                        section.spec().title,
-                        &hint,
-                        self.state.section == section,
-                    )
-                    .clicked()
-                    {
+                    let active = self.state.section == section;
+                    let row = nav_row(ui, section.spec().title, &hint, active);
+                    self.in_sidebar |= row.has_focus();
+                    if row.clicked() {
                         self.state.select_section(section);
                     }
                 }
@@ -741,7 +744,7 @@ impl Dasypus {
             following(TableBuilder::new(ui), self.arrow_row)
                 .id_salt(section.index())
                 .striped(false)
-                .sense(Sense::click())
+                .sense(Sense::CLICK)
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(Column::exact(28.0))
                 .column(Column::remainder().at_least(160.0).clip(true))
@@ -754,19 +757,19 @@ impl Dasypus {
                             return;
                         }
                         let mut all = all_selected;
-                        if ui
-                            .add_enabled(
-                                !bulk.is_empty(),
-                                egui::Checkbox::without_text(&mut all)
-                                    .indeterminate(selected > 0 && !all_selected),
-                            )
-                            .on_hover_text(if section == Section::Clean {
-                                "Select or clear items without warnings"
-                            } else {
-                                "Select or clear all shown"
-                            })
-                            .on_disabled_hover_text("No items available for Select all")
-                            .clicked()
+                        if tick_box(
+                            ui,
+                            !bulk.is_empty(),
+                            egui::Checkbox::without_text(&mut all)
+                                .indeterminate(selected > 0 && !all_selected),
+                        )
+                        .on_hover_text(if section == Section::Clean {
+                            "Select or clear items without warnings"
+                        } else {
+                            "Select or clear all shown"
+                        })
+                        .on_disabled_hover_text("No items available for Select all")
+                        .clicked()
                         {
                             toggle_all = true;
                         }
@@ -810,8 +813,7 @@ impl Dasypus {
                         let warning = item.and_then(CleanItem::removal_warning);
                         let mut selected = self.is_selected(index);
                         row.col(|ui| {
-                            if ui
-                                .add_enabled(tickable, egui::Checkbox::without_text(&mut selected))
+                            if tick_box(ui, tickable, egui::Checkbox::without_text(&mut selected))
                                 .on_hover_text(format!("Select {name}"))
                                 .on_disabled_hover_text(if in_use {
                                     "In use".to_string()
@@ -1093,7 +1095,7 @@ impl Dasypus {
         ui.add_space(8.0);
         let map_height = (ui.available_height() * 0.52).max(180.0);
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), map_height), Sense::click());
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), map_height), Sense::CLICK);
         let items = &self.state.disk_items;
         let weights: Vec<u64> = items.iter().map(|item| item.bytes).collect();
         let tiles = treemap::layout(&weights, rect.shrink(1.0));
@@ -1250,7 +1252,7 @@ impl Dasypus {
         egui::Frame::new().fill(rows).show(ui, |ui| {
             following(TableBuilder::new(ui), self.arrow_row)
                 .id_salt("disk")
-                .sense(Sense::click())
+                .sense(Sense::CLICK)
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(Column::exact(28.0))
                 .column(Column::exact(14.0))
@@ -1261,8 +1263,8 @@ impl Dasypus {
                 .header(26.0, |mut header| {
                     header.col(|ui| {
                         let mut all = all_selected;
-                        if ui
-                            .add_enabled(!selectable.is_empty(), egui::Checkbox::new(&mut all, ""))
+                        let tick_all = egui::Checkbox::new(&mut all, "");
+                        if tick_box(ui, !selectable.is_empty(), tick_all)
                             .on_hover_text("Select or clear every item Dasypus may move")
                             .clicked()
                         {
@@ -1288,8 +1290,7 @@ impl Dasypus {
                             } else {
                                 format!("{} is protected", item.name)
                             };
-                            if ui
-                                .add_enabled(tickable, egui::Checkbox::new(&mut selected, ""))
+                            if tick_box(ui, tickable, egui::Checkbox::new(&mut selected, ""))
                                 .on_hover_text(hint.clone())
                                 .on_disabled_hover_text(hint)
                                 .clicked()
@@ -1384,7 +1385,7 @@ impl Dasypus {
             .fold(0_u64, |total, segment| total.saturating_add(segment.2));
 
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::CLICK);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(6), SEAM);
         let mut x = rect.left();
@@ -1817,7 +1818,7 @@ impl Dasypus {
                     TableBuilder::new(ui)
                         .id_salt(("homebrew", group))
                         .vscroll(false)
-                        .sense(Sense::click())
+                        .sense(Sense::CLICK)
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
                         .column(Column::remainder().at_least(160.0).clip(true))
@@ -1831,22 +1832,25 @@ impl Dasypus {
                                 let tickable = self.state.can_tick(index);
                                 row.col(|ui| {
                                     let mut selected = item.selected;
-                                    let check = ui
-                                        .add_enabled(
-                                            tickable,
-                                            egui::Checkbox::new(&mut selected, ""),
-                                        )
-                                        .on_hover_text(format!("Select {}", item.name))
-                                        .on_disabled_hover_text(
-                                            item.protected.clone().unwrap_or_default(),
-                                        );
+                                    let check = tick_box(
+                                        ui,
+                                        tickable,
+                                        egui::Checkbox::new(&mut selected, ""),
+                                    )
+                                    .on_hover_text(format!("Select {}", item.name))
+                                    .on_disabled_hover_text(
+                                        item.protected.clone().unwrap_or_default(),
+                                    );
                                     if check.clicked() {
                                         toggle = Some(index);
                                     }
                                 });
                                 row.col(|ui| {
                                     let color = if tickable { CHALK } else { silt(ui) };
-                                    ui.label(RichText::new(&item.name).color(color));
+                                    let name = RichText::new(&item.name).color(color);
+                                    if row_name(ui, name).clicked() {
+                                        focus = Some(index);
+                                    }
                                 });
                                 row.col(|ui| {
                                     let text = match &item.protected {
@@ -1898,14 +1902,16 @@ impl Dasypus {
                     .desired_width(220.0),
             )
             .on_hover_text("Filter by tool, project or title");
-            ui.label(RichText::new("Older than").color(silt(ui)));
+            let older_than = ui.label(RichText::new("Older than").color(silt(ui)));
             egui::ComboBox::from_id_salt("chat-age")
                 .selected_text(age_label(self.state.chat_age))
                 .show_ui(ui, |ui| {
                     for age in [None, Some(7), Some(30), Some(90)] {
                         ui.selectable_value(&mut self.state.chat_age, age, age_label(age));
                     }
-                });
+                })
+                .response
+                .labelled_by(older_than.id);
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -1968,13 +1974,13 @@ impl Dasypus {
         let focused = self.state.focus_index();
         let rows = self.surface.fills().rows;
         let mut all = ticked(&visible);
-        if ui
-            .add_enabled(
-                !movable(&visible).is_empty(),
-                egui::Checkbox::new(&mut all, "Select all"),
-            )
-            .on_hover_text("Select all conversations")
-            .clicked()
+        if tick_box(
+            ui,
+            !movable(&visible).is_empty(),
+            egui::Checkbox::new(&mut all, "Select all"),
+        )
+        .on_hover_text("Select all conversations")
+        .clicked()
         {
             toggle_group = Some(visible.clone());
         }
@@ -1991,13 +1997,13 @@ impl Dasypus {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let mut group = ticked(&indices);
-                    if ui
-                        .add_enabled(
-                            !movable(&indices).is_empty(),
-                            egui::Checkbox::without_text(&mut group),
-                        )
-                        .on_hover_text(format!("Select all {}", tool.name()))
-                        .clicked()
+                    if tick_box(
+                        ui,
+                        !movable(&indices).is_empty(),
+                        egui::Checkbox::without_text(&mut group),
+                    )
+                    .on_hover_text(format!("Select all {}", tool.name()))
+                    .clicked()
                     {
                         toggle_group = Some(indices.clone());
                     }
@@ -2012,7 +2018,7 @@ impl Dasypus {
                     TableBuilder::new(ui)
                         .id_salt(("chats", tool))
                         .vscroll(false)
-                        .sense(Sense::click())
+                        .sense(Sense::CLICK)
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
                         .column(Column::remainder().at_least(120.0).clip(true))
@@ -2034,20 +2040,23 @@ impl Dasypus {
                                         ChatState::InUse => "In use".to_string(),
                                         _ => chat.note.clone().unwrap_or_default(),
                                     };
-                                    if ui
-                                        .add_enabled(
-                                            tickable,
-                                            egui::Checkbox::without_text(&mut selected),
-                                        )
-                                        .on_hover_text(format!("Select {name}"))
-                                        .on_disabled_hover_text(reason)
-                                        .clicked()
+                                    if tick_box(
+                                        ui,
+                                        tickable,
+                                        egui::Checkbox::without_text(&mut selected),
+                                    )
+                                    .on_hover_text(format!("Select {name}"))
+                                    .on_disabled_hover_text(reason)
+                                    .clicked()
                                     {
                                         toggle = Some(index);
                                     }
                                 });
                                 row.col(|ui| {
-                                    ui.label(RichText::new(&name).color(shade(ui)));
+                                    let title = RichText::new(&name).color(shade(ui));
+                                    if row_name(ui, title).clicked() {
+                                        focus = Some(index);
+                                    }
                                     if let Some(note) = &chat.note {
                                         ui.add_space(8.0);
                                         ui.add(
@@ -2193,13 +2202,13 @@ impl Dasypus {
         let focused = self.state.focus_index();
         let home = &self.state.home;
         let rows = self.surface.fills().rows;
-        if ui
-            .add_enabled(
-                !movable.is_empty(),
-                egui::Checkbox::new(&mut all, "Select all"),
-            )
-            .on_hover_text("Select every copy except the kept ones")
-            .clicked()
+        if tick_box(
+            ui,
+            !movable.is_empty(),
+            egui::Checkbox::new(&mut all, "Select all"),
+        )
+        .on_hover_text("Select every copy except the kept ones")
+        .clicked()
         {
             toggle_all = true;
         }
@@ -2232,7 +2241,7 @@ impl Dasypus {
                     TableBuilder::new(ui)
                         .id_salt(("duplicates", group.start))
                         .vscroll(false)
-                        .sense(Sense::click())
+                        .sense(Sense::CLICK)
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(28.0))
                         .column(Column::remainder().at_least(200.0).clip(true))
@@ -2247,14 +2256,14 @@ impl Dasypus {
                                 let path = tilde_path(&item.path, home);
                                 row.col(|ui| {
                                     let mut selected = item.selected;
-                                    if ui
-                                        .add_enabled(
-                                            tickable,
-                                            egui::Checkbox::without_text(&mut selected),
-                                        )
-                                        .on_hover_text(format!("Select {path}"))
-                                        .on_disabled_hover_text("The kept copy never moves")
-                                        .clicked()
+                                    if tick_box(
+                                        ui,
+                                        tickable,
+                                        egui::Checkbox::without_text(&mut selected),
+                                    )
+                                    .on_hover_text(format!("Select {path}"))
+                                    .on_disabled_hover_text("The kept copy never moves")
+                                    .clicked()
                                     {
                                         toggle = Some(index);
                                     }
@@ -2334,7 +2343,7 @@ impl Dasypus {
                 TableBuilder::new(ui)
                     .id_salt("storage")
                     .vscroll(false)
-                    .sense(Sense::click())
+                    .sense(Sense::CLICK)
                     .cell_layout(Layout::left_to_right(Align::Center))
                     .column(Column::exact(14.0))
                     .column(Column::remainder().at_least(200.0).clip(true))
@@ -2855,13 +2864,8 @@ impl Dasypus {
                     ui.add_space(10.0);
                     let total: u64 = app.data.iter().map(|data| data.bytes).sum();
                     let mut include = app.include_data;
-                    if ui
-                        .checkbox(
-                            &mut include,
-                            format!("Also move settings and app data ({})", format_bytes(total)),
-                        )
-                        .clicked()
-                    {
+                    let text = format!("Also move settings and app data ({})", format_bytes(total));
+                    if tick_box(ui, true, egui::Checkbox::new(&mut include, text)).clicked() {
                         toggle_data = true;
                     }
                     if !app.include_data {
@@ -3616,6 +3620,18 @@ fn page_heading(ui: &mut Ui, section: Section) {
     ui.add_space(14.0);
 }
 
+fn tick_box(ui: &mut Ui, enabled: bool, tick_box: egui::Checkbox<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, SILT);
+        ui.add_enabled(enabled, tick_box)
+    })
+    .inner
+}
+
+fn row_name(ui: &mut Ui, name: RichText) -> egui::Response {
+    ui.add(egui::Label::new(name).sense(Sense::click()))
+}
+
 fn following(table: TableBuilder<'_>, row: Option<usize>) -> TableBuilder<'_> {
     match row {
         Some(row) => table.animate_scrolling(false).scroll_to_row(row, None),
@@ -3636,6 +3652,14 @@ fn nav_row(ui: &mut Ui, title: &str, hint: &str, active: bool) -> egui::Response
         );
     } else if response.hovered() {
         painter.rect_filled(rect, CornerRadius::same(5), SHALE.gamma_multiply(0.6));
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, HEADLAMP),
+            StrokeKind::Inside,
+        );
     }
     painter.text(
         Pos2::new(rect.left() + 14.0, rect.center().y),
@@ -4161,6 +4185,7 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use std::time::Duration;
+    use theme::tests::{contrast, rgb};
 
     fn fixture_home() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
@@ -4472,6 +4497,10 @@ mod tests {
         shot(&mut harness, "applications");
 
         assert!(!harness.state().state.app_items[0].include_data);
+        assert_empty_tick_boxes_stand_out(
+            &mut harness,
+            &["Also move settings and app data (4.10 KB)"],
+        );
         harness
             .get_by_label_contains("Also move settings and app data")
             .click();
@@ -4880,6 +4909,259 @@ mod tests {
             long.height() > short.height() * 1.8,
             "a path wider than the dialog takes a second line: {short:?} {long:?}"
         );
+    }
+
+    fn duplicate_groups(harness: &mut Harness<'static, Dasypus>, groups: u64) {
+        let state = &mut harness.state_mut().state;
+        let template = state.clean_items[0].clone();
+        state.duplicate_items = (0..groups * 2)
+            .map(|number| {
+                let mut item = template.clone();
+                item.id = format!("contents-{}", number / 2);
+                item.name = format!("file-{:04}", number / 2);
+                item.path = template.path.with_file_name(format!("copy-{number:04}"));
+                item.category = if number % 2 == 0 {
+                    CleanCategory::KeptCopy
+                } else {
+                    CleanCategory::Duplicate
+                };
+                item
+            })
+            .collect();
+    }
+
+    fn outline_contrast(frame: &image::RgbaImage, control: Rect) -> f32 {
+        let color = |x: f32| {
+            let pixel = frame.get_pixel(x as u32, control.center().y as u32);
+            Color32::from_rgb(pixel[0], pixel[1], pixel[2])
+        };
+        let outside = rgb(color(control.left() - 3.0));
+        (0..14)
+            .map(|step| contrast(color(control.left() + step as f32), outside))
+            .fold(0.0, f32::max)
+    }
+
+    fn assert_empty_tick_boxes_stand_out(harness: &mut Harness<'static, Dasypus>, labels: &[&str]) {
+        harness.remove_cursor();
+        harness.run_steps(3);
+        let frame = harness.render().expect("render frame");
+        for label in labels {
+            let ratio = outline_contrast(&frame, harness.get_by_label(label).rect());
+            assert!(ratio >= 3.0, "{label}: {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn a_tick_box_stands_out_on_a_plain_and_on_a_highlighted_row() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 2);
+        harness.state_mut().state.set_focus(1);
+        assert_empty_tick_boxes_stand_out(
+            &mut harness,
+            &[
+                "Select or clear items without warnings",
+                "Select item-000",
+                "Select item-001",
+            ],
+        );
+        shot(&mut harness, "tick-boxes");
+    }
+
+    #[test]
+    fn tick_boxes_stand_out_on_every_other_page() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Disk map");
+        harness.state_mut().state.open_home();
+        settle(&mut harness);
+        assert_empty_tick_boxes_stand_out(
+            &mut harness,
+            &["Select or clear every item Dasypus may move", "Select .npm"],
+        );
+
+        harness.state_mut().state.inject_homebrew(
+            Arc::new(state::fake_brew::FakeBrew::default()),
+            state::fake_brew::scan(),
+        );
+        nav(&mut harness, "Homebrew");
+        assert_empty_tick_boxes_stand_out(&mut harness, &["Select obsidian"]);
+
+        nav(&mut harness, "Duplicate files");
+        harness.state_mut().state.scan(Section::Duplicates);
+        settle(&mut harness);
+        duplicate_groups(&mut harness, 2);
+        assert_empty_tick_boxes_stand_out(
+            &mut harness,
+            &["Select all", "Select ~/Library/Caches/copy-0001"],
+        );
+
+        assert_empty_tick_boxes_stand_out(
+            &mut scanned_chats(&chats_home()),
+            &["Select all", "Select all Claude Code", "Select Alpha chat"],
+        );
+    }
+
+    #[test]
+    fn the_sidebar_outlines_the_row_that_has_the_keyboard_focus() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Duplicate files")
+            .focus();
+        harness.remove_cursor();
+        harness.run_steps(3);
+        shot(&mut harness, "sidebar-focus");
+        let frame = harness.render().expect("render frame");
+        let row = |title| {
+            harness
+                .get_by_role_and_label(egui::Role::Button, title)
+                .rect()
+        };
+        assert!(outline_contrast(&frame, row("Build folders")) < 1.1);
+        let ratio = outline_contrast(&frame, row("Duplicate files"));
+        assert!(ratio >= 3.0, "{ratio:.2}:1");
+    }
+
+    fn press_tab(harness: &mut Harness<'static, Dasypus>) -> String {
+        harness.key_press(Key::Tab);
+        harness.run_steps(2);
+        let focused = harness.get_by(|node| node.is_focused());
+        let node = focused.accesskit_node();
+        node.label().or_else(|| node.value()).unwrap_or_default()
+    }
+
+    fn tab_to(harness: &mut Harness<'static, Dasypus>, name: &str) {
+        assert!(
+            (0..60).any(|_| press_tab(harness) == name),
+            "Tab never reached {name}"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_opens_the_details_of_a_row_that_cannot_be_ticked() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        harness.state_mut().state.inject_homebrew(
+            Arc::new(state::fake_brew::FakeBrew::default()),
+            state::fake_brew::scan(),
+        );
+        nav(&mut harness, "Homebrew");
+        tab_to(&mut harness, "gnupg");
+        harness.key_press(Key::Enter);
+        harness.run_steps(2);
+        let state = &harness.state().state;
+        let gnupg = state.homebrew.iter().position(|item| item.name == "gnupg");
+        assert_eq!(state.focus_index(), gnupg);
+        assert!(gnupg.is_some());
+
+        let mut chats = scanned_chats(&chats_home());
+        let movable = chat_index(&chats, CHAT_C);
+        let in_use = chat_index(&chats, CHAT_B);
+        chats.state_mut().state.set_focus(movable);
+        tab_to(&mut chats, "Beta chat");
+        chats.key_press(Key::Enter);
+        chats.run_steps(2);
+        assert_eq!(chats.state().state.focus_index(), Some(in_use));
+    }
+
+    #[test]
+    fn arrow_keys_move_the_highlight_while_a_button_has_the_focus() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 3);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(1);
+        harness.get_by_label("Scan again").focus();
+        harness.run_steps(2);
+
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.focus_index(), Some(1));
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(1));
+        assert!(harness.state().state.busy.is_none(), "no new scan");
+    }
+
+    #[test]
+    fn space_ticks_the_focused_tick_box_and_not_the_highlighted_row() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 3);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(1);
+        harness.get_by_label("Select item-002").focus();
+        harness.run_steps(2);
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().state.is_selected(2));
+        assert!(!harness.state().state.is_selected(0));
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_sidebar_while_it_has_the_focus() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 3);
+        harness.state_mut().state.set_focus(0);
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Applications")
+            .focus();
+        harness.run_steps(2);
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.focus_index(), Some(0));
+        assert!(harness
+            .get_by_role_and_label(egui::Role::Button, "Installer files")
+            .is_focused());
+    }
+
+    fn unnamed_tab_stops(harness: &mut Harness<'static, Dasypus>, presses: usize) -> Vec<usize> {
+        (1..=presses)
+            .filter(|_| press_tab(harness).is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn every_tab_stop_in_the_window_has_a_name() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        long_list(&mut harness, 2);
+        harness.state_mut().state.scan(Section::Duplicates);
+        settle(&mut harness);
+        duplicate_groups(&mut harness, 2);
+        harness.state_mut().state.inject_homebrew(
+            Arc::new(state::fake_brew::FakeBrew::default()),
+            state::fake_brew::scan(),
+        );
+        harness.state_mut().state.select_section(Section::Disk);
+        harness.state_mut().state.open_home();
+        settle(&mut harness);
+        let mut unnamed = Vec::new();
+        for section in [
+            Section::Overview,
+            Section::Storage,
+            Section::Clean,
+            Section::Duplicates,
+            Section::Homebrew,
+            Section::Disk,
+            Section::Status,
+            Section::Activity,
+        ] {
+            harness.state_mut().state.select_section(section);
+            harness.run_steps(2);
+            let stops = unnamed_tab_stops(&mut harness, 40);
+            unnamed.extend(stops.into_iter().map(|stop| (section, stop)));
+        }
+        let mut chats = scanned_chats(&chats_home());
+        let stops = unnamed_tab_stops(&mut chats, 40);
+        unnamed.extend(stops.into_iter().map(|stop| (Section::TerminalChats, stop)));
+        assert_eq!(unnamed, []);
     }
 
     fn row_is_on_screen(harness: &Harness<'static, Dasypus>, label: &str) -> bool {
