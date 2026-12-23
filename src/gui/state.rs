@@ -30,7 +30,7 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -429,7 +429,7 @@ enum WorkerMessage {
         std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
     ),
     Storage(StorageExtras, Option<VolumeUsage>),
-    Operation(Section, Vec<(String, u64)>, OperationResult),
+    Operation(Section, OperationResult),
     Homebrew(HomebrewScan),
     BrewRun(UninstallReport),
     Pruned(PruneReport, Vec<CacheHolder>),
@@ -535,6 +535,7 @@ pub struct State {
     pub status: Option<SystemStatus>,
     /// CPU time samples from the last half minute, for the performance check.
     pub cpu_samples: VecDeque<CpuSample>,
+    cpu_reading: Option<Receiver<CpuSample>>,
     pub extras: Option<StorageExtras>,
     /// Per-volume use of the startup disk, read with the Overview scan.
     pub volumes: Option<VolumeUsage>,
@@ -563,6 +564,7 @@ pub struct State {
     /// The running scan's progress, refreshed every frame. It never moves
     /// backward, even when a later phase adds items to measure.
     pub progress: ScanProgress,
+    waiting: Option<Section>,
     waker: Option<Waker>,
 }
 
@@ -607,6 +609,7 @@ impl State {
             filter: Default::default(),
             status: None,
             cpu_samples: VecDeque::new(),
+            cpu_reading: None,
             extras: None,
             volumes: None,
             breakdown: None,
@@ -631,6 +634,7 @@ impl State {
             generation: 0,
             control: Arc::default(),
             progress: ScanProgress::default(),
+            waiting: None,
             waker: None,
         }
     }
@@ -737,6 +741,7 @@ impl State {
     /// keeps system metrics fresh. Returns how soon it wants another frame.
     pub fn update(&mut self) -> Option<Duration> {
         self.poll_worker();
+        self.poll_cpu_reading();
         let now = self.control.progress();
         if self.busy.as_ref().is_some_and(|busy| !busy.mutating) && now != Default::default() {
             self.progress = ScanProgress {
@@ -758,7 +763,9 @@ impl State {
             self.read_status();
         }
         if self.busy.is_none() {
-            if self.section == Section::Overview {
+            if let Some(section) = self.waiting.take() {
+                self.scan(section);
+            } else if self.section == Section::Overview {
                 let clean = self.wants_auto_load(Section::Clean);
                 let apps = self.wants_auto_load(Section::Applications);
                 match (clean, apps) {
@@ -781,14 +788,51 @@ impl State {
     }
 
     #[cfg(test)]
+    pub fn hold_first_scan(&mut self, section: Section) -> impl Sized {
+        for section in [Section::Clean, Section::Applications, section] {
+            self.discard_scan(section);
+            self.loaded[section.index()] = true;
+        }
+        self.begin_job(
+            "Scanning".to_string(),
+            false,
+            vec![Section::Clean, Section::Applications, section],
+        )
+    }
+
+    #[cfg(test)]
     pub fn hold_status_refresh(&mut self) {
         self.status_read_at = Some(Instant::now() + Duration::from_secs(3600));
+        self.cpu_reading = None;
     }
 
     pub fn read_status(&mut self) {
         self.status = Some(system::collect());
         self.status_read_at = Some(Instant::now());
-        self.cpu_samples.push_back(system::sample_processes());
+        if self.cpu_reading.is_some() {
+            return;
+        }
+        let (sender, reading) = mpsc::channel();
+        self.cpu_reading = Some(reading);
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let delivered = sender.send(system::sample_processes()).is_ok();
+            if let Some(waker) = waker.filter(|_| delivered) {
+                waker();
+            }
+        });
+    }
+
+    fn poll_cpu_reading(&mut self) {
+        let Some(reading) = &self.cpu_reading else {
+            return;
+        };
+        match reading.try_recv() {
+            Ok(sample) => self.cpu_samples.push_back(sample),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.cpu_reading = None;
         while self
             .cpu_samples
             .front()
@@ -824,10 +868,27 @@ impl State {
             .is_some_and(|busy| !busy.mutating && busy.sections.contains(&section))
     }
 
-    /// Starts the scan for `section` at the person's request. Ignored while
-    /// another job runs.
+    /// True while a scan of `section` runs and no earlier rows are listed.
+    pub fn is_first_scan(&self, section: Section) -> bool {
+        self.is_scanning(section) && self.len(section) == 0
+    }
+
+    /// True while a scan of `section` waits for the running job to end.
+    pub fn is_waiting(&self, section: Section) -> bool {
+        self.waiting == Some(section)
+    }
+
+    /// Starts the scan for `section` at the person's request. While another
+    /// job runs, the request waits for its end; only the latest one is kept.
     pub fn scan(&mut self, section: Section) {
         if !self.can_start() {
+            let running = match section {
+                Section::Overview => Section::Clean,
+                section => section,
+            };
+            if !self.is_scanning(running) {
+                self.waiting = Some(section);
+            }
             return;
         }
         self.stopped[section.index()] = false;
@@ -1190,8 +1251,8 @@ impl State {
                     self.keep_volumes(volumes);
                     "Storage and system metrics refreshed.".to_string()
                 }
-                WorkerMessage::Operation(section, moves, result) => {
-                    self.finish_operation(section, moves, result);
+                WorkerMessage::Operation(section, result) => {
+                    self.finish_operation(section, result);
                     continue;
                 }
                 WorkerMessage::Homebrew(scan) => {
@@ -1367,19 +1428,18 @@ impl State {
         }
     }
 
-    fn finish_operation(
-        &mut self,
-        section: Section,
-        moves: Vec<(String, u64)>,
-        result: OperationResult,
-    ) {
+    fn finish_operation(&mut self, section: Section, result: OperationResult) {
         let moved = plural(result.moved, "item", "items");
         let summary = if !result.failures.is_empty() {
             format!("Moved {moved} to Trash; {} failed.", result.failures.len())
         } else {
             format!("Moved {moved} ({}) to Trash.", format_bytes(result.bytes))
         };
-        let mut details: Vec<String> = moves.into_iter().map(|(path, _)| path).collect();
+        let mut details: Vec<String> = result
+            .moved_paths
+            .iter()
+            .map(|path| tilde_path(path, &self.home))
+            .collect();
         details.extend(result.notes.iter().cloned());
         details.extend(
             result
@@ -1426,8 +1486,9 @@ impl State {
 
     fn finish_brew_run(&mut self, report: UninstallReport) {
         let failed = report.ran.iter().filter(|record| !record.success).count();
+        let incomplete = failed > 0 || !report.refused.is_empty();
         let ran = plural(report.ran.len(), "brew command", "brew commands");
-        let summary = if failed == 0 && report.refused.is_empty() {
+        let summary = if !incomplete {
             format!("Ran {ran} ({} removed).", format_bytes(report.bytes))
         } else {
             format!(
@@ -1446,7 +1507,7 @@ impl State {
                 .iter()
                 .map(|reason| format!("Refused: {reason}")),
         );
-        if failed > 0 || !report.refused.is_empty() {
+        if incomplete {
             let mut lines: Vec<String> = report
                 .ran
                 .iter()
@@ -1465,13 +1526,13 @@ impl State {
                 when: SystemTime::now(),
                 summary: summary.clone(),
                 details,
-                failed: failed > 0 || !report.refused.is_empty(),
+                failed: incomplete,
             },
         );
         if report.ran.iter().any(|record| record.success) {
             self.breakdown = None;
         }
-        self.set_message(MessageKind::Result { failed: failed > 0 }, summary);
+        self.set_message(MessageKind::Result { failed: incomplete }, summary);
         self.operation_summary = Some(self.message.clone());
         self.scan(Section::Homebrew);
     }
@@ -2085,7 +2146,6 @@ impl State {
             return;
         }
         let home = self.home.clone();
-        let moves = confirmation.moves;
         let (label, section): (&str, Section) = match &confirmation.action {
             PendingAction::Items(Section::Clean, _) => {
                 ("Moving caches and logs to Trash", Section::Clean)
@@ -2161,13 +2221,13 @@ impl State {
                     return WorkerMessage::BrewRun(report);
                 }
             };
-            WorkerMessage::Operation(section, moves, result)
+            WorkerMessage::Operation(section, result)
         });
     }
 
     #[cfg(test)]
     pub fn inject_operation(&mut self, section: Section, result: OperationResult) {
-        self.finish_operation(section, Vec::new(), result);
+        self.finish_operation(section, result);
     }
 
     #[cfg(test)]
@@ -3032,6 +3092,96 @@ mod tests {
     }
 
     #[test]
+    fn activity_lists_what_moved_and_not_what_was_only_reviewed() {
+        use dasypus::model::CleanCategory;
+        let home = fixture_home();
+        let mut state = State::new(home.clone(), None);
+        state.section = Section::Installers;
+        let gone = home.join("Downloads/gone.dmg");
+        let mut item = CleanItem::unselected(gone.clone(), CleanCategory::Installer, "gone".into());
+        item.selected = true;
+        state.installer_items = vec![item];
+        state.review();
+        assert_eq!(
+            state.confirmation.as_ref().unwrap().moves[0].0,
+            "~/Downloads/gone.dmg"
+        );
+        state.accept_confirmation();
+        wait_idle(&mut state);
+        assert_eq!(
+            state.activity[0].details,
+            [format!(
+                "Failed: {}: path changed or failed protection",
+                gone.display()
+            )]
+        );
+
+        state.inject_operation(
+            Section::Disk,
+            OperationResult {
+                moved: 1,
+                moved_paths: vec![home.join("Downloads/moved.dmg")],
+                ..OperationResult::default()
+            },
+        );
+        assert_eq!(state.activity[0].details, ["~/Downloads/moved.dmg"]);
+    }
+
+    #[test]
+    fn a_scan_asked_for_while_another_runs_starts_when_that_one_ends() {
+        let mut state = State::new(fixture_home(), None);
+        state.update();
+        assert!(state.is_scanning(Section::Clean), "the launch scan runs");
+        state.section = Section::Installers;
+        state.scan(Section::Installers);
+        assert!(state.is_waiting(Section::Installers));
+        assert!(!state.is_loaded(Section::Installers));
+
+        wait_idle(&mut state);
+        state.update();
+        assert!(state.is_scanning(Section::Installers));
+        assert!(!state.is_waiting(Section::Installers));
+        wait_idle(&mut state);
+        assert_eq!(state.installer_items.len(), 4);
+        state.update();
+        assert!(state.can_start(), "it runs once");
+    }
+
+    #[test]
+    fn the_window_does_not_wait_for_the_process_list() {
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::Status;
+        state.update();
+        assert!(state.status.is_some());
+        assert!(state.cpu_samples.is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while state.cpu_samples.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            state.update();
+        }
+        assert!(!state.cpu_samples[0].processes.is_empty());
+    }
+
+    #[test]
+    fn asking_again_for_the_scan_that_runs_does_not_repeat_it() {
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::Installers;
+        state.scan(Section::Installers);
+        state.scan(Section::Installers);
+        wait_idle(&mut state);
+        state.update();
+        assert!(state.can_start());
+
+        state.section = Section::Overview;
+        state.scan(Section::Overview);
+        state.scan(Section::Overview);
+        wait_idle(&mut state);
+        state.update();
+        assert!(state.can_start());
+    }
+
+    #[test]
     fn no_second_job_starts_while_one_runs_and_trash_cannot_be_cancelled() {
         let mut state = State::new(fixture_home(), None);
         state.busy = Some(Busy {
@@ -3634,6 +3784,8 @@ mod tests {
             state.is_loaded(Section::Homebrew),
             "the section scanned again"
         );
+        assert!(!state.message.is_error());
+        state.select_section(Section::Activity);
         assert!(
             state.message.text().ends_with("List refreshed."),
             "{}",
@@ -3687,7 +3839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_homebrew_result_without_failures_is_not_an_error_and_stays() {
+    fn a_refused_homebrew_uninstall_is_an_error_and_stays() {
         let (mut state, brew) = homebrew_state();
         state.toggle(index_of(&state, "ghidra"));
         state.review();
@@ -3700,7 +3852,8 @@ mod tests {
             state.message.text(),
             "Ran 0 brew commands; 0 failed, 1 refused. List refreshed."
         );
-        assert!(!state.message.is_error());
+        assert!(state.message.is_error());
+        assert!(state.activity[0].failed);
         state.select_section(Section::Activity);
         assert_eq!(
             state.message.text(),

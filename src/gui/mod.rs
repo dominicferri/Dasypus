@@ -24,6 +24,8 @@ use theme::{
     SHALE, STRATA, TITLE_STRIP, WELL, WINDOW_CORNER,
 };
 
+const SCANNING: &str = "Scanning…";
+
 fn silt(ui: &Ui) -> Color32 {
     ui.visuals().weak_text_color()
 }
@@ -283,6 +285,9 @@ impl Dasypus {
 
     fn nav_hint(&self, section: Section) -> String {
         let state = &self.state;
+        if state.is_first_scan(section) {
+            return String::new();
+        }
         let total = |items: &[CleanItem]| format_bytes(items.iter().map(|item| item.bytes).sum());
         match section {
             Section::Duplicates | Section::VirtualMachines if state.is_loaded(section) => {
@@ -464,7 +469,9 @@ impl Dasypus {
         let rows = [
             (
                 Section::Clean,
-                if state.is_loaded(Section::Clean) {
+                if state.is_first_scan(Section::Clean) {
+                    SCANNING.to_string()
+                } else if state.is_loaded(Section::Clean) {
                     format!(
                         "{} using {}{}. Clearing some caches can break AI agents.",
                         plural(state.clean_items.len(), "item", "items"),
@@ -480,7 +487,9 @@ impl Dasypus {
             ),
             (
                 Section::Installers,
-                if state.is_loaded(Section::Installers) {
+                if state.is_first_scan(Section::Installers) {
+                    SCANNING.to_string()
+                } else if state.is_loaded(Section::Installers) {
                     format!(
                         "{} found, {}{}",
                         plural(state.installer_items.len(), "file", "files"),
@@ -500,7 +509,9 @@ impl Dasypus {
             ),
             (
                 Section::Applications,
-                if state.is_loaded(Section::Applications) {
+                if state.is_first_scan(Section::Applications) {
+                    SCANNING.to_string()
+                } else if state.is_loaded(Section::Applications) {
                     format!(
                         "{} installed, {}{}",
                         plural(state.app_items.len(), "app", "apps"),
@@ -672,6 +683,9 @@ impl Dasypus {
             ui.add_space(10.0);
         }
 
+        if self.show_pending_scan(ui, section) {
+            return;
+        }
         if !loaded {
             empty_state(
                 ui,
@@ -893,6 +907,21 @@ impl Dasypus {
         if let Some(key) = sort {
             self.state.sort[section.index()] = key;
         }
+    }
+
+    fn show_pending_scan(&self, ui: &mut Ui, section: Section) -> bool {
+        let (title, text) = if self.state.is_waiting(section) && !self.state.is_loaded(section) {
+            (
+                "Waiting for the current scan",
+                "This scan starts when the current one ends.",
+            )
+        } else if self.state.is_first_scan(section) {
+            (SCANNING, "Results appear here when the scan ends.")
+        } else {
+            return false;
+        };
+        empty_state(ui, title, text);
+        true
     }
 
     fn show_incomplete_scan(&self, ui: &mut Ui, section: Section) -> bool {
@@ -1723,6 +1752,9 @@ impl Dasypus {
             scan_bar(ui, self.state.progress, ui.available_width());
             ui.add_space(10.0);
         }
+        if self.show_pending_scan(ui, section) {
+            return;
+        }
         if !loaded {
             empty_state(
                 ui,
@@ -1898,6 +1930,9 @@ impl Dasypus {
         if self.state.is_scanning(section) {
             scan_bar(ui, self.state.progress, ui.available_width());
             ui.add_space(10.0);
+        }
+        if self.show_pending_scan(ui, section) {
+            return;
         }
         if !loaded {
             empty_state(ui, "Not scanned yet", &chat_scan_text());
@@ -2106,6 +2141,9 @@ impl Dasypus {
         if self.state.is_scanning(section) {
             scan_bar(ui, self.state.progress, ui.available_width());
             ui.add_space(10.0);
+        }
+        if self.show_pending_scan(ui, section) {
+            return;
         }
         if !loaded {
             let text = if self.state.is_stopped(section) {
@@ -3451,6 +3489,9 @@ fn search_row(
     find: &'static str,
     review: &'static str,
 ) -> (Section, String, &'static str) {
+    if state.is_first_scan(section) {
+        return (section, SCANNING.to_string(), review);
+    }
     match state.items(section).filter(|_| state.is_loaded(section)) {
         Some(items) => (
             section,
@@ -4753,6 +4794,63 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.query_all_by_label("Starting…").count() >= 1);
         harness.state_mut().state.busy = None;
+    }
+
+    #[test]
+    fn a_find_button_pressed_during_another_scan_waits_for_it() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        let running = harness.state_mut().state.hold_first_scan(Section::Overview);
+        harness.run_steps(1);
+        harness.get_by_label("Find installers").click();
+        harness.run_steps(3);
+        harness.get_by_label("Waiting for the current scan");
+        shot(&mut harness, "scan-waiting");
+        drop(running);
+        harness.run_steps(2);
+        settle(&mut harness);
+        assert_eq!(harness.state().state.installer_items.len(), 4);
+        assert!(harness
+            .query_by_label("Waiting for the current scan")
+            .is_none());
+    }
+
+    #[test]
+    fn a_first_scan_never_claims_that_nothing_was_found() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        harness.state_mut().state.inject_homebrew(
+            Arc::new(state::fake_brew::FakeBrew::default()),
+            state::fake_brew::scan(),
+        );
+        for section in [
+            Section::Installers,
+            Section::LargeFiles,
+            Section::AiLeftovers,
+            Section::Duplicates,
+            Section::TerminalChats,
+            Section::Homebrew,
+        ] {
+            let running = harness.state_mut().state.hold_first_scan(section);
+            harness.state_mut().state.select_section(section);
+            harness.run_steps(2);
+            harness.get_by_label("Scanning…");
+            assert_eq!(harness.state().nav_hint(section), "");
+            assert!(
+                harness.query_by_label("Nothing to show").is_none(),
+                "{section:?}"
+            );
+            harness.state_mut().state.select_section(Section::Overview);
+            harness.run_steps(2);
+            for claim in ["0 items", "0 files", "0 apps", "0 B"] {
+                assert!(
+                    harness.query_all_by_label_contains(claim).count() == 0,
+                    "the Overview shows {claim:?} while {section:?} is scanned"
+                );
+            }
+            drop(running);
+            harness.run_steps(2);
+        }
     }
 
     #[test]
