@@ -148,43 +148,38 @@ fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// Splits a command line after the program's path. `ps` prints the same space
-/// inside a path and before an argument, so a path that holds a space is only
-/// known from the bundle folders that follow it.
-fn split_program(command: &str) -> (&str, &str) {
+// ADR-0010: AI cache in-use check and prune
+fn program_names(command: &str) -> Vec<&str> {
     const BUNDLE_PROGRAMS: &str = ".app/Contents/MacOS/";
-    let known = command
+    let mut names = names_at_start(command);
+    let bundle = command
         .find(BUNDLE_PROGRAMS)
-        .filter(|&at| command.starts_with('/') && !command[..at].contains(" /"))
-        .map_or(0, |at| at + BUNDLE_PROGRAMS.len());
-    let end = command[known..]
-        .find(char::is_whitespace)
-        .map_or(command.len(), |at| known + at);
-    command.split_at(end)
+        .filter(|&at| command.starts_with('/') && !command[..at].contains(" /"));
+    if let Some(at) = bundle {
+        names.extend(names_at_start(&command[at + BUNDLE_PROGRAMS.len()..]));
+    }
+    names
 }
 
-/// The program a command line runs. For an interpreter that is also its script
-/// or module: the words up to the first one that does not follow an option,
-/// because a word after an option can be the option's value or the script.
-fn program_names(command: &str) -> Vec<&str> {
-    let (program, arguments) = split_program(command);
-    let program = base_name(program);
+fn names_at_start(command: &str) -> Vec<&str> {
+    let mut words = command.split_whitespace();
+    let program = words.next().map_or("", base_name);
     let mut names = vec![program];
     let program = program.to_lowercase();
     if !INTERPRETERS.iter().any(|name| program.starts_with(name)) {
         return names;
     }
-    let mut after_option = false;
-    for word in arguments.split_whitespace() {
+    let mut may_be_option_value = false;
+    for word in words {
         if word.starts_with('-') {
-            after_option = !word.contains('=');
+            may_be_option_value = word != "-m" && !word.contains('=');
             continue;
         }
         names.push(base_name(word));
-        if !after_option {
+        if !may_be_option_value {
             break;
         }
-        after_option = false;
+        may_be_option_value = false;
     }
     names
 }
@@ -1732,6 +1727,10 @@ mod tests {
             (".cache/uv", "python3 -m uvicorn app:main"),
             (".cache/whisper", "python3 notes.py -m whisper"),
             (".codex/cache", "node server.js codex"),
+            (
+                ".codex/cache",
+                "python3 -m http.server --directory /Users/me/codex",
+            ),
         ] {
             assert!(!in_use(relative, &[command]), "{command}");
         }
@@ -1749,6 +1748,26 @@ mod tests {
         let names_the_app =
             "/usr/bin/codesign --verify /Applications/Claude.app/Contents/MacOS/Claude";
         assert!(!in_use(cache, &[names_the_app]));
+    }
+
+    #[test]
+    fn a_tool_counts_as_running_when_an_option_names_a_program_inside_an_app() {
+        for (relative, command) in [
+            (
+                ".codex/cache",
+                "/opt/homebrew/bin/codex -c mcp_servers.x.command=/Applications/Foo.app/Contents/MacOS/Foo",
+            ),
+            (
+                ".cache/uv",
+                "/opt/homebrew/bin/uv run --python=/opt/homebrew/Python.app/Contents/MacOS/Python server.py",
+            ),
+            (
+                "Library/Caches/claude-cli-nodejs",
+                r#"/Users/me/.local/bin/claude --mcp-config {"b":{"command":"/Applications/Blender.app/Contents/MacOS/Blender"}}"#,
+            ),
+        ] {
+            assert!(in_use(relative, &[command]), "{command}");
+        }
     }
 
     #[test]
