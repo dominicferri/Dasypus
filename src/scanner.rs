@@ -1071,10 +1071,12 @@ fn is_movable_shared_path(path: &Path) -> bool {
 }
 
 /// Items the disk map must never offer to move to Trash. Inside the home
-/// folder: its standard top-level folders and the credential stores.
-/// Outside it: everything except items inside the shared areas.
+/// folder: its standard top-level folders, the shell startup files, the
+/// folders directly in `~/Library`, each app's iCloud folder and the
+/// credential stores. Outside it: everything except items inside the shared
+/// areas.
 pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
-    const PROTECTED_HOME_CHILDREN: [&str; 16] = [
+    const PROTECTED_HOME_CHILDREN: [&str; 22] = [
         "Applications",
         "Desktop",
         "Documents",
@@ -1089,8 +1091,14 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
         ".gnupg",
         ".config",
         ".vault",
-        ".zshrc",
+        ".zshenv",
         ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".zlogout",
+        ".bash_profile",
+        ".bashrc",
+        ".profile",
     ];
     if holds_this_app(path) {
         return true;
@@ -1103,6 +1111,9 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
             && PROTECTED_HOME_CHILDREN
                 .iter()
                 .any(|name| relative.as_os_str() == name.to_lowercase().as_str()))
+        || ["library", "library/mobile documents"]
+            .iter()
+            .any(|folder| relative.parent() == Some(Path::new(folder)))
         || [".ssh", ".gnupg", ".vault", "library/keychains"]
             .iter()
             .any(|tree| relative.starts_with(tree))
@@ -2224,6 +2235,58 @@ mod tests {
             &home.join("Library/Caches/com.example.alpha"),
             &home
         ));
+    }
+
+    #[test]
+    fn analyzer_protects_shell_startup_files() {
+        let home = fixture_home();
+        for name in [
+            ".zshenv",
+            ".zprofile",
+            ".zshrc",
+            ".zlogin",
+            ".zlogout",
+            ".bash_profile",
+            ".bashrc",
+            ".profile",
+        ] {
+            assert!(is_protected_disk_path(&home.join(name), &home), "{name}");
+            assert!(
+                !is_protected_disk_path(&home.join("Downloads").join(name), &home),
+                "Downloads/{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn analyzer_protects_the_folders_that_macos_keeps_in_the_home_library() {
+        let home = fresh_scratch("protected-library");
+        let drive = "Library/Mobile Documents/com~apple~CloudDocs";
+        fs::create_dir_all(home.join(drive)).unwrap();
+        fs::create_dir_all(home.join("Library/Mail")).unwrap();
+        for protected in [
+            "Library/Mail",
+            "Library/Messages",
+            "Library/Application Support",
+            "Library/Mobile Documents",
+            "LIBRARY/mail",
+            drive,
+            "Library/Mobile Documents/com~apple~Pages",
+        ] {
+            assert!(
+                is_protected_disk_path(&home.join(protected), &home),
+                "{protected}"
+            );
+        }
+        for movable in [
+            "Library/Mail/old-export.mbox".to_string(),
+            format!("{drive}/old-installer.dmg"),
+        ] {
+            assert!(
+                !is_protected_disk_path(&home.join(&movable), &home),
+                "{movable}"
+            );
+        }
     }
 
     #[test]

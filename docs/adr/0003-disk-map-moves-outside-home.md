@@ -1,6 +1,6 @@
 # ADR-0003: What the disk map may move outside the home folder
 
-Status: accepted, 2026-12-03
+Status: accepted, 2026-12-03; home folder rules extended 2026-12-22
 
 ## Context
 
@@ -31,6 +31,6 @@ The item's parent folder is resolved first, so a link cannot carry an item into 
 ## Consequences
 
 - `/System`, `/bin`, `/sbin`, `/usr` outside `/usr/local`, `/private`, other people's home folders and volume top folders cannot be moved from the disk map.
-- Inside the home folder the earlier rules are unchanged.
+- Inside the home folder, the standard top-level folders, the shell startup files and the credential stores are protected. Since 0.9.7 so is everything directly in `~/Library` and directly in `~/Library/Mobile Documents`, because macOS keeps Mail, Messages, app data and iCloud Drive there. Items below that level can move.
 - Items move to the Trash only. macOS may ask for an administrator password, and it refuses items that System Integrity Protection covers.
 - The other checks still run before each move: the item is a direct child of the opened folder, its device and inode match the listing, and its path has no control characters.
