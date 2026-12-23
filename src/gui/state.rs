@@ -692,7 +692,6 @@ impl State {
         }
     }
 
-    /// Replaces the status bar message.
     pub fn set_message(&mut self, kind: MessageKind, text: impl Into<String>) {
         self.message = StatusMessage {
             text: text.into(),
@@ -873,25 +872,29 @@ impl State {
             .is_some_and(|busy| !busy.mutating && busy.sections.contains(&section))
     }
 
-    /// True while a scan of `section` runs and no earlier rows are listed.
     pub fn is_first_scan(&self, section: Section) -> bool {
         self.is_scanning(section) && self.len(section) == 0
     }
 
-    /// True while a scan of `section` waits for the running job to end.
     pub fn is_waiting(&self, section: Section) -> bool {
         self.waiting == Some(section)
     }
 
-    /// Starts the scan for `section` at the person's request. While another
-    /// job runs, the request waits for its end; only the latest one is kept.
+    fn has_scan(&self, section: Section) -> bool {
+        match section {
+            Section::Activity => false,
+            Section::Homebrew => self.brew.is_some(),
+            _ => true,
+        }
+    }
+
     pub fn scan(&mut self, section: Section) {
-        if !self.can_start() {
+        if let Some(busy) = &self.busy {
             let running = match section {
                 Section::Overview => Section::Clean,
                 section => section,
             };
-            if !self.is_scanning(running) {
+            if self.has_scan(section) && !busy.sections.contains(&running) {
                 self.waiting = Some(section);
             }
             return;
@@ -911,7 +914,7 @@ impl State {
         if !self.can_start() {
             return;
         }
-        if section == Section::Homebrew && self.brew.is_none() {
+        if !self.has_scan(section) {
             return;
         }
         self.loaded[section.index()] = true;
@@ -1106,6 +1109,7 @@ impl State {
         }
         self.generation += 1;
         self.busy = None;
+        self.waiting = None;
         self.message = match self.operation_summary.take() {
             Some(summary) => StatusMessage {
                 text: format!(
@@ -1121,17 +1125,15 @@ impl State {
         };
     }
 
-    /// False while a job that changes files or ends processes runs; the window must stay open.
+    // ADR-0013: Quitting waits for a running job
     pub fn can_quit(&self) -> bool {
         !self.busy.as_ref().is_some_and(|busy| busy.mutating)
     }
 
-    /// The opposite of [`Self::can_quit`], for callers that cannot reach the state.
     pub fn mutating(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.mutating)
     }
 
-    /// Says that the running job keeps the window open, and remembers to close it afterwards.
     pub fn close_after_job(&mut self) {
         let Some(busy) = &self.busy else {
             return;
@@ -1144,7 +1146,6 @@ impl State {
         );
     }
 
-    /// True once, after the job that kept the window open has ended with nothing left to read.
     pub fn take_close(&mut self) -> bool {
         self.can_quit()
             && std::mem::take(&mut self.closes_after_job)
@@ -3178,6 +3179,54 @@ mod tests {
         assert_eq!(state.installer_items.len(), 4);
         state.update();
         assert!(state.can_start(), "it runs once");
+    }
+
+    #[test]
+    fn stopping_a_scan_also_drops_the_one_that_waits() {
+        let mut state = State::new(fixture_home(), None);
+        state.update();
+        state.section = Section::Installers;
+        state.scan(Section::Installers);
+        state.cancel_scan();
+        state.update();
+        assert!(!state.is_waiting(Section::Installers));
+        assert!(state.can_start(), "nothing reads Downloads after Stop");
+    }
+
+    #[test]
+    fn a_list_that_the_running_job_reads_again_is_scanned_once() {
+        let mut state = State::new(fixture_home(), None);
+        state.section = Section::Installers;
+        let mut reply = state.begin_job(
+            "Moving items to Trash".to_string(),
+            true,
+            vec![Section::Installers],
+        );
+        state.scan(Section::Installers);
+        let moved = OperationResult {
+            moved: 2,
+            bytes: 2_000,
+            ..OperationResult::default()
+        };
+        reply.send(Ok(WorkerMessage::Operation(Section::Installers, moved)));
+        wait_idle(&mut state);
+        state.update();
+        assert!(state.can_start());
+        assert_eq!(
+            state.message.text(),
+            "Moved 2 items (2.00 KB) to Trash. List refreshed."
+        );
+    }
+
+    #[test]
+    fn a_page_without_a_scan_does_not_replace_the_one_that_waits() {
+        let mut state = State::new(fixture_home(), None);
+        state.update();
+        state.scan(Section::Installers);
+        for page in [Section::Activity, Section::Homebrew] {
+            state.scan(page);
+            assert!(state.is_waiting(Section::Installers), "{page:?}");
+        }
     }
 
     #[test]
