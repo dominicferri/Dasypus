@@ -124,10 +124,13 @@ Caches and Applications scan together when the app opens. The other scans wait f
 | `Cmd-R` | Scan the current view again |
 | `↑` / `↓` | Move through a list |
 | `Space` | Select the highlighted item |
+| `Tab`, then `Space` or `Return` | Go to the next view, button or tick box, then press it |
 | `Cmd`-click | Select a tile on the disk map |
-| `Esc` | Close the open storage part, or stop a running scan |
+| `Esc` | Leave a filter or path field, close the open storage part, or stop a running scan |
+| `Cmd-W` | Close the window and quit |
+| `Cmd-M` | Minimize the window |
 
-The review dialog lists every path that will move and its size. `Return` and `Esc` both cancel it; only a click on **Move to Trash** proceeds. A Trash operation cannot be stopped. If you close or quit Dasypus while one runs, it finishes first and then closes. If something failed, the window stays open so you can read it.
+The review dialog lists every path that will move and its size. `Return` and `Esc` both cancel it; only a click on **Move to Trash** proceeds. A Trash operation cannot be stopped, so if you close or quit Dasypus while one runs, it finishes the move first and then closes. If something failed, the window stays open so you can read what happened.
 
 ## Sizes and speed
 

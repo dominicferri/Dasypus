@@ -59,5 +59,5 @@ See [ADR-0012](adr/0012-launch-lock-and-admin-prompts.md).
 See [ADR-0013](adr/0013-quit-waits-for-a-running-job.md).
 
 - While a move, a Homebrew uninstall, a prune or a quit of other processes runs, Dasypus refuses to close. This covers the close button, `Cmd-Q`, Quit in the Dock, log-out, restart and shutdown. The status bar says what still runs.
-- Dasypus closes by itself after the job. It stays open when something failed or when a dialog waits to be read. A log-out that was refused has to be started again.
-- A scan never keeps Dasypus open. Force Quit always ends it, also in the middle of a job.
+- Dasypus closes by itself after the job, but it stays open when something failed or when a dialog waits to be read. A refused log-out, restart or shutdown does not continue by itself, so you have to start it again.
+- A scan never keeps Dasypus open. Force Quit always ends it, even in the middle of a job, and then nothing reports what already moved.

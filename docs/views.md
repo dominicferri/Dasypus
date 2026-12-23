@@ -72,7 +72,7 @@ The details panel of an in-use cache lists what uses it, one line for each proce
 
 One row per saved conversation, grouped by tool. The tools whose conversations can move are Claude Code, Codex, Gemini CLI, Antigravity, Cursor agent, Kimi Code, Kimi, Reasonix and Grok. Conversations of Pi, Qwen Code, Continue CLI, GitHub Copilot CLI, OpenHands CLI, Mistral Vibe, Qoder CLI and Codebuff can move too.
 
-A conversation moves with every path that belongs to it. Tick one conversation, a whole tool, or Select all. Filter the list by text or age. You cannot tick a conversation that is in use.
+A conversation moves with every path that belongs to it. Tick one conversation, a whole tool, or Select all. Filter the list by text or age. You cannot tick a conversation that is in use. In a narrow window the list leaves out the project, but the details panel still shows it.
 
 OpenCode, Crush, cagent, Claude Science, Cursor editor, Kilo Code, Goose, llm, Zed and ZCode keep chats in a database with their settings. Dasypus shows those as read-only rows. Dasypus does not change shared prompt-history files or a tool's own index, so a tool may still list a moved conversation.
 
@@ -105,5 +105,7 @@ Every move to the Trash, Homebrew uninstall, prune and quit since the app opened
 ## When scans run
 
 Caches and Applications scan together when the app opens. Installer files, Large old files, Duplicate files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask Dasypus for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes.
+
+Only one scan runs at a time. If you ask for another one while it runs, Dasypus waits and starts yours when the first one ends. It keeps only your latest request, and Stop cancels both.
 
 Lists can be filtered by name and sorted by name, size, or last change.

@@ -1,6 +1,6 @@
 # ADR-0010: AI cache in-use check and prune
 
-Status: accepted, 2026-12-05; Quit added 2026-12-05; program names extended 2026-12-22
+Status: accepted, 2026-12-05. Quit added 2026-12-05. Program names extended 2026-12-22.
 
 ## Context
 
@@ -23,7 +23,8 @@ Some tools ship their own command that removes only the cache entries they no lo
 
 - Each entry of `CACHES` in `src/ai_leftovers.rs` holds its owner process names and its prune command, if any.
 - A cache is in use when a running process's program name is one of its owners, or when any process's command line names the cache folder or a path inside it. The program name is the last path part of the first word of the command line. When that program is `node`, `bun`, `deno` or a `python`, the last path part of the second word counts too, so `node /opt/homebrew/bin/codex` counts as `codex`. Owner names: `uv` and `uvx` for `.cache/uv`; `npx` and `npm` for `.npm/_npx`; `codex` and `Codex` for the three `.codex` caches; `whisper`; `claude` for the command-line cache; `Claude` for the desktop app cache; `firecrawl`. `.cache/torch` has no owner name, because any Python can load it; only the path rule applies.
-- Since 2026-12-22 three more kinds of command line count. When the path of an app bundle holds a space, as in `/Applications/AI Tools/Claude.app/Contents/MacOS/Claude`, the program name is the one after `Contents/MacOS/`. The interpreter names match in any letter case, because the framework build of Python runs as `Python`. Options before the script are skipped, so `node --no-warnings /opt/homebrew/bin/codex` counts as `codex` and `python3 -m whisper` as `whisper`. A word right after an option counts too, because it can be the script or the value of that option. A wrong match only keeps a cache locked.
+- Since 2026-12-22 three more kinds of command line count. `ps` prints the same space inside a path and before an argument. When the path of an app bundle holds a space, as in `/Applications/AI Tools/Claude.app/Contents/MacOS/Claude`, the first word is only a part of the path. So the name after `Contents/MacOS/` counts as well. The interpreter names match in any letter case, because the framework build of Python runs as `Python`. Options before the script are skipped, so `node --no-warnings /opt/homebrew/bin/codex` counts as `codex`. A word right after an option counts too, because it can be the script or the value of that option. After `-m` the module name is the last word that counts, so `python3 -m whisper` counts as `whisper`.
+- These rules can also match a program that does not use the cache. The cache then stays locked, and the details panel lists that program with a Quit… button. The first quit dialog shows its full command line before anything stops.
 - The process list is read once per scan and once per move check with `/bin/ps -A -ww -o pid=,ppid=,uid=,args=`. Dasypus itself is left out. When the list cannot be read or is empty, every cache counts as in use.
 - The scan keeps which processes made each cache count as in use: PID, owning user ID, the full command line, and a short command for display. The short command is the program name and the next three words, a word that starts with `/` shortened to its last path part, with control and invisible format characters removed and cut to 60 characters.
 - The details panel of an in-use cache lists those processes, one line each, PID then short command, at most 8 lines, then "and N more".

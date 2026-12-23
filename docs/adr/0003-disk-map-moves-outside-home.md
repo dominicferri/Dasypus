@@ -1,6 +1,6 @@
 # ADR-0003: What the disk map may move outside the home folder
 
-Status: accepted, 2026-12-03; home folder rules extended 2026-12-22
+Status: accepted, 2026-12-03. Home folder rules extended 2026-12-22.
 
 ## Context
 

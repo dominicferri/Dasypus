@@ -12,13 +12,13 @@ Status: accepted, 2026-12-22
 ## Decision
 
 - At launch, Dasypus adds `applicationShouldTerminate:` to the class of the toolkit's delegate. The answer is `NSTerminateCancel` while one of the four jobs runs, and `NSTerminateNow` at any other time, a scan included.
-- A refused quit becomes a close request for the window, so both take the same path. The status bar says what still runs and that Dasypus closes when that is done.
-- After the job, Dasypus closes by itself. It stays open when something failed or when a dialog waits to be read.
+- macOS asks between two frames, outside the code that draws the window. So a refused quit becomes a close request for the window, and both take the same path. The status bar says what still runs and that Dasypus closes when that is done.
+- After the job, Dasypus closes by itself, but it stays open when something failed or when a dialog waits to be read.
 - The check runs in the toolkit's logic step, which also runs for a window that is not drawn.
 - `NSTerminateLater` is not used. AppKit describes it for an app that asks the person a question before it quits, and Dasypus asks none.
 
 ## Consequences
 
-- A log-out, restart or shutdown that comes during a job is cancelled. Dasypus closes after the job, and the person starts the log-out again.
-- A job that never ends keeps Dasypus open. Force Quit still ends it.
-- The answer depends on the delegate that the toolkit sets. `tests/macos_app.rs` asks macOS for a real quit during a job and after it, so a toolkit update that breaks this fails the tests.
+- A log-out, restart or shutdown that comes during a job is cancelled. Dasypus closes after the job, but the person has to log out again.
+- A job that never ends keeps Dasypus open, but Force Quit still ends it.
+- The answer depends on the delegate that the toolkit sets. `tests/macos_app.rs` asks macOS for a real quit during a job and after it, so a toolkit update that breaks this fails the tests. The test opens no window and shows no Dock icon.
