@@ -188,14 +188,14 @@ Dasypus has two parts: a library that finds, sizes and guards files, and an egui
 
 ```mermaid
 flowchart TD
-  L0["Core<br/>19 files"]
-  L1["Entry points<br/>1 file"]
+  L0["Entry points<br/>1 file"]
+  L1["Core<br/>21 files"]
   L2["Tooling<br/>2 files"]
   L3["Vendored<br/>2 files"]
-  L4["Tests<br/>1 file"]
-  L0 -->|10| L4
-  L1 -->|2| L0
-  L4 -->|1| L0
+  L4["Tests<br/>2 files"]
+  L1 -->|10| L4
+  L0 -->|4| L1
+  L4 -->|2| L1
 ```
 
 The number on an arrow is the number of links that go from one layer to the other.
@@ -204,11 +204,11 @@ The number on an arrow is the number of links that go from one layer to the othe
 
 `src/scanner.rs` is the file that most others depend on. `src/trash.rs` calls the guard and identity functions in `src/scanner.rs` before each move.
 
-11 of 21 files: the most connected ones, test files left out, joined by the 10 strongest of the 50 links between them.
+11 of 24 files: the most connected ones, test files left out, joined by the 10 strongest of the 53 links between them.
 
 ```mermaid
 flowchart LR
-  subgraph G0["Core"]
+  subgraph G1["Core"]
     direction TB
     N0["scanner.rs"]
     N1["trash.rs"]
@@ -216,11 +216,11 @@ flowchart LR
     N3["ai_leftovers.rs"]
     N4["mod.rs"]
     N5["state.rs"]
-    N8["terminal_chats.rs"]
-    N9["homebrew.rs"]
-    N10["leftovers.rs"]
-    N11["duplicates.rs"]
-    N12["system.rs"]
+    N8["system.rs"]
+    N9["terminal_chats.rs"]
+    N10["homebrew.rs"]
+    N11["leftovers.rs"]
+    N12["duplicates.rs"]
   end
   N1 --> N0
   N2 --> N0
