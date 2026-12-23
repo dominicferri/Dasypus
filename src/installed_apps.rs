@@ -1,5 +1,5 @@
 use crate::layout::app_folders;
-use crate::scanner::{plist_text, with_plist, Control};
+use crate::scanner::{info_plist, plist_text, with_plist, Control};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{ns_string, NSDictionary, NSString};
 use std::collections::HashSet;
@@ -117,15 +117,7 @@ fn find_bundles(folder: &Path, depth: usize, embed: usize, owners: &mut Owners, 
 }
 
 fn add_bundle(bundle: &Path, embed: usize, owners: &mut Owners, control: &Control) {
-    let contents_info = bundle.join("Contents/Info.plist");
-    let wrapped_info = bundle.join("WrappedBundle/Info.plist");
-    let info = if matches!(fs::metadata(&contents_info), Err(error) if error.kind() == ErrorKind::NotFound)
-        && !matches!(fs::metadata(&wrapped_info), Err(error) if error.kind() == ErrorKind::NotFound)
-    {
-        wrapped_info
-    } else {
-        contents_info
-    };
+    let info = info_plist(bundle);
     let read = with_plist(&info, |dictionary| {
         (
             plist_text(dictionary, ns_string!("CFBundleIdentifier")),

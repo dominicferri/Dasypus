@@ -1281,8 +1281,23 @@ fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
     ]
 }
 
+/// The property list that describes an app. An iPhone or iPad app has none in
+/// `Contents`: it wraps the real app and links to it as `WrappedBundle`.
+pub(crate) fn info_plist(bundle: &Path) -> PathBuf {
+    let missing = |file: &Path| {
+        fs::metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let contents = bundle.join("Contents/Info.plist");
+    let wrapped = bundle.join("WrappedBundle/Info.plist");
+    if missing(&contents) && !missing(&wrapped) {
+        wrapped
+    } else {
+        contents
+    }
+}
+
 fn read_bundle_info(app_path: &Path) -> (Option<String>, Option<String>) {
-    with_plist(&app_path.join("Contents/Info.plist"), |dictionary| {
+    with_plist(&info_plist(app_path), |dictionary| {
         (
             plist_text(dictionary, ns_string!("CFBundleIdentifier")),
             plist_text(dictionary, ns_string!("CFBundleShortVersionString")),
@@ -2030,6 +2045,27 @@ mod tests {
             .iter()
             .all(|data| data.bytes == du_bytes(&data.path)));
         assert!(!apps[0].include_data, "app data starts unticked");
+    }
+
+    #[test]
+    fn an_iphone_app_shows_the_details_of_the_app_it_wraps() {
+        let home = fresh_scratch("wrapped-app");
+        let app = home.join("Applications/Reader.app");
+        let wrapped = app.join("Wrapper/ReaderPad.app");
+        fs::create_dir_all(&wrapped).unwrap();
+        std::os::unix::fs::symlink("Wrapper/ReaderPad.app", app.join("WrappedBundle")).unwrap();
+        fs::write(
+            wrapped.join("Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <plist version=\"1.0\"><dict>\
+             <key>CFBundleIdentifier</key><string>com.example.reader</string>\
+             <key>CFBundleShortVersionString</key><string>4.2</string>\
+             </dict></plist>",
+        )
+        .unwrap();
+        let apps = describe_apps(vec![app], &home, &go());
+        assert_eq!(apps[0].bundle_id.as_deref(), Some("com.example.reader"));
+        assert_eq!(apps[0].version.as_deref(), Some("4.2"));
     }
 
     #[test]

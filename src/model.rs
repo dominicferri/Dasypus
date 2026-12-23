@@ -274,13 +274,13 @@ pub fn format_bytes(bytes: u64) -> String {
     }
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
+    while value >= 999.5 && unit < UNITS.len() - 1 {
         value /= 1000.0;
         unit += 1;
     }
-    if value >= 100.0 {
+    if value >= 99.95 {
         format!("{value:.0} {}", UNITS[unit])
-    } else if value >= 10.0 {
+    } else if value >= 9.995 {
         format!("{value:.1} {}", UNITS[unit])
     } else {
         format!("{value:.2} {}", UNITS[unit])
@@ -299,5 +299,14 @@ mod tests {
         assert_eq!(format_bytes(12_500), "12.5 KB");
         assert_eq!(format_bytes(150_000_000), "150 MB");
         assert_eq!(format_bytes(2_400_000_000), "2.40 GB");
+    }
+
+    #[test]
+    fn a_size_that_rounds_up_to_the_next_step_keeps_three_digits() {
+        assert_eq!(format_bytes(999_499), "999 KB");
+        assert_eq!(format_bytes(999_999), "1.00 MB");
+        assert_eq!(format_bytes(999_999_999_999), "1.00 TB");
+        assert_eq!(format_bytes(9_999), "10.0 KB");
+        assert_eq!(format_bytes(99_990), "100 KB");
     }
 }
