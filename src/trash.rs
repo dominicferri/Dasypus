@@ -366,7 +366,6 @@ fn has_unselected_sibling(apps: &[AppItem], app: &AppItem) -> bool {
     })
 }
 
-/// The bundle ID as macOS compares it in a file name: without letter case.
 fn data_owner(app: &AppItem) -> Option<String> {
     app.bundle_id.as_deref().map(str::to_lowercase)
 }

@@ -1,5 +1,4 @@
-//! Asks macOS to quit this process twice: once while a job runs, and once after it. Runs on the
-//! main thread with winit's own app object, and opens no window and no Dock icon.
+// ADR-0013: Quitting waits for a running job
 
 use dasypus::macos_app;
 use objc2::runtime::AnyObject;

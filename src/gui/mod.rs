@@ -64,8 +64,6 @@ impl Dasypus {
         self.state.show_full_disk_banner_if_refused();
     }
 
-    /// Keeps the window open while a job changes files, then closes it. Runs before each frame, and
-    /// alone while the window is hidden.
     // ADR-0013: Quitting waits for a running job
     pub fn answer_close_request(&mut self, ctx: &egui::Context) {
         if ctx.input(|input| input.viewport().close_requested()) && !self.state.can_quit() {
@@ -78,8 +76,7 @@ impl Dasypus {
         }
     }
 
-    /// Returns the answer to macOS's quit request, which arrives between two frames. A refused
-    /// request becomes a close request, so the window explains it and closes after the job.
+    // ADR-0013: Quitting waits for a running job
     pub fn quit_check(&self, ctx: &egui::Context) -> impl Fn() -> bool + Send + Sync + 'static {
         let ctx = ctx.clone();
         let mutating = self.state.mutating();
