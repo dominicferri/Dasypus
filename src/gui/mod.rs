@@ -2237,30 +2237,52 @@ impl Dasypus {
         {
             toggle_all = true;
         }
+        const ROW_HEIGHT: f32 = 30.0;
+        let gap = ui.spacing().item_spacing.y;
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut rest = order.as_slice();
             for group in groups {
-                let indices: Vec<usize> = order
-                    .iter()
-                    .copied()
-                    .filter(|index| group.contains(index))
-                    .collect();
+                let first_row = order.len() - rest.len();
+                let shown = rest.partition_point(|&index| index < group.end);
+                let (indices, after) = rest.split_at(shown);
+                rest = after;
                 if indices.is_empty() {
                     continue;
                 }
                 let first = &items[group.start];
                 let copies = group.len() as u64;
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
+                let heading = ui.painter().layout(
+                    format!(
                         "{} · {} each · {} copies · {} reclaimable",
                         first.name,
                         format_bytes(first.bytes),
                         copies,
                         format_bytes(first.bytes * (copies - 1))
-                    ))
-                    .font(medium(14.0))
-                    .color(CHALK),
+                    ),
+                    medium(14.0),
+                    CHALK,
+                    ui.available_width(),
                 );
+                let rows_top = 6.0 + heading.size().y + gap + 4.0;
+                let height = rows_top + shown as f32 * (ROW_HEIGHT + gap) - gap;
+                let size = Vec2::new(ui.available_width(), height);
+                let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                let arrow_row = self.arrow_row.and_then(|row| row.checked_sub(first_row));
+                if let Some(row) = arrow_row.filter(|&row| row < shown) {
+                    let row_top = area.top() + rows_top + row as f32 * (ROW_HEIGHT + gap);
+                    let top = if row == 0 { area.top() } else { row_top };
+                    ui.scroll_to_rect_animation(
+                        Rect::from_x_y_ranges(area.x_range(), top..=row_top + ROW_HEIGHT),
+                        None,
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
+                if !ui.is_rect_visible(area) {
+                    continue;
+                }
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+                ui.add_space(6.0);
+                ui.label(heading);
                 ui.add_space(4.0);
                 egui::Frame::new().fill(rows).show(ui, |ui| {
                     TableBuilder::new(ui)
@@ -2273,7 +2295,7 @@ impl Dasypus {
                         .column(Column::exact(120.0))
                         .column(Column::exact(60.0))
                         .body(|body| {
-                            body.rows(30.0, indices.len(), |mut row| {
+                            body.rows(ROW_HEIGHT, indices.len(), |mut row| {
                                 let index = indices[row.index()];
                                 let item = &items[index];
                                 row.set_selected(focused == Some(index));
@@ -5471,6 +5493,78 @@ mod tests {
         }
         harness.run_steps(3);
         assert!(row_is_on_screen(&harness, "Select item-000"));
+    }
+
+    fn many_duplicates(groups: u64) -> Harness<'static, Dasypus> {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        harness
+            .state_mut()
+            .state
+            .select_section(Section::Duplicates);
+        harness.state_mut().state.scan(Section::Duplicates);
+        settle(&mut harness);
+        duplicate_groups(&mut harness, groups);
+        harness.run_steps(3);
+        harness
+    }
+
+    #[test]
+    fn duplicates_draws_only_the_groups_in_view() {
+        let harness = many_duplicates(500);
+        let headings = harness.query_all_by_label_contains("reclaimable").count();
+        assert!((5..=10).contains(&headings), "{headings} groups drawn");
+    }
+
+    #[test]
+    fn the_keyboard_focus_stays_on_its_tick_box_while_duplicates_scroll() {
+        let mut harness = many_duplicates(100);
+        let tick_box = "Select ~/Library/Caches/copy-0009";
+        let first_heading = "file-0000 · 4.10 KB each · 2 copies · 4.10 KB reclaimable";
+        tab_to(&mut harness, tick_box);
+        let pointer = harness.get_by_label(tick_box).rect().center();
+        harness.hover_at(pointer);
+        assert!(harness.query_by_label(first_heading).is_some());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -240.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(20);
+        assert!(harness.query_by_label(first_heading).is_none());
+        harness.key_press(Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().state.duplicate_items[9].selected);
+        assert_eq!(
+            harness.state().state.selected_total(Section::Duplicates).0,
+            1
+        );
+    }
+
+    #[test]
+    fn duplicates_scroll_with_the_row_that_the_arrow_keys_highlight() {
+        let mut harness = many_duplicates(100);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(3);
+        let row_40 = "Select ~/Library/Caches/copy-0040";
+        assert!(!row_is_on_screen(&harness, row_40));
+        for _ in 0..40 {
+            harness.key_press(Key::ArrowDown);
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.focus_index(), Some(40));
+        assert!(row_is_on_screen(&harness, row_40));
+        for _ in 0..40 {
+            harness.key_press(Key::ArrowUp);
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.focus_index(), Some(0));
+        let heading = "file-0000 · 4.10 KB each · 2 copies · 4.10 KB reclaimable";
+        assert!(row_is_on_screen(&harness, heading));
     }
 
     #[test]
