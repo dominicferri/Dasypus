@@ -229,7 +229,7 @@ impl Section {
             },
             Self::Activity => &SectionSpec {
                 title: "Activity",
-                description: "Everything Dasypus moved to Trash or uninstalled since it opened.",
+                description: "Everything Dasypus moved to Trash, uninstalled, pruned or quit since it opened.",
                 ..SectionSpec::BASE
             },
         }
@@ -664,7 +664,6 @@ impl State {
         self.section = section;
     }
 
-    /// Replaces the status bar message.
     pub fn show_full_disk_banner_if_refused(&mut self) {
         self.full_disk_banner =
             system::full_disk_access(&self.privacy_probe) == FullDiskAccess::Missing;
@@ -693,6 +692,7 @@ impl State {
         }
     }
 
+    /// Replaces the status bar message.
     pub fn set_message(&mut self, kind: MessageKind, text: impl Into<String>) {
         self.message = StatusMessage {
             text: text.into(),

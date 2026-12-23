@@ -1722,7 +1722,7 @@ impl Dasypus {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Dasypus never quits apps. If one should not be this busy, quit it from the app itself or from Activity Monitor.")
+            RichText::new("This check only looks. If an app should not be this busy, quit it from the app itself or from Activity Monitor.")
                 .small()
                 .color(silt(ui)),
         );
@@ -3271,13 +3271,14 @@ impl Dasypus {
                             state::PendingAction::Chats(_) => ("conversation", "conversations"),
                             _ => ("location", "locations"),
                         };
-                        let mut summary = format!(
-                            "{} in {}.",
-                            format_bytes(total),
-                            plural(confirmation.moves.len(), one, many)
-                        );
+                        let count = confirmation.moves.len();
+                        let mut summary =
+                            format!("{} in {}.", format_bytes(total), plural(count, one, many));
                         if cache_warnings.is_none() {
-                            summary.push_str(" You can put them back from the Trash until you empty it.");
+                            let them = if count == 1 { "it" } else { "them" };
+                            summary.push_str(&format!(
+                                " You can put {them} back from the Trash until you empty it."
+                            ));
                         }
                         ui.label(RichText::new(summary).color(silt(ui)));
                     }
@@ -4995,6 +4996,31 @@ mod tests {
             long.height() > short.height() * 1.8,
             "a path wider than the dialog takes a second line: {short:?} {long:?}"
         );
+    }
+
+    #[test]
+    fn the_review_dialog_counts_one_item_as_one() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 3);
+        for (tick, summary) in [
+            (
+                0,
+                "1.00 MB in 1 location. You can put it back from the Trash until you empty it.",
+            ),
+            (
+                1,
+                "2.00 MB in 2 locations. You can put them back from the Trash until you empty it.",
+            ),
+        ] {
+            let state = &mut harness.state_mut().state;
+            state.confirmation = None;
+            state.toggle(tick);
+            state.review();
+            harness.run_steps(3);
+            harness.get_by_label(summary);
+        }
     }
 
     fn duplicate_groups(harness: &mut Harness<'static, Dasypus>, groups: u64) {
@@ -7335,10 +7361,15 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("mds_stores");
         harness.get_by_label("120% of a core");
-        harness.get_by_label_contains("Dasypus never quits apps");
+        harness.get_by_label(
+            "This check only looks. If an app should not be this busy, quit it from the app itself or from Activity Monitor.",
+        );
         shot(&mut harness, "system");
         nav(&mut harness, "Activity");
         harness.run_steps(2);
+        harness.get_by_label(
+            "Everything Dasypus moved to Trash, uninstalled, pruned or quit since it opened.",
+        );
         harness.get_by_label("Nothing moved yet");
         harness
             .state_mut()

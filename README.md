@@ -149,7 +149,7 @@ The build creates `build/<version>/Dasypus.app` from a fresh staging folder, ver
 
 The interface tests run headless through `egui_kittest` and never open a window. Set `DASYPUS_SHOTS=<folder>` to save a PNG of each tested screen; the screenshots on this page come from those tests.
 
-Ten tests do not run by default, because they read real folders on the Mac or move scratch files to the real Trash. [docs/testing.md](docs/testing.md) says what each one does and how to run it.
+Thirteen tests do not run by default, because they read real folders on the Mac or move scratch files to the real Trash. [docs/testing.md](docs/testing.md) says what each one does and how to run it.
 
 ## Source layout
 
@@ -245,7 +245,7 @@ Dasypus was named MacCleanUp before version 0.8.0.
 
 [Mole](https://github.com/tw93/Mole) 1.74.0 (GPL-3.0) supplied the behavior and safety requirements reviewed for this independent implementation. No Mole code is included, and no Mole scripts or binaries are bundled or invoked.
 
-Version 0.9.2 does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, update, or administrator-only workflows. Touch ID guards only the launch, and the password prompt serves only `sudo` for brew.
+Dasypus does not implement Mole's Optimize maintenance tasks (it has only the read-only CPU check), Purge, Slim, update, or administrator-only workflows. Touch ID guards only the launch, and the password prompt serves only `sudo` for brew.
 
 ## License
 

@@ -86,7 +86,7 @@ Virtual machine bundles and simulator devices, which can move to the Trash. Dasy
 
 ### Disk map
 
-The items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. A sortable list is under the map.
+The items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. The list under the map shows the same items, largest first.
 
 Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them.
 
@@ -100,7 +100,7 @@ A performance check lists any app or system process that averaged 80% or more of
 
 ### Activity
 
-Every Trash operation since the app opened, with each path that moved and any failures.
+Every move to the Trash, Homebrew uninstall, prune and quit since the app opened. An entry shows the paths that moved or the commands that ran, and any failures.
 
 ## When scans run
 

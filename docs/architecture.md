@@ -131,5 +131,7 @@ The history is short, and its dates are in UTC, so the last commit shows as 2026
 - `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
 - `src/gui/vibrancy.rs`: the blurred backdrop behind the window
 - `src/gui/treemap.rs`: squarified treemap layout for the disk map
+- `src/app_lock.rs`: the macOS prompt that unlocks Dasypus with Touch ID, an Apple Watch, or the login password
+- `src/macos_app.rs`: the answer to macOS when it asks the app to quit, and the File and Window menus
 - `src/main.rs`: command-line flags and window setup
 - `docs/adr/`: one record for each design decision. [README.md](README.md) lists them and the other documents.
