@@ -4272,6 +4272,7 @@ mod tests {
         let mut app = Dasypus::new(home, Surface::Frosted, None);
         app.state.ai_processes = Arc::new(|| Some(Vec::new()));
         app.state.process_control = Arc::new(state::fake_processes::FakeProcesses::new(&[], &[]));
+        app.state.skip_app_scan();
         Harness::builder()
             .with_size(Vec2::new(1240.0, 800.0))
             .with_accessibility_check(false)
@@ -5806,12 +5807,13 @@ mod tests {
 
     #[test]
     fn cache_warning_survives_bulk_selection_and_cancel_at_minimum_size() {
-        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-tool-cache");
-        let browser = "Library/Caches/camoufox-mcp-260-b39/Camoufox.app/Contents/MacOS/camoufox";
+        let home =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-model-cache");
+        let model = ".cache/huggingface/hub/model.bin";
         plant(
             &home,
             &[
-                (browser, 15_000),
+                (model, 15_000),
                 ("Library/Caches/com.example.safe/data", 90_000),
             ],
         );
@@ -5831,15 +5833,15 @@ mod tests {
             .any(|item| item.selected && item.name == "com.example.safe"));
         assert!(items
             .iter()
-            .any(|item| !item.selected && item.name == "camoufox-mcp-260-b39"));
-        harness.get_by_label("Select camoufox-mcp-260-b39").click();
+            .any(|item| !item.selected && item.name == "huggingface"));
+        harness.get_by_label("Select huggingface").click();
         harness.run_steps(3);
         harness.get_by_label("What can stop working");
-        harness.get_by_label_contains("Moving this folder removes the Camoufox browser.");
+        harness.get_by_label_contains("AI tools can lose access to downloaded models.");
         harness.get_by_label("Move 2 items to Trash…").click();
         harness.run_steps(3);
         let mixed = harness.state().state.confirmation.as_ref().unwrap();
-        assert_eq!(mixed.moves[0].0, "~/Library/Caches/camoufox-mcp-260-b39");
+        assert_eq!(mixed.moves[0].0, "~/.cache/huggingface");
         assert_eq!(mixed.moves[1].0, "~/Library/Caches/com.example.safe");
         harness.key_press(Key::Escape);
         harness.run_steps(3);
@@ -5870,29 +5872,28 @@ mod tests {
         harness.get_by_label_contains("use Put Back in the Trash");
         let review = harness.state().state.confirmation.as_ref().unwrap();
         assert_eq!(review.moves.len(), 1);
-        assert_eq!(review.moves[0].0, "~/Library/Caches/camoufox-mcp-260-b39");
+        assert_eq!(review.moves[0].0, "~/.cache/huggingface");
         let state::PendingAction::Items(_, warnings) = &review.action else {
             panic!("expected item review");
         };
-        assert!(warnings[&review.moves[0].0].contains("Camoufox browser"));
+        assert!(warnings[&review.moves[0].0].contains("downloaded models"));
         harness.key_press(Key::Enter);
         harness.run_steps(3);
         assert!(harness.state().state.confirmation.is_none());
         assert!(harness.state().state.activity.is_empty());
-        assert!(home.join(browser).is_file());
+        assert!(home.join(model).is_file());
     }
 
     #[test]
     fn warning_chip_click_explains_without_selecting() {
-        let home =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-warning-chip");
-        let browser = "Library/Caches/camoufox-mcp-260-b39/Camoufox.app/Contents/MacOS/camoufox";
-        plant(&home, &[(browser, 15_000)]);
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-model-chip");
+        let model = ".cache/huggingface/hub/model.bin";
+        plant(&home, &[(model, 15_000)]);
         let mut harness = harness(home);
         settle(&mut harness);
         nav(&mut harness, "Caches and logs");
         settle(&mut harness);
-        let why = "Moving this folder removes the Camoufox browser.";
+        let why = "AI tools can lose access to downloaded models.";
         let keep = "Leave the folder unchecked to keep it.";
         assert_eq!(harness.query_all_by_label(keep).count(), 0);
         let chip = harness
@@ -7525,7 +7526,10 @@ mod tests {
                 return true;
             }
             if harness.state().state.busy.is_none() {
-                return false;
+                return (0..3).any(|_| {
+                    harness.step();
+                    window_commands(harness).contains(&egui::ViewportCommand::Close)
+                });
             }
             std::thread::sleep(Duration::from_millis(5));
         }

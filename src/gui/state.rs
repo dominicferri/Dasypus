@@ -2950,6 +2950,12 @@ mod tests {
         );
     }
 
+    impl State {
+        pub fn skip_app_scan(&mut self) {
+            self.loaded[Section::Applications.index()] = true;
+        }
+    }
+
     pub fn wait_idle(state: &mut State) {
         for _ in 0..12_000 {
             state.poll_worker();
@@ -3067,6 +3073,7 @@ mod tests {
     #[test]
     fn progress_resets_per_scan_and_never_moves_backward() {
         let mut state = State::new(fixture_home(), None);
+        state.section = Section::Activity;
         state.progress.fraction = Some(0.9);
         state.scan(Section::Installers);
         assert_eq!(
