@@ -148,13 +148,45 @@ fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn program_names(command: &str) -> impl Iterator<Item = &str> {
-    let mut words = command.split_whitespace().map(base_name);
-    let first = words.next();
-    let interpreted =
-        first.is_some_and(|first| INTERPRETERS.iter().any(|name| first.starts_with(name)));
-    let second = words.next().filter(|_| interpreted);
-    first.into_iter().chain(second)
+/// Splits a command line after the program's path. `ps` prints the same space
+/// inside a path and before an argument, so a path that holds a space is only
+/// known from the bundle folders that follow it.
+fn split_program(command: &str) -> (&str, &str) {
+    const BUNDLE_PROGRAMS: &str = ".app/Contents/MacOS/";
+    let known = command
+        .find(BUNDLE_PROGRAMS)
+        .filter(|&at| command.starts_with('/') && !command[..at].contains(" /"))
+        .map_or(0, |at| at + BUNDLE_PROGRAMS.len());
+    let end = command[known..]
+        .find(char::is_whitespace)
+        .map_or(command.len(), |at| known + at);
+    command.split_at(end)
+}
+
+/// The program a command line runs. For an interpreter that is also its script
+/// or module: the words up to the first one that does not follow an option,
+/// because a word after an option can be the option's value or the script.
+fn program_names(command: &str) -> Vec<&str> {
+    let (program, arguments) = split_program(command);
+    let program = base_name(program);
+    let mut names = vec![program];
+    let program = program.to_lowercase();
+    if !INTERPRETERS.iter().any(|name| program.starts_with(name)) {
+        return names;
+    }
+    let mut after_option = false;
+    for word in arguments.split_whitespace() {
+        if word.starts_with('-') {
+            after_option = !word.contains('=');
+            continue;
+        }
+        names.push(base_name(word));
+        if !after_option {
+            break;
+        }
+        after_option = false;
+    }
+    names
 }
 
 pub(crate) fn names_path_inside(command: &str, folder: &str) -> bool {
@@ -168,7 +200,10 @@ pub(crate) fn names_path_inside(command: &str, folder: &str) -> bool {
 }
 
 fn uses_cache(owners: &[&str], folder: &str, command: &str) -> bool {
-    program_names(command).any(|name| owners.contains(&name)) || names_path_inside(command, folder)
+    program_names(command)
+        .iter()
+        .any(|name| owners.contains(name))
+        || names_path_inside(command, folder)
 }
 
 pub(crate) fn cache_in_use(
@@ -1675,6 +1710,45 @@ mod tests {
             !in_use("Library/Application Support/Claude/Cache", &["claude"]),
             "the command-line tool does not use the desktop app's cache"
         );
+    }
+
+    #[test]
+    fn a_tool_counts_as_running_however_its_interpreter_was_started() {
+        let framework_python = "/opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python";
+        for command in [
+            format!("{framework_python} /Users/me/.local/bin/whisper talk.mp3"),
+            "python3 -m whisper talk.mp3".to_string(),
+            "/usr/bin/python3 -W ignore -m whisper talk.mp3".to_string(),
+        ] {
+            assert!(in_use(".cache/whisper", &[&command]), "{command}");
+        }
+        for command in [
+            "node --max-old-space-size=8192 /opt/homebrew/bin/codex exec",
+            "node --no-warnings --require ./hook.js /opt/homebrew/bin/codex exec",
+        ] {
+            assert!(in_use(".codex/cache", &[command]), "{command}");
+        }
+        for (relative, command) in [
+            (".cache/uv", "python3 -m uvicorn app:main"),
+            (".cache/whisper", "python3 notes.py -m whisper"),
+            (".codex/cache", "node server.js codex"),
+        ] {
+            assert!(!in_use(relative, &[command]), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_app_in_a_folder_with_a_space_in_its_name_counts_as_running() {
+        let cache = "Library/Application Support/Claude/Cache";
+        for command in [
+            "/Applications/AI Tools/Claude.app/Contents/MacOS/Claude",
+            "/Volumes/My Disk/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer) --type=renderer",
+        ] {
+            assert!(in_use(cache, &[command]), "{command}");
+        }
+        let names_the_app =
+            "/usr/bin/codesign --verify /Applications/Claude.app/Contents/MacOS/Claude";
+        assert!(!in_use(cache, &[names_the_app]));
     }
 
     #[test]
