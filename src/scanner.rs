@@ -1076,7 +1076,7 @@ fn is_movable_shared_path(path: &Path) -> bool {
 /// credential stores. Outside it: everything except items inside the shared
 /// areas.
 pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
-    const PROTECTED_HOME_CHILDREN: [&str; 22] = [
+    const PROTECTED_HOME_CHILDREN: [&str; 24] = [
         "Applications",
         "Desktop",
         "Documents",
@@ -1097,6 +1097,8 @@ pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
         ".zlogin",
         ".zlogout",
         ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
         ".bashrc",
         ".profile",
     ];
@@ -1281,8 +1283,6 @@ fn exact_bundle_caches(home: &Path, bundle_id: &str) -> [PathBuf; 2] {
     ]
 }
 
-/// The property list that describes an app. An iPhone or iPad app has none in
-/// `Contents`: it wraps the real app and links to it as `WrappedBundle`.
 pub(crate) fn info_plist(bundle: &Path) -> PathBuf {
     let missing = |file: &Path| {
         fs::metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -2283,6 +2283,8 @@ mod tests {
             ".zlogin",
             ".zlogout",
             ".bash_profile",
+            ".bash_login",
+            ".bash_logout",
             ".bashrc",
             ".profile",
         ] {
