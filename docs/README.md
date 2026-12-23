@@ -26,7 +26,10 @@ Each record in `adr/` gives one decision, the reason for it, and what follows fr
 | [ADR-0007](adr/0007-terminal-chats.md) | Terminal chats |
 | [ADR-0008](adr/0008-duplicate-files.md) | Duplicate files |
 | [ADR-0009](adr/0009-single-finder-request.md) | One Finder request per operation |
+| [ADR-0010](adr/0010-ai-cache-prune.md) | AI cache in-use check and prune |
 | [ADR-0011](adr/0011-build-folders-only-in-projects.md) | Build folders only in projects |
+| [ADR-0012](adr/0012-launch-lock-and-admin-prompts.md) | Touch ID lock, Full Disk Access check and the Homebrew password prompt |
+| [ADR-0013](adr/0013-quit-waits-for-a-running-job.md) | Quitting waits for a running job |
 
 ## Pictures
 

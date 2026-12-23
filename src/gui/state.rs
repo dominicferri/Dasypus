@@ -30,6 +30,7 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -565,6 +566,8 @@ pub struct State {
     /// backward, even when a later phase adds items to measure.
     pub progress: ScanProgress,
     waiting: Option<Section>,
+    mutating: Arc<AtomicBool>,
+    closes_after_job: bool,
     waker: Option<Waker>,
 }
 
@@ -635,6 +638,8 @@ impl State {
             control: Arc::default(),
             progress: ScanProgress::default(),
             waiting: None,
+            mutating: Arc::default(),
+            closes_after_job: false,
             waker: None,
         }
     }
@@ -1116,9 +1121,35 @@ impl State {
         };
     }
 
-    /// False while a Trash operation runs; the window must stay open.
+    /// False while a job that changes files or ends processes runs; the window must stay open.
     pub fn can_quit(&self) -> bool {
         !self.busy.as_ref().is_some_and(|busy| busy.mutating)
+    }
+
+    /// The opposite of [`Self::can_quit`], for callers that cannot reach the state.
+    pub fn mutating(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.mutating)
+    }
+
+    /// Says that the running job keeps the window open, and remembers to close it afterwards.
+    pub fn close_after_job(&mut self) {
+        let Some(busy) = &self.busy else {
+            return;
+        };
+        let doing = job_phrase(&busy.label);
+        self.closes_after_job = true;
+        self.set_message(
+            MessageKind::Info,
+            format!("Dasypus is still {doing}. It closes when that is done."),
+        );
+    }
+
+    /// True once, after the job that kept the window open has ended with nothing left to read.
+    pub fn take_close(&mut self) -> bool {
+        self.can_quit()
+            && std::mem::take(&mut self.closes_after_job)
+            && !self.message.is_error()
+            && self.notice.is_none()
     }
 
     fn spawn<F>(&mut self, label: impl Into<String>, sections: Vec<Section>, work: F)
@@ -1145,6 +1176,7 @@ impl State {
         self.generation += 1;
         self.control = Arc::default();
         self.progress = ScanProgress::default();
+        self.mutating.store(mutating, Ordering::SeqCst);
         self.busy = Some(Busy {
             label,
             mutating,
@@ -1202,6 +1234,7 @@ impl State {
                 continue;
             }
             self.control = Arc::default();
+            self.mutating.store(false, Ordering::SeqCst);
             let message = match outcome {
                 Ok(message) => message,
                 Err(details) => {

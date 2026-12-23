@@ -13,6 +13,8 @@ pub mod homebrew;
 pub(crate) mod installed_apps;
 pub(crate) mod layout;
 pub mod leftovers;
+/// The File and Window menus, and the answer to macOS's quit request.
+pub mod macos_app;
 /// Data types shared by the scans, the Trash operations, and the window.
 pub mod model;
 /// Size measurement, the disk map, and the scans for caches, installers, apps, large files, and build folders.

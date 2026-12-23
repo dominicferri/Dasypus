@@ -5,6 +5,7 @@ mod gui;
 
 use dasypus::app_lock::{unlock, UNLOCK_REASON};
 use dasypus::homebrew::{ask_password, BrewRunner, SystemBrew};
+use dasypus::macos_app;
 use eframe::egui;
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             });
             let mut app = gui::Dasypus::new(home, surface, brew);
             app.show_full_disk_banner_if_refused();
+            macos_app::install(app.quit_check(&creation.egui_ctx));
             Ok(Box::new(app))
         }),
     )?;

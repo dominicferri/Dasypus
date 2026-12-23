@@ -127,7 +127,7 @@ Caches and Applications scan together when the app opens. The other scans wait f
 | `Cmd`-click | Select a tile on the disk map |
 | `Esc` | Close the open storage part, or stop a running scan |
 
-The review dialog lists every path that will move and its size. `Return` and `Esc` both cancel it; only a click on **Move to Trash** proceeds. A Trash operation cannot be stopped, and the window stays open until it finishes.
+The review dialog lists every path that will move and its size. `Return` and `Esc` both cancel it; only a click on **Move to Trash** proceeds. A Trash operation cannot be stopped. If you close or quit Dasypus while one runs, it finishes first and then closes. If something failed, the window stays open so you can read it.
 
 ## Sizes and speed
 

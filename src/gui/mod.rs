@@ -17,6 +17,7 @@ use egui_extras::{Column, TableBuilder};
 use state::{age, local_date, plural, tilde_path, Section, SortKey, State, Third};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::SystemTime;
 use theme::{
@@ -61,6 +62,34 @@ impl Dasypus {
 
     pub fn show_full_disk_banner_if_refused(&mut self) {
         self.state.show_full_disk_banner_if_refused();
+    }
+
+    /// Keeps the window open while a job changes files, then closes it. Runs before each frame, and
+    /// alone while the window is hidden.
+    // ADR-0013: Quitting waits for a running job
+    pub fn answer_close_request(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.viewport().close_requested()) && !self.state.can_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.close_after_job();
+        }
+        self.state.poll_worker();
+        if self.state.take_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Returns the answer to macOS's quit request, which arrives between two frames. A refused
+    /// request becomes a close request, so the window explains it and closes after the job.
+    pub fn quit_check(&self, ctx: &egui::Context) -> impl Fn() -> bool + Send + Sync + 'static {
+        let ctx = ctx.clone();
+        let mutating = self.state.mutating();
+        move || {
+            let may_quit = !mutating.load(Ordering::SeqCst);
+            if !may_quit {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+            may_quit
+        }
     }
 
     /// Draws one frame. Separate from `eframe::App` so tests can drive it.
@@ -3391,15 +3420,11 @@ impl Dasypus {
 }
 
 impl eframe::App for Dasypus {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.answer_close_request(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        if ctx.input(|input| input.viewport().close_requested()) && !self.state.can_quit() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.set_message(
-                state::MessageKind::Info,
-                "Dasypus closes after the Trash operation finishes.",
-            );
-        }
         self.show(ui);
     }
 }
@@ -4252,7 +4277,14 @@ mod tests {
         Harness::builder()
             .with_size(Vec2::new(1240.0, 800.0))
             .with_accessibility_check(false)
-            .build_ui_state(|ui, app: &mut Dasypus| app.show(ui), app)
+            .build_ui_state(
+                |ui, app: &mut Dasypus| {
+                    let frame = &mut eframe::Frame::_new_kittest();
+                    eframe::App::logic(app, &ui.ctx().clone(), frame);
+                    eframe::App::ui(app, ui, frame);
+                },
+                app,
+            )
     }
 
     fn settle(harness: &mut Harness<'static, Dasypus>) {
@@ -7423,6 +7455,138 @@ mod tests {
         assert!(harness.state().state.activity[0]
             .summary
             .starts_with("Ran 2 brew commands"));
+    }
+
+    fn uninstall_ghidra(brew: Arc<state::fake_brew::FakeBrew>) -> Harness<'static, Dasypus> {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        harness
+            .state_mut()
+            .state
+            .inject_homebrew(brew, state::fake_brew::scan());
+        nav(&mut harness, "Homebrew");
+        harness.get_by_label("Select ghidra").click();
+        harness.run_steps(2);
+        harness.get_by_label("Uninstall 1 item…").click();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Uninstall")
+            .click();
+        harness.run_steps(2);
+        assert!(!harness.state().state.can_quit());
+        harness
+    }
+
+    fn window_commands(harness: &Harness<'static, Dasypus>) -> Vec<egui::ViewportCommand> {
+        harness.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    }
+
+    fn ask_to_close(harness: &mut Harness<'static, Dasypus>) {
+        let windows = &mut harness.input_mut().viewports;
+        let window = windows.entry(egui::ViewportId::ROOT).or_default();
+        window.events.push(egui::ViewportEvent::Close);
+        harness.step();
+    }
+
+    fn closes_when_the_job_ends(harness: &mut Harness<'static, Dasypus>) -> bool {
+        for _ in 0..4_000 {
+            harness.step();
+            if window_commands(harness).contains(&egui::ViewportCommand::Close) {
+                return true;
+            }
+            if harness.state().state.busy.is_none() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the job did not end");
+    }
+
+    #[test]
+    fn closing_during_an_uninstall_waits_for_it_and_then_closes() {
+        let brew = Arc::new(state::fake_brew::FakeBrew::default());
+        let hold = brew.calls.lock().unwrap();
+        let mut harness = uninstall_ghidra(Arc::clone(&brew));
+
+        ask_to_close(&mut harness);
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().state.message.text(),
+            "Dasypus is still uninstalling with Homebrew. It closes when that is done."
+        );
+        assert!(!harness.state().state.can_quit());
+
+        drop(hold);
+        assert!(closes_when_the_job_ends(&mut harness));
+        assert_eq!(brew.changes().len(), 1);
+    }
+
+    #[test]
+    fn a_hidden_window_also_waits_for_the_uninstall_and_then_closes() {
+        let brew = Arc::new(state::fake_brew::FakeBrew::default());
+        let hold = brew.calls.lock().unwrap();
+        let mut harness = uninstall_ghidra(Arc::clone(&brew));
+        let ctx = harness.ctx.clone();
+        let mut hidden_frame = |events: Vec<egui::ViewportEvent>| {
+            let mut input = egui::RawInput::default();
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.events = events;
+            let mut output = ctx.run_logic(&input, |ctx| {
+                let frame = &mut eframe::Frame::_new_kittest();
+                eframe::App::logic(harness.state_mut(), ctx, frame);
+            });
+            output
+                .viewport_commands
+                .remove(&egui::ViewportId::ROOT)
+                .unwrap_or_default()
+        };
+        assert!(hidden_frame(vec![egui::ViewportEvent::Close])
+            .contains(&egui::ViewportCommand::CancelClose));
+
+        drop(hold);
+        assert!((0..4_000).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            hidden_frame(Vec::new()).contains(&egui::ViewportCommand::Close)
+        }));
+    }
+
+    #[test]
+    fn quitting_during_an_uninstall_is_refused_and_asks_the_window_to_close() {
+        let brew = Arc::new(state::fake_brew::FakeBrew::default());
+        let hold = brew.calls.lock().unwrap();
+        let mut harness = uninstall_ghidra(Arc::clone(&brew));
+        let may_quit = harness.state().quit_check(&harness.ctx);
+
+        assert!(!may_quit());
+        harness.step();
+        assert!(window_commands(&harness).contains(&egui::ViewportCommand::Close));
+
+        drop(hold);
+        settle(&mut harness);
+        assert!(may_quit());
+        harness.step();
+        assert_eq!(window_commands(&harness), []);
+    }
+
+    #[test]
+    fn the_window_stays_open_after_a_job_that_failed() {
+        let brew = Arc::new(state::fake_brew::FakeBrew {
+            fail: vec!["uninstall --formula -- ghidra".to_string()],
+            ..Default::default()
+        });
+        let hold = brew.calls.lock().unwrap();
+        let mut harness = uninstall_ghidra(Arc::clone(&brew));
+        ask_to_close(&mut harness);
+
+        drop(hold);
+        assert!(!closes_when_the_job_ends(&mut harness));
+        harness.get_by_label("Some Homebrew items need your attention");
+
+        ask_to_close(&mut harness);
+        assert!(!window_commands(&harness).contains(&egui::ViewportCommand::CancelClose));
     }
 
     #[test]

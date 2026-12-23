@@ -53,3 +53,11 @@ See [ADR-0012](adr/0012-launch-lock-and-admin-prompts.md).
 - Before the window opens, macOS asks for Touch ID, an Apple Watch or the login password. Cancel quits Dasypus. The lock gives no rights.
 - At launch Dasypus opens and closes `/Library/Application Support/com.apple.TCC/TCC.db` to learn whether it has Full Disk Access. It reads nothing from the file. Dasypus cannot turn on Full Disk Access; the banner opens System Settings so that you can.
 - Every brew command gets `SUDO_ASKPASS` set to Dasypus's own program. When `sudo` needs a password, it starts Dasypus with the prompt as the only argument. Dasypus shows a password dialog with `osascript`, with its text as an argument, not as script text, and prints the answer to `sudo` only. Dasypus does not store or log it. Touch ID answers first where `pam_tid.so` is on for sudo. Dasypus itself still never runs as root.
+
+## Quitting
+
+See [ADR-0013](adr/0013-quit-waits-for-a-running-job.md).
+
+- While a move, a Homebrew uninstall, a prune or a quit of other processes runs, Dasypus refuses to close. This covers the close button, `Cmd-Q`, Quit in the Dock, log-out, restart and shutdown. The status bar says what still runs.
+- Dasypus closes by itself after the job. It stays open when something failed or when a dialog waits to be read. A log-out that was refused has to be started again.
+- A scan never keeps Dasypus open. Force Quit always ends it, also in the middle of a job.
