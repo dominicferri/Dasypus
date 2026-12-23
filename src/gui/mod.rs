@@ -6288,16 +6288,18 @@ mod tests {
     #[test]
     fn disk_map_moves_several_ticked_items_only_after_review() {
         let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch/gui-disk-home");
-        let cache = home.join("Library/Caches/com.example.player/media");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::create_dir_all(home.join("Library/Logs")).unwrap();
-        std::fs::write(cache.join("film.bin"), vec![4_u8; 3_000_000]).unwrap();
-        std::fs::write(cache.join("clip.bin"), vec![4_u8; 1_200_000]).unwrap();
-        std::fs::write(home.join("Library/Logs/player.log"), vec![5_u8; 40_000]).unwrap();
+        let caches = home.join("Library/Caches");
+        let media = caches.join("com.example.player/media");
+        let editor = caches.join("com.example.editor");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::create_dir_all(&editor).unwrap();
+        std::fs::write(media.join("film.bin"), vec![4_u8; 3_000_000]).unwrap();
+        std::fs::write(media.join("clip.bin"), vec![4_u8; 1_200_000]).unwrap();
+        std::fs::write(editor.join("drafts.bin"), vec![5_u8; 40_000]).unwrap();
         let mut harness = harness(home.clone());
         settle(&mut harness);
         nav(&mut harness, "Disk map");
-        harness.state_mut().state.open_folder(home.join("Library"));
+        harness.state_mut().state.open_folder(caches.clone());
         settle(&mut harness);
         let items = &harness.state().state.disk_items;
         assert!(
@@ -6305,9 +6307,9 @@ mod tests {
             "folders carry their largest items for the map"
         );
         let index = |name: &str| items.iter().position(|item| item.name == name).unwrap();
-        let (caches, logs) = (index("Caches"), index("Logs"));
-        harness.state_mut().state.toggle(caches);
-        harness.state_mut().state.toggle(logs);
+        let (first, second) = (index("com.example.player"), index("com.example.editor"));
+        harness.state_mut().state.toggle(first);
+        harness.state_mut().state.toggle(second);
         harness.run_steps(2);
         shot(&mut harness, "disk-selected");
         harness.get_by_label("Move 2 items to Trash…").click();
@@ -6324,7 +6326,13 @@ mod tests {
             .iter()
             .map(|(path, _)| path.clone())
             .collect();
-        assert_eq!(reviewed, ["~/Library/Caches", "~/Library/Logs"]);
+        assert_eq!(
+            reviewed,
+            [
+                "~/Library/Caches/com.example.player",
+                "~/Library/Caches/com.example.editor"
+            ]
+        );
         shot(&mut harness, "disk-review");
         harness
             .get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
@@ -6332,7 +6340,7 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().state.confirmation.is_none());
         assert!(harness.state().state.busy.is_none());
-        assert!(home.join("Library/Caches").exists() && home.join("Library/Logs").exists());
+        assert!(media.exists() && editor.exists());
         assert_eq!(harness.state().state.selected_total(Section::Disk).0, 2);
     }
 

@@ -3169,7 +3169,7 @@ mod tests {
         let home = fixture_home();
         let mut state = State::new(home.clone(), None);
         state.section = Section::Disk;
-        state.open_folder(home.join("Library"));
+        state.open_folder(home.clone());
         wait_idle(&mut state);
         let index = |state: &State, name: &str| {
             state
@@ -3178,21 +3178,21 @@ mod tests {
                 .position(|item| item.name == name)
                 .unwrap()
         };
-        let (caches, logs, keychains) = (
-            index(&state, "Caches"),
-            index(&state, "Logs"),
-            index(&state, "Keychains"),
+        let (cache, npm, library) = (
+            index(&state, ".cache"),
+            index(&state, ".npm"),
+            index(&state, "Library"),
         );
-        assert!(state.disk_items[keychains].protected);
-        state.toggle(keychains);
-        assert!(!state.is_selected(keychains));
-        state.toggle(caches);
-        state.toggle(logs);
+        assert!(state.disk_items[library].protected);
+        state.toggle(library);
+        assert!(!state.is_selected(library));
+        state.toggle(cache);
+        state.toggle(npm);
         let (count, bytes) = state.selected_total(Section::Disk);
         assert_eq!(count, 2);
         assert_eq!(
             bytes,
-            state.disk_items[caches].bytes + state.disk_items[logs].bytes
+            state.disk_items[cache].bytes + state.disk_items[npm].bytes
         );
 
         state.review();
@@ -3201,15 +3201,15 @@ mod tests {
         assert_eq!(confirmation.moves.len(), 2);
         assert!(
             matches!(&confirmation.action, PendingAction::Disk(items, root)
-                if items.len() == 2 && root == &home.join("Library"))
+                if items.len() == 2 && root == &home)
         );
         state.cancel_confirmation();
-        assert!(home.join("Library/Caches").exists() && home.join("Library/Logs").exists());
+        assert!(home.join(".cache").exists() && home.join(".npm").exists());
 
-        state.set_focus(logs);
+        state.set_focus(npm);
         state.review_focused_disk_item();
         let confirmation = state.confirmation.clone().unwrap();
-        assert_eq!(confirmation.title, "Move Logs to Trash?");
+        assert_eq!(confirmation.title, "Move .npm to Trash?");
         assert_eq!(confirmation.moves.len(), 1);
         state.cancel_confirmation();
     }
