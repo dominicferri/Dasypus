@@ -33,6 +33,8 @@ fn silt(ui: &Ui) -> Color32 {
 pub struct Dasypus {
     state: State,
     focus_cancel: bool,
+    arrow_row: Option<usize>,
+    was_typing: bool,
     initialized: bool,
     order: Vec<usize>,
     storage_focus: Option<Part>,
@@ -44,6 +46,8 @@ impl Dasypus {
         Self {
             state: State::new(home, brew),
             focus_cancel: false,
+            arrow_row: None,
+            was_typing: false,
             initialized: false,
             order: Vec::new(),
             storage_focus: None,
@@ -160,9 +164,11 @@ impl Dasypus {
         );
 
         self.dialogs(&ctx);
+        self.was_typing = ctx.text_edit_focused();
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        self.arrow_row = None;
         if self.state.confirmation.is_some() || self.state.notice.is_some() {
             return;
         }
@@ -191,7 +197,8 @@ impl Dasypus {
             if input.consume_key(Modifiers::COMMAND, Key::R) {
                 self.state.scan(self.state.section);
             }
-            if !popup_open && input.consume_key(Modifiers::NONE, Key::Escape) {
+            let escape_is_free = !popup_open && !self.was_typing;
+            if escape_is_free && input.consume_key(Modifiers::NONE, Key::Escape) {
                 let storage_open = self.storage_focus.is_some()
                     && matches!(self.state.section, Section::Overview | Section::Storage);
                 if storage_open {
@@ -224,10 +231,12 @@ impl Dasypus {
         if down {
             let next = position.map_or(0, |position| (position + 1).min(order.len() - 1));
             self.state.set_focus(order[next]);
+            self.arrow_row = Some(next);
         }
         if up {
             let next = position.map_or(0, |position| position.saturating_sub(1));
             self.state.set_focus(order[next]);
+            self.arrow_row = Some(next);
         }
         if space {
             if let Some(focus) = self
@@ -729,7 +738,7 @@ impl Dasypus {
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
         egui::Frame::new().fill(rows).show(ui, |ui| {
-            TableBuilder::new(ui)
+            following(TableBuilder::new(ui), self.arrow_row)
                 .id_salt(section.index())
                 .striped(false)
                 .sense(Sense::click())
@@ -1239,7 +1248,7 @@ impl Dasypus {
         let mut toggle_all = false;
         let rows = self.surface.fills().rows;
         egui::Frame::new().fill(rows).show(ui, |ui| {
-            TableBuilder::new(ui)
+            following(TableBuilder::new(ui), self.arrow_row)
                 .id_salt("disk")
                 .sense(Sense::click())
                 .cell_layout(Layout::left_to_right(Align::Center))
@@ -3219,7 +3228,7 @@ impl Dasypus {
                                         };
                                         ui.horizontal(|ui| {
                                             ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
+                                                Layout::right_to_left(Align::TOP),
                                                 |ui| {
                                                     ui.label(
                                                         RichText::new(format_bytes(*bytes))
@@ -3227,13 +3236,13 @@ impl Dasypus {
                                                             .color(silt(ui)),
                                                     );
                                                     ui.with_layout(
-                                                        Layout::left_to_right(Align::Center),
+                                                        Layout::left_to_right(Align::TOP),
                                                         |ui| {
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(path).small(),
                                                                 )
-                                                                .truncate(),
+                                                                .wrap(),
                                                             );
                                                         },
                                                     );
@@ -3605,6 +3614,13 @@ fn page_heading(ui: &mut Ui, section: Section) {
     );
     ui.label(RichText::new(section.spec().description).color(silt(ui)));
     ui.add_space(14.0);
+}
+
+fn following(table: TableBuilder<'_>, row: Option<usize>) -> TableBuilder<'_> {
+    match row {
+        Some(row) => table.animate_scrolling(false).scroll_to_row(row, None),
+        None => table,
+    }
 }
 
 fn nav_row(ui: &mut Ui, title: &str, hint: &str, active: bool) -> egui::Response {
@@ -4371,6 +4387,39 @@ mod tests {
     }
 
     #[test]
+    fn escape_in_the_filter_leaves_the_field_and_the_scan_goes_on() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        let state = &mut harness.state_mut().state;
+        let rows = state.clean_items.len();
+        state.busy = Some(state::Busy {
+            label: "Checking caches".to_string(),
+            mutating: false,
+            sections: vec![Section::Clean],
+        });
+        harness.run_steps(1);
+        harness.get_by_role(egui::Role::TextInput).focus();
+        harness.run_steps(2);
+        harness
+            .get_by_role(egui::Role::TextInput)
+            .type_text("alpha");
+        harness.run_steps(2);
+        assert_eq!(harness.state().visible_order().len(), 1);
+
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().state.busy.is_some());
+        assert_eq!(harness.state().state.clean_items.len(), rows);
+        assert_eq!(harness.state().visible_order().len(), 1);
+        assert!(!harness.get_by_role(egui::Role::TextInput).is_focused());
+
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().state.busy.is_none());
+    }
+
+    #[test]
     fn installers_wait_for_a_scan_then_list_folders() {
         let mut harness = harness(fixture_home());
         settle(&mut harness);
@@ -4794,6 +4843,105 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.query_all_by_label("Starting…").count() >= 1);
         harness.state_mut().state.busy = None;
+    }
+
+    fn long_list(harness: &mut Harness<'static, Dasypus>, rows: u64) {
+        let state = &mut harness.state_mut().state;
+        let template = state.clean_items[0].clone();
+        state.clean_items = (0..rows)
+            .map(|number| {
+                let mut item = template.clone();
+                item.name = format!("item-{number:03}");
+                item.path = template.path.with_file_name(&item.name);
+                item.bytes = 1_000_000 - number;
+                item
+            })
+            .collect();
+    }
+
+    #[test]
+    fn the_review_dialog_shows_a_long_path_in_full() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 3);
+        let state = &mut harness.state_mut().state;
+        let deep = "Library/Caches/com.example.vendor.with.a.long.name/versions/2026.12.22/downloads/blobs/sha256/old-model.bin";
+        state.clean_items[1].path = fixture_home().join(deep);
+        state.set_focus(2);
+        state.toggle(0);
+        state.toggle(1);
+        state.review();
+        harness.run_steps(3);
+        shot(&mut harness, "review-long-path");
+        let short = harness.get_by_label("~/Library/Caches/item-000").rect();
+        let long = harness.get_by_label(&format!("~/{deep}")).rect();
+        assert!(
+            long.height() > short.height() * 1.8,
+            "a path wider than the dialog takes a second line: {short:?} {long:?}"
+        );
+    }
+
+    fn row_is_on_screen(harness: &Harness<'static, Dasypus>, label: &str) -> bool {
+        harness.query_by_label(label).is_some_and(|row| {
+            let rect = row.rect();
+            rect.top() >= 100.0 && rect.bottom() <= 800.0 - 34.0
+        })
+    }
+
+    #[test]
+    fn the_list_scrolls_with_the_row_that_the_arrow_keys_highlight() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Caches and logs");
+        long_list(&mut harness, 100);
+        harness.state_mut().state.set_focus(0);
+        harness.run_steps(3);
+        assert!(!row_is_on_screen(&harness, "Select item-040"));
+        for _ in 0..40 {
+            harness.key_press(Key::ArrowDown);
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.focus_index(), Some(40));
+        assert!(row_is_on_screen(&harness, "Select item-040"));
+        for _ in 0..40 {
+            harness.key_press(Key::ArrowUp);
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert!(row_is_on_screen(&harness, "Select item-000"));
+    }
+
+    #[test]
+    fn the_disk_map_scrolls_with_the_row_that_the_arrow_keys_highlight() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Disk map");
+        harness.state_mut().state.open_home();
+        settle(&mut harness);
+        let state = &mut harness.state_mut().state;
+        let template = state.disk_items[0].clone();
+        state.disk_items = (0..100)
+            .map(|number| {
+                let mut item = template.clone();
+                item.name = format!("item-{number:03}");
+                item.path = template.path.with_file_name(&item.name);
+                item.bytes = 1_000_000 - number;
+                item.protected = false;
+                item
+            })
+            .collect();
+        state.set_focus(0);
+        harness.run_steps(3);
+        assert!(!row_is_on_screen(&harness, "Select item-040"));
+        for _ in 0..40 {
+            harness.key_press(Key::ArrowDown);
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert_eq!(harness.state().state.focus_index(), Some(40));
+        assert!(row_is_on_screen(&harness, "Select item-040"));
     }
 
     #[test]
