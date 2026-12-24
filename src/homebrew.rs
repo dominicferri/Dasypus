@@ -648,6 +648,9 @@ impl Inventory {
                         package.tap.as_deref().unwrap_or("no tap")
                     ));
                 }
+                if package.uninstall.steps != item.uninstall_steps {
+                    return Some("What its uninstall does changed since the scan.".to_string());
+                }
                 if item.kind == Kind::Cask {
                     if package.apps.is_empty() && package.app_paths.is_empty() {
                         return Some("brew info no longer lists an app for it.".to_string());
@@ -1551,8 +1554,9 @@ fn trimmed(output: &CommandOutput) -> Vec<String> {
 
 /// Checks the chosen items again and runs each removal. Before each item it
 /// reads what depends on what once more; a formula or cask that gained a
-/// dependent, was pinned, now comes from another tap, or whose app is back,
-/// and a tap that gained an installed item or brew commands, is skipped.
+/// dependent, was pinned, now comes from another tap, has other uninstall
+/// steps, or whose app is back, and a tap that gained an installed item or
+/// brew commands, is skipped.
 /// When that read fails, the item and every later one are reported as not
 /// run. A failed command does not stop the others. A removal counts only
 /// when the keg, Caskroom entry or tap folder is gone afterwards.
@@ -2857,6 +2861,24 @@ mod tests {
         );
         assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
         assert!(report.refused[0].starts_with("opencode-v2 was skipped."));
+        assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn a_cask_whose_uninstall_steps_changed_after_the_scan_is_refused() {
+        let (base, brew, scan) = scanned("homebrew-steps-changed");
+        let obsidian = find(&scan, Kind::Cask, "obsidian").clone();
+        brew.set_info(&edited(|info| {
+            cask(info, "obsidian")["artifacts"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({ "uninstall": [{ "pkgutil": "com.vendor.*" }] }));
+        }));
+        let report = run_uninstall(&brew, &scan.items, &[obsidian], &roots(&base));
+        assert_eq!(
+            report.refused,
+            ["obsidian was skipped. What its uninstall does changed since the scan."]
+        );
         assert_eq!(brew.changes(), Vec::<Vec<String>>::new());
     }
 
