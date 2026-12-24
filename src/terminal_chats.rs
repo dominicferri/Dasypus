@@ -477,7 +477,7 @@ impl Conversation {
 struct Probe<'a> {
     home: &'a Path,
     now: SystemTime,
-    live: HashMap<PathBuf, HashSet<String>>,
+    live: HashMap<PathBuf, Option<HashSet<String>>>,
     listings: HashMap<PathBuf, Vec<String>>,
 }
 
@@ -495,7 +495,8 @@ impl<'a> Probe<'a> {
         self.live
             .entry(root.to_path_buf())
             .or_insert_with(|| live_claude_sessions(root))
-            .contains(id)
+            .as_ref()
+            .is_none_or(|live| live.contains(id))
     }
 
     fn names(&mut self, folder: &Path) -> &[String] {
@@ -530,12 +531,15 @@ pub(crate) fn process_alive(pid: i32) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-fn live_claude_sessions(root: &Path) -> HashSet<String> {
+fn live_claude_sessions(root: &Path) -> Option<HashSet<String>> {
     let mut live = HashSet::new();
-    let Ok(entries) = fs::read_dir(root.join("sessions")) else {
-        return live;
+    let entries = match fs::read_dir(root.join("sessions")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(live),
+        Err(_) => return None,
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.ok()?;
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
@@ -548,13 +552,10 @@ fn live_claude_sessions(root: &Path) -> HashSet<String> {
         if !process_alive(pid) {
             continue;
         }
-        if let Some(id) = read_json(&entry.path(), STATE_BYTES)
-            .and_then(|value| value.get("sessionId")?.as_str().map(str::to_owned))
-        {
-            live.insert(id);
-        }
+        let record = read_first_json(&entry.path(), STATE_BYTES)?;
+        live.insert(record.get("sessionId")?.as_str()?.to_owned());
     }
-    live
+    Some(live)
 }
 
 fn is_digits(text: &str, count: usize) -> bool {
@@ -580,8 +581,8 @@ fn codex_id(name: &str) -> Option<&str> {
 
 fn shell_snapshot_id(name: &str) -> Option<&str> {
     let id = name.get(..36)?;
-    (is_uuid(id) && name.get(36..37) == Some(".") && name.len() > 40 && name.ends_with(".sh"))
-        .then_some(id)
+    let stamp = name.get(36..)?.strip_prefix('.')?.strip_suffix(".sh")?;
+    (is_uuid(id) && !stamp.is_empty() && is_digits(stamp, stamp.len())).then_some(id)
 }
 
 fn is_gemini_chat(name: &str) -> bool {
@@ -1043,10 +1044,21 @@ fn first_line(path: &Path, cap: u64) -> Option<String> {
     }
 }
 
-fn read_json(path: &Path, cap: u64) -> Option<Value> {
+fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     open_regular(path)?.take(cap).read_to_end(&mut bytes).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    Some(bytes)
+}
+
+fn read_json(path: &Path, cap: u64) -> Option<Value> {
+    serde_json::from_slice(&read_capped(path, cap)?).ok()
+}
+
+fn read_first_json(path: &Path, cap: u64) -> Option<Value> {
+    serde_json::Deserializer::from_slice(&read_capped(path, cap)?)
+        .into_iter()
+        .next()?
+        .ok()
 }
 
 // ADR-0007: Terminal chats
@@ -2335,6 +2347,37 @@ mod tests {
         );
         assert!(!is_safe_chat_path(&main, &home));
         assert!(!process_alive(0) && !process_alive(-1));
+    }
+
+    #[test]
+    fn a_damaged_record_of_a_live_session_still_holds_its_conversation() {
+        let home = build_home();
+        let main = home.join(format!(".claude/projects/-Users-me-proj/{U1}.jsonl"));
+        let record = format!(".claude/sessions/{}.json", std::process::id());
+        for (text, movable) in [
+            (format!("{{\"sessionId\":\"{U1}\"}}\"older\"}}"), false),
+            (format!("{{\"sessionId\":\"{U2}\"}}\"older\"}}"), true),
+            (format!("{{\"sessionId\":\"{U2}"), false),
+            ("{}".to_string(), false),
+            (String::new(), false),
+        ] {
+            put(&home, &record, &text);
+            assert_eq!(is_safe_chat_path(&main, &home), movable, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_number_stands_between_the_id_and_the_ending_of_a_snapshot() {
+        let stamped = format!("{U3}.1764669600.sh");
+        assert_eq!(shell_snapshot_id(&stamped), Some(U3));
+        for name in [
+            format!("{U3}.my-notes.sh"),
+            format!("{U3}..sh"),
+            format!("{U3}.sh"),
+            format!("{U3}.1764669600.txt"),
+        ] {
+            assert_eq!(shell_snapshot_id(&name), None, "{name}");
+        }
     }
 
     #[test]
