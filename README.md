@@ -27,6 +27,8 @@
 
 - **Finds items for you to review.** Caches and logs, leftover installers, large files you have not touched in six months, and Cargo and npm build folders. It also finds duplicate files, caches of AI command-line tools, virtual machines and simulator devices.
 
+- **Cleans your other drives as well.** The same searches work on any mounted USB drive, memory card, disk image or network share. That means you can find the installer files, large old files, duplicates, build folders and virtual machines sitting on it. What you move goes to that drive's own Trash, so the space doesn't come back until you empty the Trash in Finder.
+
 - **Clears saved terminal chats.** Each saved conversation of 17 command-line AI assistants is one row, and you can move one conversation, one tool's conversations, or all of them. Ten more tools keep their chats in a database, and Dasypus shows those as read-only rows.
 
 - **Removes unused Homebrew items.** Old versions, unused taps, cask records whose app is gone, and formulae nothing depends on.
@@ -41,7 +43,7 @@
 
 | Overview | Review before anything moves |
 | --- | --- |
-| ![Overview with the storage bar and its legend](docs/images/overview.png) | ![The review dialog listing the one path that will move](docs/images/review.png) |
+| ![Overview with the storage bar and three mounted drives: a Time Machine disk, a network share and a USB drive](docs/images/overview.png) | ![The review dialog listing the one path that will move](docs/images/review.png) |
 | **Caches and logs** | **Build folders** |
 | ![Caches and logs list with plain-language explanations](docs/images/caches.png) | ![Cargo target and npm node_modules folders found in projects](docs/images/build-folders.png) |
 | **Terminal chats** | **Homebrew** |
@@ -81,6 +83,8 @@ The app is built for Apple silicon only.
 
 - **Files go to the Trash, and you can put them back.** Dasypus never deletes a file, empties the Trash, or falls back to a permanent delete. Put Back works until you empty the Trash.
 
+- **Mounted drives have a Trash of their own.** An item you move from a drive lands in that drive's Trash. Some network shares don't have one, so there the item stays where it is and the result tells you why. Before each move Dasypus checks that the same drive is still connected. A read-only drive or a Time Machine disk can be looked through, but nothing on it can be ticked.
+
 - **Homebrew and Prune are the two exceptions, and each dialog says so.** Removal runs `brew uninstall`, `brew untap` or `brew cleanup`, and Prune runs `uv cache prune`. You cannot put those items back. The review dialog shows the command first.
 
 - **Every item is checked again right before it moves.** Its path must still match the place and shape the scan found, and the file must be the same one. Dasypus skips and reports any item that changed.
@@ -95,7 +99,7 @@ The app is built for Apple silicon only.
 
 A sidebar lists the views. Lists have a details panel on the right that shows where the item lives, its size, when it last changed, what it is, and what happens when it moves to the Trash. The status bar shows the last result, a progress bar for any running scan, and a Stop button.
 
-- **Overview:** free space, the number of files and folders on the startup disk, the storage bar, and each cleanup area's total with a button to review it.
+- **Overview:** free space, the number of files and folders on the startup disk, the storage bar, the mounted drives, and each cleanup area's total with a button to review it.
 - **Storage:** the same bar. Click a part to see what it holds, or open one of its folders in the disk map.
 - **Caches and logs:** user caches, logs, temporary files and developer caches, which can move to the Trash.
 - **Applications:** installed apps. Uninstall moves an app with its caches and logs, and its settings and data only if you tick the box.
@@ -108,9 +112,13 @@ A sidebar lists the views. Lists have a details panel on the right that shows wh
 - **Terminal chats:** saved conversations, one row each. A conversation that is not in use can move to the Trash.
 - **Homebrew:** old versions, unused taps, cask records whose app is gone and formulae nothing depends on, which `brew` uninstalls or cleans up.
 - **Virtual machines:** virtual machine bundles and simulator devices, which can move to the Trash, and Docker and OrbStack data, which is only shown.
-- **Disk map:** any folder drawn to scale. Ticked items that are not protected can move to the Trash.
-- **System:** processor, memory, disk use, uptime, and a check for busy processes. It only reads.
+- **Disk map:** any folder or mounted drive drawn to scale. Ticked items that are not protected can move to the Trash.
+- **System:** processor, memory, disk use, mounted drives, uptime, and a check for busy processes. It only reads.
 - **Activity:** every move, uninstall, prune and quit since the app opened, with any failures.
+
+Installer files, Large old files, Duplicate files, Build folders and Virtual machines have a **Look in** menu. It lists your home folder and every mounted drive. Each view looks in one place at a time, so a slow drive doesn't hold up the rest. A drive isn't read until you scan it. Duplicate files compares a drive only with itself and never with your Mac, because the second copy on a drive is often your backup.
+
+![The Installer files view looking in a drive named Work, with four installers found and one ticked](docs/images/drives.png)
 
 Caches and Applications scan together when the app opens. The other scans wait for a click, because macOS may ask Dasypus for access to Desktop, Documents, and Downloads the first time. Lists can be filtered by name and sorted by name, size, or last change.
 
@@ -150,7 +158,7 @@ cargo clippy --all-targets --locked -- -D warnings
 
 The build creates `build/<version>/Dasypus.app` from a fresh staging folder, verifies its plist and ad-hoc signature, and checks that the binary contains only `arm64` code. `build-dmg.sh` packs that app with an Applications shortcut and a short read-me into a compressed disk image, then mounts the image read-only to check the signature, the architecture and the version inside it. Both scripts refuse to overwrite an existing build of the same version.
 
-The interface tests run headless through `egui_kittest` and never open a window. Set `DASYPUS_SHOTS=<folder>` to save a PNG of each tested screen; the screenshots on this page come from those tests.
+The interface tests run headless through `egui_kittest` and never open a window. Set `DASYPUS_SHOTS=<folder>` to save a PNG of each tested screen; the screenshots on this page were made the same way.
 
 Thirteen tests do not run by default, because they read real folders on the Mac or move scratch files to the real Trash. [docs/testing.md](docs/testing.md) says what each one does and how to run it.
 
@@ -159,6 +167,7 @@ Thirteen tests do not run by default, because they read real folders on the Mac 
 | Path | Job |
 | --- | --- |
 | `src/scanner.rs`, `src/entries.rs` | Read-only scans, on-disk sizes, the disk map tree, and the path and identity checks that every move uses |
+| `src/drives.rs` | The mounted drives, what a search of one enters, and what always stays on it |
 | `src/trash.rs` | The only code that moves anything to the Trash, with the Finder fallback |
 | `src/leftovers.rs`, `src/duplicates.rs`, `src/ai_leftovers.rs`, `src/terminal_chats.rs`, `src/virtual_machines.rs`, `src/homebrew.rs` | One file for each of the newer views: what it lists and the exact shapes that may move |
 | `src/system.rs` | System status, the storage breakdown, and the list of running processes |
@@ -189,13 +198,14 @@ Dasypus has two parts: a library that finds, sizes and guards files, and an egui
 ```mermaid
 flowchart TD
   L0["Entry points<br/>1 file"]
-  L1["Core<br/>21 files"]
+  L1["Core<br/>25 files"]
   L2["Tooling<br/>2 files"]
   L3["Vendored<br/>2 files"]
-  L4["Tests<br/>2 files"]
-  L1 -->|10| L4
+  L4["Tests<br/>3 files"]
+  L1 -->|14| L4
   L0 -->|4| L1
-  L4 -->|2| L1
+  L4 -->|3| L1
+  L0 -->|1| L4
 ```
 
 The number on an arrow is the number of links that go from one layer to the other.
@@ -204,30 +214,30 @@ The number on an arrow is the number of links that go from one layer to the othe
 
 `src/scanner.rs` is the file that most others depend on. `src/trash.rs` calls the guard and identity functions in `src/scanner.rs` before each move.
 
-11 of 24 files: the most connected ones, test files left out, joined by the 10 strongest of the 53 links between them.
+11 of 29 files: the most connected ones, test files left out, joined by the 10 strongest of the 62 links between them.
 
 ```mermaid
 flowchart LR
-  subgraph G1["Core"]
+  subgraph G0["Core"]
     direction TB
     N0["scanner.rs"]
-    N1["trash.rs"]
-    N2["lib.rs"]
-    N3["ai_leftovers.rs"]
+    N1["drives.rs"]
+    N2["trash.rs"]
+    N3["lib.rs"]
     N4["mod.rs"]
     N5["state.rs"]
-    N8["system.rs"]
-    N9["terminal_chats.rs"]
-    N10["homebrew.rs"]
-    N11["leftovers.rs"]
-    N12["duplicates.rs"]
+    N7["ai_leftovers.rs"]
+    N9["system.rs"]
+    N10["duplicates.rs"]
+    N11["terminal_chats.rs"]
+    N12["virtual_machines.rs"]
   end
   N1 --> N0
   N2 --> N0
   N3 --> N0
   N4 --> N0
   N5 --> N0
-  N8 --> N0
+  N7 --> N0
   N9 --> N0
   N10 --> N0
   N11 --> N0

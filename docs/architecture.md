@@ -7,55 +7,57 @@ This page is the full project map. It has the two diagrams from the main README,
 
 Dasypus has two parts: a library that finds, sizes and guards files, and an egui window that drives it. The window is part of the binary, so the library does not depend on the interface.
 
-- src/scanner.rs has the most incoming links, 13, and src/model.rs has 10. src/scanner.rs holds the shared path check, the identity checks and the guards for the older views, and src/trash.rs runs them before every move.
+- src/scanner.rs has the most incoming links, 16, then src/model.rs with 13 and src/drives.rs with 11. src/scanner.rs holds the shared path check, the identity checks and the guards for the older views, and src/trash.rs runs them before every move.
+- Version 0.10.0 added src/drives.rs. It decides what a search of a drive enters and what stays on the drive, and src/trash.rs asks it again before a move.
 - Only src/trash.rs moves anything to the Trash. The window reaches it through accept_confirmation in src/gui/state.rs.
 - Version 0.7.0 added one file for each new view. src/trash.rs calls the guard in four of them before a move. The fifth, src/homebrew.rs, moves nothing to the Trash: it runs brew, and it checks each item again before the run.
-- src/gui/mod.rs is the largest file and the most changed, at 7,743 lines and 43 commits.
+- src/gui/mod.rs is the largest file and the most changed, at 7,847 lines and 45 commits.
 
 ### Architecture
 
-src/main.rs is the only entry point. It hands everything to the Core layer, which holds both the library and the window. Tests is two files. src/test_support.rs has the shared helpers of the test modules inside the Core files, and only test builds include it. tests/macos_app.rs asks macOS for a real quit. Tooling is the two build scripts. The two Vendored files are not borrowed code. They are one-line stubs in the test fixture's node_modules folders, so the build-folder search has something to find.
+src/main.rs is the only entry point. It hands everything to the Core layer, which holds both the library and the window. Tests is three files. src/test_support.rs has the shared helpers of the test modules inside the Core files, and src/test_drive.rs makes the disk images that stand in for a drive. Only test builds include these two. tests/macos_app.rs asks macOS for a real quit. Tooling is the two build scripts. The two Vendored files are not borrowed code. They are one-line stubs in the test fixture's node_modules folders, so the build-folder search has something to find.
 
 ```mermaid
 flowchart TD
   L0["Entry points<br/>1 file"]
-  L1["Core<br/>21 files"]
+  L1["Core<br/>25 files"]
   L2["Tooling<br/>2 files"]
   L3["Vendored<br/>2 files"]
-  L4["Tests<br/>2 files"]
-  L1 -->|10| L4
+  L4["Tests<br/>3 files"]
+  L1 -->|14| L4
   L0 -->|4| L1
-  L4 -->|2| L1
+  L4 -->|3| L1
+  L0 -->|1| L4
 ```
 
 ### Dependencies
 
 src/scanner.rs is the file that most others depend on. src/trash.rs calls the guard and identity functions in src/scanner.rs before each move.
 
-11 of 24 files: the most connected ones, test files left out, joined by the 10 strongest of the 53 links between them.
+11 of 29 files: the most connected ones, test files left out, joined by the 10 strongest of the 62 links between them.
 
 ```mermaid
 flowchart LR
-  subgraph G1["Core"]
+  subgraph G0["Core"]
     direction TB
     N0["scanner.rs"]
-    N1["trash.rs"]
-    N2["lib.rs"]
-    N3["ai_leftovers.rs"]
+    N1["drives.rs"]
+    N2["trash.rs"]
+    N3["lib.rs"]
     N4["mod.rs"]
     N5["state.rs"]
-    N8["system.rs"]
-    N9["terminal_chats.rs"]
-    N10["homebrew.rs"]
-    N11["leftovers.rs"]
-    N12["duplicates.rs"]
+    N7["ai_leftovers.rs"]
+    N9["system.rs"]
+    N10["duplicates.rs"]
+    N11["terminal_chats.rs"]
+    N12["virtual_machines.rs"]
   end
   N1 --> N0
   N2 --> N0
   N3 --> N0
   N4 --> N0
   N5 --> N0
-  N8 --> N0
+  N7 --> N0
   N9 --> N0
   N10 --> N0
   N11 --> N0
@@ -66,46 +68,46 @@ flowchart LR
 
 The table lists the eight languages with the most lines, so its rows add up to fewer files than the total. The other five files are three property lists and two JavaScript stubs, all in the test fixtures.
 
-96 files, 37549 lines.
+102 files, 41389 lines.
 
 | Language | Files | Lines |
 |---|---:|---:|
-| Rust | 24 | 29855 |
+| Rust | 29 | 33621 |
 | Lockfile | 1 | 4711 |
-| Docs | 24 | 1154 |
+| Docs | 25 | 1226 |
 | JSON | 3 | 982 |
 | Other | 34 | 609 |
-| Shell | 2 | 153 |
+| Shell | 2 | 155 |
 | TOML | 2 | 50 |
 | YAML | 1 | 21 |
 
 ### History
 
-The history is short, and its dates are in UTC, so the last commit shows as 2026-12-23. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
+The history is short, and its dates are in UTC. scripts/build-app.sh changes with the source files because each release raises its version number, not because the code depends on it.
 
-89 commits, 2026-11-23 to 2026-12-23.
+94 commits, 2026-11-23 to 2026-12-24.
 
 | Hotspot | Commits | Lines |
 |---|---:|---:|
-| `src/gui/mod.rs` | 43 | 7743 |
-| `src/gui/state.rs` | 35 | 4156 |
-| `src/scanner.rs` | 22 | 2781 |
-| `src/homebrew.rs` | 15 | 3211 |
+| `src/gui/mod.rs` | 45 | 7847 |
+| `src/gui/state.rs` | 37 | 4286 |
+| `src/scanner.rs` | 23 | 2975 |
+| `src/homebrew.rs` | 16 | 3233 |
 | `src/ai_leftovers.rs` | 18 | 2568 |
-| `src/terminal_chats.rs` | 11 | 3097 |
-| `src/trash.rs` | 22 | 1312 |
-| `src/system.rs` | 19 | 1099 |
+| `src/terminal_chats.rs` | 12 | 3140 |
+| `src/trash.rs` | 23 | 1523 |
+| `src/system.rs` | 20 | 1208 |
 
 | Changed together | Commits | Linked in code |
 |---|---:|---|
-| `src/gui/mod.rs` + `src/gui/state.rs` | 30 | yes |
-| `src/gui/mod.rs` + `src/system.rs` | 16 | yes |
-| `src/scanner.rs` + `src/trash.rs` | 15 | yes |
-| `src/gui/state.rs` + `src/scanner.rs` | 14 | yes |
-| `src/gui/state.rs` + `src/system.rs` | 14 | yes |
-| `src/gui/state.rs` + `src/trash.rs` | 14 | yes |
-| `src/gui/mod.rs` + `src/trash.rs` | 13 | yes |
-| `scripts/build-app.sh` + `src/gui/mod.rs` | 12 | no |
+| `src/gui/mod.rs` + `src/gui/state.rs` | 32 | yes |
+| `src/gui/mod.rs` + `src/system.rs` | 17 | yes |
+| `src/scanner.rs` + `src/trash.rs` | 16 | yes |
+| `src/gui/state.rs` + `src/scanner.rs` | 15 | yes |
+| `src/gui/state.rs` + `src/system.rs` | 15 | yes |
+| `src/gui/state.rs` + `src/trash.rs` | 15 | yes |
+| `src/gui/mod.rs` + `src/trash.rs` | 14 | yes |
+| `scripts/build-app.sh` + `src/gui/mod.rs` | 13 | no |
 
 <!-- diagrams:end -->
 
