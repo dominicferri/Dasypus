@@ -1,4 +1,5 @@
 use crate::ai_leftovers::{cache_in_use, names_path_inside, tool_cache};
+use crate::drives::{is_bundle, stays_on_drive, Drive, DriveSearch, Keeper, Reach};
 use crate::entries::{self, allocated, EntryFacts};
 use crate::layout::{
     app_folders, user_applications, DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION, SYSTEM_APPLICATIONS,
@@ -150,7 +151,7 @@ pub(crate) struct Node {
     root: usize,
     bytes: u64,
     items: u64,
-    complete: bool,
+    pub(crate) complete: bool,
 }
 
 struct Queue {
@@ -388,6 +389,7 @@ struct TreeNode {
     bytes: u64,
     complete: bool,
     is_directory: bool,
+    holds_kept: bool,
     children: Vec<usize>,
 }
 
@@ -404,6 +406,10 @@ pub struct DiskTree {
 fn startup_volumes() -> Option<[u64; 2]> {
     let device = |path: &str| fs::metadata(path).ok().map(|metadata| metadata.dev());
     Some([device("/")?, device(DATA_VOLUME)?])
+}
+
+pub(crate) fn is_startup_device(device: u64) -> bool {
+    startup_volumes().is_some_and(|volumes| volumes.contains(&device))
 }
 
 /// ADR-0002: What a disk map walk enters
@@ -436,6 +442,8 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
     control.started(starts.len());
     let links = Mutex::new(HashSet::new());
     let files = Mutex::new(Vec::new());
+    let keeper = Keeper::of_drive_holding(root);
+    let kept = Mutex::new(Vec::new());
     let visit = |root: usize, folder: usize, entry: &Entry| {
         let facts = entry.facts;
         if is_repeat_link(&links, root, &facts) {
@@ -448,6 +456,10 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
         }
         if facts.is_file && facts.allocated >= TREE_FILE_BYTES {
             lock(&files).push((folder, entry.name.to_os_string(), facts.allocated));
+        }
+        let stays = |keeper: &Keeper| facts.device != disk || keeper.seals(&entry.path());
+        if facts.is_dir && keeper.as_ref().is_some_and(stays) {
+            lock(&kept).push(folder + 1);
         }
         let enters = facts.is_dir
             && on_this_disk(facts.device)
@@ -468,6 +480,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
         bytes: 0,
         complete: true,
         is_directory: true,
+        holds_kept: false,
         children: Vec::new(),
     });
     for node in walked {
@@ -480,8 +493,15 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
             },
             complete: node.complete,
             is_directory: true,
+            holds_kept: false,
             children: Vec::new(),
         });
+    }
+    for mut node in into_inner(kept) {
+        while node != 0 && !nodes[node].holds_kept && !is_bundle(Path::new(&nodes[node].name)) {
+            nodes[node].holds_kept = true;
+            node = nodes[node].parent;
+        }
     }
     for (folder, name, bytes) in files {
         nodes.push(TreeNode {
@@ -490,6 +510,7 @@ pub fn measure_tree(root: &Path, control: &Control) -> std::io::Result<DiskTree>
             bytes,
             complete: true,
             is_directory: false,
+            holds_kept: false,
             children: Vec::new(),
         });
     }
@@ -540,6 +561,7 @@ impl DiskTree {
                 .map(|&child| (self.nodes[child].name.as_os_str(), child))
                 .collect()
         });
+        let is_locked = Drive::holding(folder).is_some_and(|drive| drive.lock.is_some());
         let mut result = ScanResult::default();
         for entry in fs::read_dir(folder)? {
             let found = entry.and_then(|entry| Ok((entry.metadata()?, entry)));
@@ -552,8 +574,12 @@ impl DiskTree {
             };
             let path = entry.path();
             let name = entry.file_name();
-            let (size, nested) = match known.get(name.as_os_str()) {
-                Some(&node) if metadata.is_dir() && self.nodes[node].is_directory => (
+            let measured = known
+                .get(name.as_os_str())
+                .copied()
+                .filter(|&node| metadata.is_dir() && self.nodes[node].is_directory);
+            let (size, nested) = match measured {
+                Some(node) => (
                     Size {
                         bytes: self.nodes[node].bytes,
                         complete: self.nodes[node].complete,
@@ -561,7 +587,7 @@ impl DiskTree {
                     },
                     self.nested(node, &path, NESTED_DEPTH),
                 ),
-                _ => (
+                None => (
                     Size {
                         bytes: allocated(&metadata),
                         complete: !metadata.is_dir(),
@@ -573,7 +599,9 @@ impl DiskTree {
             result.items.push(DiskItem {
                 name: name.to_string_lossy().into_owned(),
                 identity: item_identity(&path),
-                protected: is_protected_disk_path(&path, home),
+                protected: is_locked
+                    || measured.is_some_and(|node| self.nodes[node].holds_kept)
+                    || is_protected_disk_path(&path, home),
                 path,
                 bytes: size.bytes,
                 is_directory: metadata.is_dir(),
@@ -892,6 +920,21 @@ pub fn scan_installers(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     scan_installers_in(home, Path::new(SYSTEM_APPLICATIONS), control)
 }
 
+/// Finds installer images, packages and Install macOS apps anywhere on
+/// `drive`, outside hidden folders and the folders that belong to tools.
+pub fn scan_installers_on(drive: &Drive, control: &Control) -> ScanResult<CleanItem> {
+    let search = DriveSearch::new(&drive.root, Reach::OutsideTools);
+    let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
+        let path = entry.path();
+        let hit = is_installer_kind(&path, entry.facts.is_file, entry.facts.is_dir);
+        if hit {
+            add(path);
+        }
+        hit
+    };
+    scan_drive_items(&search, control, CleanCategory::Installer, found)
+}
+
 fn scan_installers_in(
     home: &Path,
     applications: &Path,
@@ -927,7 +970,7 @@ fn collect_installers(
         let Ok(file_type) = entry.file_type() else {
             return;
         };
-        if is_installer_kind(&path, file_type) {
+        if is_installer_kind(&path, file_type.is_file(), file_type.is_dir()) {
             found.push((path, CleanCategory::Installer));
         } else if file_type.is_dir()
             && depth > 1
@@ -944,10 +987,15 @@ fn has_extension(path: &Path, known: &[&str]) -> bool {
         .is_some_and(|extension| known.iter().any(|k| extension.eq_ignore_ascii_case(k)))
 }
 
-fn is_installer_kind(path: &Path, file_type: fs::FileType) -> bool {
-    (file_type.is_file() && has_extension(path, &INSTALLER_EXTENSIONS))
-        || (file_type.is_dir()
+fn is_installer_kind(path: &Path, is_file: bool, is_dir: bool) -> bool {
+    (is_file && has_extension(path, &INSTALLER_EXTENSIONS))
+        || (is_dir
             && (has_extension(path, &BUNDLE_INSTALLER_EXTENSIONS) || is_macos_installer_name(path)))
+}
+
+fn is_installer(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| is_installer_kind(path, metadata.is_file(), metadata.is_dir()))
 }
 
 fn is_macos_installer_name(path: &Path) -> bool {
@@ -964,10 +1012,7 @@ pub(crate) fn is_safe_installer_path(path: &Path, home: &Path) -> bool {
 }
 
 fn is_safe_installer_path_in(path: &Path, home: &Path, applications: &Path) -> bool {
-    if !is_plain_absolute_path(path)
-        || !fs::symlink_metadata(path)
-            .is_ok_and(|metadata| is_installer_kind(path, metadata.file_type()))
-    {
+    if !is_plain_absolute_path(path) || !is_installer(path) {
         return false;
     }
     let Some(parent) = path
@@ -1067,8 +1112,50 @@ fn is_movable_shared_path(path: &Path) -> bool {
     let in_protected_tree = PROTECTED_SHARED_TREES
         .iter()
         .any(|tree| lowercase.starts_with(tree));
-    deep_enough && !in_protected_tree && !holds_this_app(path)
+    deep_enough && !in_protected_tree && !stays_on_drive(&resolved) && !holds_this_app(path)
 }
+
+fn holds_home(path: &Path, home: &Path) -> bool {
+    let lowercase = |path: PathBuf| PathBuf::from(path.to_string_lossy().to_lowercase());
+    with_resolved_parent(path)
+        .zip(fs::canonicalize(home).ok())
+        .is_some_and(|(path, home)| lowercase(home).starts_with(lowercase(path)))
+}
+
+fn stays_on_a_drive_inside(home: &Path, path: &Path) -> bool {
+    let device = |path: &Path| fs::symlink_metadata(path).map(|metadata| metadata.dev());
+    let is_on_another_volume =
+        device(path).is_ok_and(|own| fs::metadata(home).is_ok_and(|home| home.dev() != own));
+    is_on_another_volume && with_resolved_parent(path).is_none_or(|path| stays_on_drive(&path))
+}
+
+/// Items directly in a home folder that always stay in place.
+pub(crate) const PROTECTED_HOME_CHILDREN: [&str; 24] = [
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    ".Trash",
+    ".ssh",
+    ".gnupg",
+    ".config",
+    ".vault",
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".zlogout",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bashrc",
+    ".profile",
+];
 
 /// Items the disk map must never offer to move to Trash. Inside the home
 /// folder: its standard top-level folders, the shell startup files, the
@@ -1076,39 +1163,14 @@ fn is_movable_shared_path(path: &Path) -> bool {
 /// credential stores. Outside it: everything except items inside the shared
 /// areas.
 pub fn is_protected_disk_path(path: &Path, home: &Path) -> bool {
-    const PROTECTED_HOME_CHILDREN: [&str; 24] = [
-        "Applications",
-        "Desktop",
-        "Documents",
-        "Downloads",
-        "Library",
-        "Movies",
-        "Music",
-        "Pictures",
-        "Public",
-        ".Trash",
-        ".ssh",
-        ".gnupg",
-        ".config",
-        ".vault",
-        ".zshenv",
-        ".zprofile",
-        ".zshrc",
-        ".zlogin",
-        ".zlogout",
-        ".bash_profile",
-        ".bash_login",
-        ".bash_logout",
-        ".bashrc",
-        ".profile",
-    ];
     if holds_this_app(path) {
         return true;
     }
     let Some(relative) = home_relative_lowercase(path, home) else {
-        return !is_movable_shared_path(path);
+        return !is_movable_shared_path(path) || holds_home(path, home);
     };
     relative.as_os_str().is_empty()
+        || stays_on_a_drive_inside(home, path)
         || (relative.components().count() == 1
             && PROTECTED_HOME_CHILDREN
                 .iter()
@@ -1363,14 +1425,7 @@ fn search_home(
     errors: &mut Vec<String>,
     found: &(dyn Fn(&Entry) -> bool + Sync),
 ) {
-    let device = match fs::symlink_metadata(home) {
-        Ok(metadata) => metadata.dev(),
-        Err(error) => {
-            errors.push(format!("{}: {error}", home.display()));
-            return;
-        }
-    };
-    let enters = |entry: &Entry| {
+    let enters = |entry: &Entry, device: u64| {
         search_enters(entry, home, device)
             && max_depth.is_none_or(|max_depth| {
                 let depth = entry
@@ -1380,8 +1435,27 @@ fn search_home(
                 !entry.name.to_string_lossy().starts_with('.') && depth < max_depth
             })
     };
+    search_below(home, control, errors, &enters, found);
+}
+
+fn search_below(
+    root: &Path,
+    control: &Control,
+    errors: &mut Vec<String>,
+    enters: &(dyn Fn(&Entry, u64) -> bool + Sync),
+    found: &(dyn Fn(&Entry) -> bool + Sync),
+) {
+    let device = match fs::symlink_metadata(root) {
+        Ok(metadata) => metadata.dev(),
+        Err(error) => {
+            errors.push(format!("{}: {error}", root.display()));
+            return;
+        }
+    };
+    let enters = |entry: &Entry| enters(entry, device);
+    let found = |entry: &Entry| entry.facts.device == device && found(entry);
     let mut starts = Vec::new();
-    for_each_entry(home, errors, |listed, errors| {
+    for_each_entry(root, errors, |listed, errors| {
         let metadata = match listed.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -1391,7 +1465,7 @@ fn search_home(
         };
         let name = listed.file_name();
         let entry = Entry {
-            directory: home,
+            directory: root,
             name: &name,
             facts: EntryFacts::from(&metadata),
         };
@@ -1431,8 +1505,30 @@ pub fn scan_large_files(
     min_age: Duration,
     control: &Control,
 ) -> ScanResult<CleanItem> {
+    let found = old_large_files(home, min_bytes, min_age);
+    scan_home_items(home, control, CleanCategory::LargeFile, found)
+}
+
+/// The same files as `scan_large_files`, anywhere on `drive`.
+pub fn scan_large_files_on(
+    drive: &Drive,
+    home: &Path,
+    min_bytes: u64,
+    min_age: Duration,
+    control: &Control,
+) -> ScanResult<CleanItem> {
+    let found = old_large_files(home, min_bytes, min_age);
+    let search = DriveSearch::new(&drive.root, Reach::Everything);
+    scan_drive_items(&search, control, CleanCategory::LargeFile, found)
+}
+
+fn old_large_files(
+    home: &Path,
+    min_bytes: u64,
+    min_age: Duration,
+) -> impl Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync + '_ {
     let now = SystemTime::now();
-    let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
+    move |entry: &Entry, add: &dyn Fn(PathBuf)| {
         let facts = entry.facts;
         let old = facts
             .modified
@@ -1445,16 +1541,30 @@ pub fn scan_large_files(
             }
         }
         false
-    };
-    scan_home_items(home, control, CleanCategory::LargeFile, found)
+    }
 }
 
 /// Cargo `target` folders (marked with `CACHEDIR.TAG`, next to a
 /// `Cargo.toml`) and npm `node_modules` folders next to a `package.json`.
 /// ADR-0011: Build folders only in projects
 pub fn scan_build_folders(home: &Path, control: &Control) -> ScanResult<CleanItem> {
+    with_running_processes(|processes| build_folders(home, control, processes))
+}
+
+/// The same folders as `scan_build_folders`, anywhere on `drive`.
+pub fn scan_build_folders_on(drive: &Drive, control: &Control) -> ScanResult<CleanItem> {
+    let search = DriveSearch::new(&drive.root, Reach::Visible);
+    with_running_processes(|processes| {
+        let found = idle_build_folders(processes);
+        scan_drive_items(&search, control, CleanCategory::BuildFolder, found)
+    })
+}
+
+fn with_running_processes(
+    scan: impl FnOnce(Option<&[ProcessInfo]>) -> ScanResult<CleanItem>,
+) -> ScanResult<CleanItem> {
     let processes = running_processes();
-    let mut result = build_folders(home, control, processes.as_deref());
+    let mut result = scan(processes.as_deref());
     if processes.is_none() {
         result
             .errors
@@ -1468,7 +1578,14 @@ fn build_folders(
     control: &Control,
     processes: Option<&[ProcessInfo]>,
 ) -> ScanResult<CleanItem> {
-    let found = |entry: &Entry, add: &dyn Fn(PathBuf)| {
+    let found = idle_build_folders(processes);
+    scan_home_items(home, control, CleanCategory::BuildFolder, found)
+}
+
+fn idle_build_folders(
+    processes: Option<&[ProcessInfo]>,
+) -> impl Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync + '_ {
+    move |entry: &Entry, add: &dyn Fn(PathBuf)| {
         if !entry.facts.is_dir {
             return false;
         }
@@ -1480,8 +1597,7 @@ fn build_folders(
             add(path);
         }
         true
-    };
-    scan_home_items(home, control, CleanCategory::BuildFolder, found)
+    }
 }
 
 const BUILD_OUTPUT_MARKERS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
@@ -1535,12 +1651,56 @@ fn scan_home_items<F>(
 where
     F: Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync,
 {
+    collect_items(control, category, found, |errors, found| {
+        search_home(home, control, None, errors, found)
+    })
+}
+
+fn scan_drive_items<F>(
+    search: &DriveSearch,
+    control: &Control,
+    category: CleanCategory,
+    found: F,
+) -> ScanResult<CleanItem>
+where
+    F: Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync,
+{
+    collect_items(control, category, found, |errors, found| {
+        search_drive(search, control, errors, found)
+    })
+}
+
+pub(crate) fn search_drive(
+    search: &DriveSearch,
+    control: &Control,
+    errors: &mut Vec<String>,
+    found: &(dyn Fn(&Entry) -> bool + Sync),
+) {
+    if !search.enters_root() {
+        return;
+    }
+    let enters = |entry: &Entry, device: u64| search.enters(entry, device);
+    search_below(search.root, control, errors, &enters, &|entry| {
+        search.may_list(entry.name) && found(entry)
+    });
+}
+
+fn collect_items<F>(
+    control: &Control,
+    category: CleanCategory,
+    found: F,
+    search: impl FnOnce(&mut Vec<String>, &(dyn Fn(&Entry) -> bool + Sync)),
+) -> ScanResult<CleanItem>
+where
+    F: Fn(&Entry, &dyn Fn(PathBuf)) -> bool + Sync,
+{
     let matches = Mutex::new(Vec::new());
     let add = |path: PathBuf| lock(&matches).push((path, category));
     let mut result = ScanResult::default();
-    search_home(home, control, None, &mut result.errors, &|entry| {
-        found(entry, &add)
-    });
+    search(&mut result.errors, &|entry| found(entry, &add));
+    if control.is_stopped() {
+        return ScanResult::default();
+    }
     let found = into_inner(matches);
     let mut result = finish_items(found, result, control);
     sort_largest_first(&mut result.items);
@@ -1581,6 +1741,40 @@ pub(crate) fn is_safe_large_file_path(path: &Path, home: &Path) -> bool {
 
 pub(crate) fn is_safe_build_folder_path(path: &Path, home: &Path) -> bool {
     is_movable_build_folder(path, home, running_processes().as_deref())
+}
+
+/// True when a search of `drive` with this reach still comes to `path`, and
+/// Dasypus may move it.
+pub(crate) fn is_in_searched_drive(path: &Path, drive: &Drive, reach: Reach, home: &Path) -> bool {
+    is_plain_absolute_path(path)
+        && DriveSearch::new(&drive.root, reach).reaches(path)
+        && !is_protected_disk_path(path, home)
+}
+
+/// The move-time guard for an installer file, large file or build folder on a drive.
+pub(crate) fn is_safe_drive_path(
+    path: &Path,
+    category: CleanCategory,
+    drive: &Drive,
+    home: &Path,
+) -> bool {
+    match category {
+        CleanCategory::Installer => {
+            is_in_searched_drive(path, drive, Reach::OutsideTools, home) && is_installer(path)
+        }
+        CleanCategory::LargeFile => {
+            is_in_searched_drive(path, drive, Reach::Everything, home)
+                && is_regular_file(path.to_path_buf())
+        }
+        CleanCategory::BuildFolder => {
+            is_in_searched_drive(path, drive, Reach::Visible, home)
+                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+                && is_build_folder(path)
+                && is_inside_a_project(path, &drive.root)
+                && !build_folder_in_use(path, running_processes().as_deref())
+        }
+        _ => false,
+    }
 }
 
 fn is_movable_build_folder(path: &Path, home: &Path, processes: Option<&[ProcessInfo]>) -> bool {

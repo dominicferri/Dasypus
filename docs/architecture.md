@@ -115,6 +115,7 @@ The history is short, and its dates are in UTC, so the last commit shows as 2026
 - `src/scanner.rs`: bounded read-only inventories and searches, parallel on-disk sizing, the disk map tree, the item builder that most list scans share, containment, the path check that the move guards share, and identity checks
 - `src/layout.rs`: the fixed locations that several scans share, such as `/Applications` and `~/Applications`
 - `src/installed_apps.rs`: the installed apps and the bundle IDs they own, for Leftovers and AI leftovers
+- `src/drives.rs`: the mounted drives, what a search of a drive enters, and what always stays on one
 - `src/trash.rs`: reviewed operations through `NSFileManager.trashItemAtURL`, including the moves of terminal chats, the Finder fallback, and the shared uninstall preview
 - `src/leftovers.rs`: startup items whose program is gone, and settings, data, or privileged helpers named after apps that are not installed
 - `src/duplicates.rs`: files with the same contents, found by length, a hash of the first 64 KB, then a full hash
@@ -126,8 +127,11 @@ The history is short, and its dates are in UTC, so the last commit shows as 2026
 - `src/model.rs`: the item types that the library and the window share, and size formatting
 - `src/lib.rs`: the library's module list
 - `src/test_support.rs`: the fixture home folder, scratch folders, and the `du` size check that the tests share, in a file that only test builds include
+- `src/test_drive.rs`: small disk images that stand in for a drive in the tests
 - `src/gui/state.rs`: views, background jobs, selection, review dialogs, and the activity log, independent of drawing
+- `src/gui/state/drives.rs`: the drive list in the state, the place each view looks in, and what happens when a drive goes away
 - `src/gui/mod.rs`: window layout, views, dialogs, and headless interface tests
+- `src/gui/drives.rs`: the Look in menu, the list of drives, and the drive buttons of the disk map
 - `src/gui/theme.rs`: colors, fonts, and widget style, frosted or solid
 - `src/gui/vibrancy.rs`: the blurred backdrop behind the window
 - `src/gui/treemap.rs`: squarified treemap layout for the disk map

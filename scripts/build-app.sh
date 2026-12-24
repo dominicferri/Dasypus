@@ -48,7 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Dasypus</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>18</string>
+    <key>CFBundleVersion</key><string>19</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -56,6 +56,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSDesktopFolderUsageDescription</key><string>Dasypus looks for leftover installer files and measures folder sizes on your Desktop. It moves nothing without your review.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Dasypus looks for leftover installer files and measures folder sizes in Documents. It moves nothing without your review.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Dasypus looks for leftover installer files and measures folder sizes in Downloads. It moves nothing without your review.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Dasypus looks for files to clean up on a drive that you choose, and measures its folders. It moves nothing without your review.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Dasypus looks for files to clean up on a network share that you choose, and measures its folders. It moves nothing without your review.</string>
     <key>NSAppleEventsUsageDescription</key><string>When macOS does not let Dasypus move an item you reviewed, Dasypus asks Finder to move it to the Trash instead. Put Back still works.</string>
 </dict>
 </plist>

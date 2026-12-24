@@ -2,6 +2,8 @@
 //! When sudo starts it as `SUDO_ASKPASS` for brew, it asks for the administrator password instead.
 
 mod gui;
+#[cfg(test)]
+mod test_drive;
 
 use dasypus::app_lock::{unlock, UNLOCK_REASON};
 use dasypus::homebrew::{ask_password, BrewRunner, SystemBrew};
@@ -94,6 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             });
             let mut app = gui::Dasypus::new(home, surface, brew);
             app.show_full_disk_banner_if_refused();
+            app.watch_drives();
             macos_app::install(app.quit_check(&creation.egui_ctx));
             Ok(Box::new(app))
         }),

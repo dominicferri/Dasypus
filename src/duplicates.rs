@@ -1,7 +1,9 @@
+use crate::drives::{Drive, DriveSearch, Reach};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    identity_matches, into_inner, is_build_folder, is_plain_absolute_path, is_protected_disk_path,
-    item_identity, lock, search_enters, walk, Control, Entry, ScanResult, Visit,
+    identity_matches, into_inner, is_build_folder, is_in_searched_drive, is_plain_absolute_path,
+    is_protected_disk_path, item_identity, lock, search_drive, search_enters, walk, Control, Entry,
+    ScanResult, Visit,
 };
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -41,7 +43,7 @@ struct Candidate {
 }
 
 // ADR-0008: Duplicate files
-fn is_tool_folder(path: &Path) -> bool {
+pub(crate) fn is_tool_folder(path: &Path) -> bool {
     let is_file = |path: PathBuf| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     let named = |name: &str| path.file_name().is_some_and(|own| own == name);
     named(GIT_FOLDER)
@@ -97,7 +99,7 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
     control.started(starts.len());
     let found = Mutex::new(Vec::new());
     let visit = |_: usize, _: usize, entry: &Entry| {
-        if entry.facts.is_file && entry.facts.allocated >= DUPLICATE_MIN_BYTES {
+        if is_large_enough(entry) {
             lock(&found).push(entry.path());
         }
         Visit {
@@ -108,11 +110,41 @@ pub fn scan_duplicates(home: &Path, control: &Control) -> ScanResult<CleanItem> 
         }
     };
     walk(starts, control, Some(&mut result.errors), &visit);
+    group_identical(into_inner(found), result, control)
+}
+
+/// Groups of files with identical contents anywhere on `drive`, outside
+/// hidden folders and the folders that belong to tools. Compares nothing
+/// with the startup disk. See ADR-0014.
+pub fn scan_duplicates_on(drive: &Drive, control: &Control) -> ScanResult<CleanItem> {
+    let mut result = ScanResult::default();
+    let found = Mutex::new(Vec::new());
+    search_drive(
+        &DriveSearch::new(&drive.root, Reach::OutsideTools),
+        control,
+        &mut result.errors,
+        &|entry| {
+            if is_large_enough(entry) {
+                lock(&found).push(entry.path());
+            }
+            false
+        },
+    );
+    group_identical(into_inner(found), result, control)
+}
+
+fn is_large_enough(entry: &Entry) -> bool {
+    entry.facts.is_file && entry.facts.allocated >= DUPLICATE_MIN_BYTES
+}
+
+fn group_identical(
+    found: Vec<PathBuf>,
+    mut result: ScanResult<CleanItem>,
+    control: &Control,
+) -> ScanResult<CleanItem> {
     if control.is_stopped() {
         return ScanResult::default();
     }
-    let found = into_inner(found);
-
     let mut by_size: HashMap<u64, Vec<Candidate>> = HashMap::new();
     for candidate in unique_files(found, &mut result.errors) {
         by_size.entry(candidate.bytes).or_default().push(candidate);
@@ -313,9 +345,30 @@ fn is_in_duplicate_roots(path: &Path, home: &Path) -> bool {
 /// regular file there, of the same length, and a different file. See
 /// ADR-0008.
 pub fn is_safe_duplicate(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
+    is_unchanged_duplicate(item, items, home, |path| is_in_duplicate_roots(path, home))
+}
+
+/// The same guard for a copy that `scan_duplicates_on` listed on `drive`.
+pub(crate) fn is_safe_drive_duplicate(
+    item: &CleanItem,
+    items: &[CleanItem],
+    drive: &Drive,
+    home: &Path,
+) -> bool {
+    is_unchanged_duplicate(item, items, home, |path| {
+        is_in_searched_drive(path, drive, Reach::OutsideTools, home)
+    })
+}
+
+fn is_unchanged_duplicate(
+    item: &CleanItem,
+    items: &[CleanItem],
+    home: &Path,
+    is_searched: impl Fn(&Path) -> bool,
+) -> bool {
     if item.category != CleanCategory::Duplicate
         || item.modified.is_none()
-        || !is_in_duplicate_roots(&item.path, home)
+        || !is_searched(&item.path)
         || is_protected_disk_path(&item.path, home)
         || !identity_matches(&item.path, item.identity)
     {
@@ -334,7 +387,7 @@ pub fn is_safe_duplicate(item: &CleanItem, items: &[CleanItem], home: &Path) -> 
     };
     if kept.bytes != item.bytes
         || kept.modified.is_none()
-        || !is_in_duplicate_roots(&kept.path, home)
+        || !is_searched(&kept.path)
         || !identity_matches(&kept.path, kept.identity)
     {
         return false;
@@ -645,6 +698,8 @@ mod tests {
         let link = home.join("Desktop/kept-link.bin");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         fs::hard_link(&copy_path, &link).unwrap();
+        same_file[0].identity = item_identity(&link);
+        same_file[0].modified = copy.modified;
         same_file[0].path = link;
         assert!(
             !is_safe_duplicate(&copy, &same_file, &home),

@@ -168,7 +168,7 @@ impl CleanCategory {
             Self::ContainerData => "The disk image or data folder where Docker Desktop or OrbStack keeps its containers, images, and volumes. Dasypus never moves it, because moving it breaks the app. To free space, remove images and volumes inside the app, or uninstall the app.",
             Self::VirtualMachine => "A virtual machine from UTM, Parallels Desktop, or VMware Fusion. The bundle holds the machine's disks, settings, and snapshots. Quit the app that runs it before you move it. Put Back in the Trash restores it.",
             Self::Simulator => "An iPhone, iPad, Apple Watch, or Apple TV simulator that Xcode made, with the apps and data installed on it. Xcode makes a new one when you add a simulator again in Devices and Simulators.",
-            Self::Duplicate => "A file with exactly the same contents as another file in Desktop, Documents, or Downloads. The oldest copy of each group stays, so moving this one to the Trash keeps the contents on this Mac.",
+            Self::Duplicate => "A file with exactly the same contents as another file in the place you scanned. The oldest copy of each group stays there, so moving this one to the Trash keeps the contents.",
             Self::KeptCopy => "The oldest copy in a group of identical files. Dasypus never moves it, so one copy of the contents always stays. Moving a copy is refused if this file has gone or changed.",
         }
     }

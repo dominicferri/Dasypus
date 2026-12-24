@@ -1,6 +1,10 @@
-# Tests that do not run by default
+# Tests
 
-This page lists the tests that `cargo test --locked` skips unless you ask for them.
+## Tests that use disk images
+
+The tests for mounted drives create small disk images in `target/test-scratch/drive-images` with `hdiutil`: APFS, HFS+, exFAT and FAT. Each image is mounted hidden, so it does not show in Finder, and it is ejected when its test ends. The next run writes over it. No test reads a real drive. The items that these tests move go to the Trash inside the image.
+
+## Tests that do not run by default
 
 Thirteen tests do not run by default. Five read the Mac's Homebrew, AI tool folders, saved conversations, build folders, or Desktop, Documents and Downloads. They print counts and sizes and move nothing.
 

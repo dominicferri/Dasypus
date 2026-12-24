@@ -1,16 +1,19 @@
+use crate::drives::Drive;
 use crate::layout::{DATA_VOLUME, PHOTOS_LIBRARY_EXTENSION};
 use crate::scanner::Control;
 use crate::scanner::{measure_all, Size};
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, ClassType};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSNumber, NSProcessInfo, NSPropertyListMutabilityOptions,
     NSPropertyListSerialization, NSString, NSURLVolumeAvailableCapacityForImportantUsageKey,
-    NSURLVolumeAvailableCapacityKey, NSURL,
+    NSURLVolumeAvailableCapacityKey, NSURLVolumeUUIDStringKey, NSURL,
 };
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::mem::{size_of, MaybeUninit};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -200,6 +203,28 @@ pub fn storage_extras(home: &Path, control: &Control) -> StorageExtras {
     }
 }
 
+/// Measures what this person has in the Trash of `drive`. None when it cannot
+/// be read, and for a network share without a Trash.
+pub fn drive_trash_size(drive: &Drive, control: &Control) -> Option<Size> {
+    let folder = drive.trash_folder();
+    let is_link = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    };
+    if folder.parent().is_some_and(is_link) || is_link(&folder) {
+        return None;
+    }
+    match std::fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !drive.is_network => {
+            Some(Size {
+                bytes: 0,
+                complete: true,
+                items: Some(0),
+            })
+        }
+        _ => trash_size(&folder, control).map(|(size, _)| size),
+    }
+}
+
 fn trash_size(trash: &Path, control: &Control) -> Option<(Size, Vec<StorageEntry>)> {
     let children: Vec<PathBuf> = std::fs::read_dir(trash)
         .ok()?
@@ -277,16 +302,41 @@ pub struct VolumeUsage {
 /// the Data volume's resource values.
 pub fn volume_usage() -> Option<VolumeUsage> {
     let container = root_container()?;
+    let mut usage = container_usage(&apfs_list()?, &container)?;
+    usage.purgeable = purgeable_bytes();
+    Some(usage)
+}
+
+fn apfs_list() -> Option<Vec<u8>> {
     let output = std::process::Command::new("/usr/sbin/diskutil")
         .args(["apfs", "list", "-plist"])
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut usage = container_usage(&output.stdout, &container)?;
-    usage.purgeable = purgeable_bytes();
-    Some(usage)
+    output.status.success().then_some(output.stdout)
+}
+
+/// The devices of the APFS volumes that hold Time Machine backups. None when
+/// `diskutil` gives no list.
+pub(crate) fn backup_volumes() -> Option<Vec<String>> {
+    volumes_with_role(&apfs_list()?, "Backup")
+}
+
+fn volumes_with_role(plist: &[u8], role: &str) -> Option<Vec<String>> {
+    objc2::rc::autoreleasepool(|_| {
+        let mut devices = Vec::new();
+        for_each_apfs_volume(plist, |_, volume| {
+            if volume_roles(volume).iter().any(|own| own == role) {
+                let device = plist_value(volume, "DeviceIdentifier");
+                devices.extend(
+                    device
+                        .as_deref()
+                        .and_then(instance_of::<NSString>)
+                        .map(|device| format!("/dev/{device}")),
+                );
+            }
+        })?;
+        Some(devices)
+    })
 }
 
 fn root_container() -> Option<String> {
@@ -316,72 +366,87 @@ fn instance_of<T: ClassType>(object: &AnyObject) -> Option<&T> {
 type PlistDictionary = NSDictionary<NSString, AnyObject>;
 type PlistArray = NSArray<AnyObject>;
 
+fn plist_value(dictionary: &PlistDictionary, key: &str) -> Option<Retained<AnyObject>> {
+    dictionary.objectForKey(&NSString::from_str(key))
+}
+
+fn volume_roles(volume: &PlistDictionary) -> Vec<String> {
+    plist_value(volume, "Roles")
+        .as_deref()
+        .and_then(instance_of::<PlistArray>)
+        .map(|roles| {
+            roles
+                .iter()
+                .filter_map(|role| instance_of::<NSString>(&role).map(|r| r.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn for_each_apfs_volume(
+    plist: &[u8],
+    mut visit: impl FnMut(Option<&str>, &PlistDictionary),
+) -> Option<()> {
+    let data = NSData::with_bytes(plist);
+    let root = unsafe {
+        NSPropertyListSerialization::propertyListWithData_options_format_error(
+            &data,
+            NSPropertyListMutabilityOptions::Immutable,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    let containers = plist_value(instance_of::<PlistDictionary>(&root)?, "Containers")?;
+    for entry in instance_of::<PlistArray>(&containers)?.iter() {
+        let Some(entry) = instance_of::<PlistDictionary>(&entry) else {
+            continue;
+        };
+        let reference = plist_value(entry, "ContainerReference")
+            .as_deref()
+            .and_then(instance_of::<NSString>)
+            .map(|reference| reference.to_string());
+        let volumes = plist_value(entry, "Volumes");
+        for volume in volumes
+            .as_deref()
+            .and_then(instance_of::<PlistArray>)
+            .into_iter()
+            .flat_map(|volumes| volumes.iter())
+        {
+            if let Some(volume) = instance_of::<PlistDictionary>(&volume) {
+                visit(reference.as_deref(), volume);
+            }
+        }
+    }
+    Some(())
+}
+
 fn container_usage(plist: &[u8], container: &str) -> Option<VolumeUsage> {
     objc2::rc::autoreleasepool(|_| {
-        let data = NSData::with_bytes(plist);
-        let root = unsafe {
-            NSPropertyListSerialization::propertyListWithData_options_format_error(
-                &data,
-                NSPropertyListMutabilityOptions::Immutable,
-                std::ptr::null_mut(),
-            )
-        }
-        .ok()?;
-        let get = |dictionary: &PlistDictionary, key: &str| {
-            dictionary.objectForKey(&NSString::from_str(key))
-        };
-        let containers = get(instance_of::<PlistDictionary>(&root)?, "Containers")?;
-        let containers = instance_of::<PlistArray>(&containers)?;
         let mut usage = VolumeUsage::default();
         let mut found = false;
-        for entry in containers.iter() {
-            let Some(entry) = instance_of::<PlistDictionary>(&entry) else {
-                continue;
-            };
-            let reference = get(entry, "ContainerReference");
-            let is_root = reference
-                .as_deref()
-                .and_then(instance_of::<NSString>)
-                .is_some_and(|reference| reference.to_string() == container);
-            if !is_root {
-                continue;
+        for_each_apfs_volume(plist, |reference, volume| {
+            if reference != Some(container) {
+                return;
             }
             found = true;
-            let volumes = get(entry, "Volumes")?;
-            for volume in instance_of::<PlistArray>(&volumes)?.iter() {
-                let Some(volume) = instance_of::<PlistDictionary>(&volume) else {
-                    continue;
-                };
-                let used = get(volume, "CapacityInUse")
+            let used = plist_value(volume, "CapacityInUse")
+                .as_deref()
+                .and_then(instance_of::<NSNumber>)
+                .map_or(0, |number| number.unsignedLongLongValue());
+            let roles = volume_roles(volume);
+            if roles.iter().any(|role| role == "Data") {
+                usage.data = usage.data.saturating_add(used);
+            } else if roles.iter().any(|role| role == "VM") {
+                usage.vm = usage.vm.saturating_add(used);
+            } else {
+                usage.macos = usage.macos.saturating_add(used);
+                let name = plist_value(volume, "Name")
                     .as_deref()
-                    .and_then(instance_of::<NSNumber>)
-                    .map_or(0, |number| number.unsignedLongLongValue());
-                let roles: Vec<String> = get(volume, "Roles")
-                    .as_deref()
-                    .and_then(instance_of::<PlistArray>)
-                    .map(|roles| {
-                        roles
-                            .iter()
-                            .filter_map(|role| {
-                                instance_of::<NSString>(&role).map(|r| r.to_string())
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if roles.iter().any(|role| role == "Data") {
-                    usage.data = usage.data.saturating_add(used);
-                } else if roles.iter().any(|role| role == "VM") {
-                    usage.vm = usage.vm.saturating_add(used);
-                } else {
-                    usage.macos = usage.macos.saturating_add(used);
-                    let name = get(volume, "Name")
-                        .as_deref()
-                        .and_then(instance_of::<NSString>)
-                        .map_or_else(|| roles.join(", "), |name| name.to_string());
-                    usage.macos_volumes.push((name, used));
-                }
+                    .and_then(instance_of::<NSString>)
+                    .map_or_else(|| roles.join(", "), |name| name.to_string());
+                usage.macos_volumes.push((name, used));
             }
-        }
+        })?;
         usage
             .macos_volumes
             .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -392,25 +457,52 @@ fn container_usage(plist: &[u8], container: &str) -> Option<VolumeUsage> {
 /// "Available for important use" counts space macOS can purge; plain
 /// "available" does not. The difference is the purgeable space.
 fn purgeable_bytes() -> Option<u64> {
+    let facts = volume_facts(Path::new(DATA_VOLUME))?;
+    Some(facts.important?.saturating_sub(facts.plain?))
+}
+
+/// What macOS reports about the volume mounted on a folder.
+pub(crate) struct VolumeFacts {
+    pub(crate) uuid: Option<String>,
+    important: Option<u64>,
+    plain: Option<u64>,
+}
+
+impl VolumeFacts {
+    pub(crate) fn available(&self) -> Option<u64> {
+        self.important.max(self.plain)
+    }
+}
+
+pub(crate) fn volume_facts(root: &Path) -> Option<VolumeFacts> {
     objc2::rc::autoreleasepool(|_| {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(DATA_VOLUME));
-        let (important, plain) = unsafe {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(root.to_str()?));
+        let (important, plain, uuid) = unsafe {
             (
                 NSURLVolumeAvailableCapacityForImportantUsageKey,
                 NSURLVolumeAvailableCapacityKey,
+                NSURLVolumeUUIDStringKey,
             )
         };
         let values = url
-            .resourceValuesForKeys_error(&NSArray::from_slice(&[important, plain]))
+            .resourceValuesForKeys_error(&NSArray::from_slice(&[important, plain, uuid]))
             .ok()?;
-        let number = |key: &NSString| {
+        let bytes = |key: &NSString| {
             values
                 .objectForKey(key)
                 .as_deref()
                 .and_then(instance_of::<NSNumber>)
-                .map(|number| number.longLongValue())
+                .map(|number| number.longLongValue().max(0) as u64)
         };
-        Some(number(important)?.saturating_sub(number(plain)?).max(0) as u64)
+        Some(VolumeFacts {
+            uuid: values
+                .objectForKey(uuid)
+                .as_deref()
+                .and_then(instance_of::<NSString>)
+                .map(|uuid| uuid.to_string()),
+            important: bytes(important),
+            plain: bytes(plain),
+        })
     })
 }
 
@@ -673,11 +765,11 @@ fn memory_status() -> Option<MemoryStatus> {
 }
 
 fn root_statfs() -> Option<libc::statfs> {
-    statfs_at("/")
+    statfs_at(Path::new("/"))
 }
 
-fn statfs_at(path: &str) -> Option<libc::statfs> {
-    let path = CString::new(path).ok()?;
+pub(crate) fn statfs_at(path: &Path) -> Option<libc::statfs> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stats = MaybeUninit::<libc::statfs>::zeroed();
     if unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
         return None;
@@ -693,7 +785,7 @@ fn used_items(system: Option<(u64, u64)>, data: Option<(u64, u64)>) -> Option<u6
 fn disk_status() -> Option<DiskStatus> {
     let stats = root_statfs()?;
     let block_size = u64::from(stats.f_bsize);
-    let data = statfs_at(DATA_VOLUME)
+    let data = statfs_at(Path::new(DATA_VOLUME))
         .filter(|data| data.f_mntonname != stats.f_mntonname)
         .map(|data| (data.f_files, data.f_ffree));
     Some(DiskStatus {
@@ -1034,6 +1126,23 @@ mod tests {
         );
         assert_eq!(container_usage(plist, "disk9"), None);
         assert_eq!(container_usage(b"not a plist", "disk3"), None);
+    }
+
+    #[test]
+    fn backup_volumes_are_found_by_their_role() {
+        let plist = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Containers</key><array>
+<dict><key>Volumes</key><array>
+<dict><key>DeviceIdentifier</key><string>disk6s1</string><key>Roles</key><array/></dict>
+<dict><key>DeviceIdentifier</key><string>disk6s2</string><key>Roles</key><array><string>Backup</string></array></dict>
+</array></dict>
+</array></dict></plist>"#;
+        assert_eq!(
+            volumes_with_role(plist, "Backup"),
+            Some(vec!["/dev/disk6s2".to_string()])
+        );
+        assert_eq!(volumes_with_role(plist, "Data"), Some(Vec::new()));
+        assert_eq!(volumes_with_role(b"not a plist", "Backup"), None);
     }
 
     #[test]

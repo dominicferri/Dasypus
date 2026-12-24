@@ -1,14 +1,15 @@
 use crate::ai_leftovers::is_safe_ai_leftover_path;
-use crate::duplicates::is_safe_duplicate;
+use crate::drives::{has_trash, kept_inside, Drive};
+use crate::duplicates::{is_safe_drive_duplicate, is_safe_duplicate};
 use crate::leftovers::is_safe_leftover_path;
 use crate::model::{AppItem, CleanCategory, CleanItem, DiskItem, OperationResult, RelatedPath};
 use crate::scanner::{
     has_safe_path_text, identity_matches, is_idle_tool_cache, is_protected_disk_path,
     is_safe_app_data_path, is_safe_app_path, is_safe_build_folder_path, is_safe_cleanup_path,
-    is_safe_installer_path, is_safe_large_file_path, item_identity,
+    is_safe_drive_path, is_safe_installer_path, is_safe_large_file_path, item_identity,
 };
 use crate::terminal_chats::{is_safe_chat_path, Conversation};
-use crate::virtual_machines::is_safe_vm_path;
+use crate::virtual_machines::{is_safe_drive_vm_path, is_safe_vm_path};
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::collections::HashSet;
 use std::fs;
@@ -26,7 +27,9 @@ fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
             crate::system::running_processes().as_deref(),
         ),
         CleanCategory::Installer => is_safe_installer_path(&item.path, home),
-        CleanCategory::LargeFile => is_safe_large_file_path(&item.path, home),
+        CleanCategory::LargeFile => {
+            is_safe_large_file_path(&item.path, home) && is_unchanged_since_scan(item)
+        }
         CleanCategory::BuildFolder => is_safe_build_folder_path(&item.path, home),
         CleanCategory::LaunchItem | CleanCategory::Leftover => {
             is_safe_leftover_path(&item.path, item.category, home)
@@ -45,6 +48,11 @@ fn passes_guard(item: &CleanItem, items: &[CleanItem], home: &Path) -> bool {
     }
 }
 
+fn is_unchanged_since_scan(item: &CleanItem) -> bool {
+    let now = fs::symlink_metadata(&item.path).and_then(|metadata| metadata.modified());
+    item.modified.is_some() && now.ok() == item.modified
+}
+
 /// Moves the selected list items to Trash. Each item must still pass its
 /// category's guard and match the identity recorded by the scan.
 pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
@@ -52,11 +60,57 @@ pub fn trash_items(items: &[CleanItem], home: &Path) -> OperationResult {
 }
 
 fn trash_items_with(items: &[CleanItem], home: &Path, mover: &mut impl Mover) -> OperationResult {
+    trash_admitted(
+        items,
+        |item| passes_guard(item, items, home),
+        mover,
+        || None,
+    )
+}
+
+/// Moves the selected items of a list that was scanned on `drive` to that
+/// drive's Trash. Each item must still pass the guard for a drive and match
+/// its identity, and the same drive must still be connected.
+pub fn trash_drive_items(items: &[CleanItem], drive: &Drive, home: &Path) -> OperationResult {
+    trash_drive_items_with(items, drive, home, &mut MacOs)
+}
+
+fn trash_drive_items_with(
+    items: &[CleanItem],
+    drive: &Drive,
+    home: &Path,
+    mover: &mut impl Mover,
+) -> OperationResult {
+    trash_admitted(
+        items,
+        |item| passes_drive_guard(item, items, drive, home),
+        mover,
+        || drive.refusal(),
+    )
+}
+
+fn passes_drive_guard(item: &CleanItem, items: &[CleanItem], drive: &Drive, home: &Path) -> bool {
+    match item.category {
+        CleanCategory::Duplicate => is_safe_drive_duplicate(item, items, drive, home),
+        CleanCategory::VirtualMachine => is_safe_drive_vm_path(&item.path, drive, home),
+        CleanCategory::LargeFile if !is_unchanged_since_scan(item) => false,
+        category => is_safe_drive_path(&item.path, category, drive, home),
+    }
+}
+
+fn trash_admitted(
+    items: &[CleanItem],
+    passes: impl Fn(&CleanItem) -> bool,
+    mover: &mut impl Mover,
+    refusal: impl Fn() -> Option<String>,
+) -> OperationResult {
     let admitted = |item: &CleanItem| {
-        passes_guard(item, items, home) && identity_matches(&item.path, item.identity)
+        refusal().is_none() && passes(item) && identity_matches(&item.path, item.identity)
     };
-    let changed =
-        |item: &CleanItem| format!("{}: path changed or failed protection", item.path.display());
+    let changed = |item: &CleanItem| {
+        let reason = refusal().unwrap_or_else(|| "path changed or failed protection".to_string());
+        format!("{}: {reason}", item.path.display())
+    };
     let mut result = OperationResult::default();
     let mut held = Vec::new();
     for item in items.iter().filter(|item| item.selected) {
@@ -78,6 +132,7 @@ fn trash_items_with(items: &[CleanItem], home: &Path, mover: &mut impl Mover) ->
             }
             again
         },
+        &refusal,
         mover,
         &mut result,
     );
@@ -162,6 +217,7 @@ fn trash_apps_with(
             }
             again
         },
+        &|| None,
         mover,
         &mut result,
     );
@@ -207,6 +263,7 @@ fn trash_apps_with(
             }
             RelatedStep::Move => true,
         },
+        &|| None,
         mover,
         &mut result,
     );
@@ -301,20 +358,27 @@ fn app_data_paths(app: &AppItem) -> impl Iterator<Item = &RelatedPath> {
 }
 
 /// Moves each of `items` to Trash. An item must sit directly in `analyzed_root`, not be protected, and match its scanned identity.
-pub fn trash_disk_items(items: &[DiskItem], analyzed_root: &Path, home: &Path) -> OperationResult {
-    trash_disk_items_with(items, analyzed_root, home, &mut MacOs)
+/// `drive` is the drive that held the folder when it was opened; it must still be connected.
+pub fn trash_disk_items(
+    items: &[DiskItem],
+    analyzed_root: &Path,
+    drive: Option<&Drive>,
+    home: &Path,
+) -> OperationResult {
+    trash_disk_items_with(items, analyzed_root, drive, home, &mut MacOs)
 }
 
 fn trash_disk_items_with(
     items: &[DiskItem],
     analyzed_root: &Path,
+    drive: Option<&Drive>,
     home: &Path,
     mover: &mut impl Mover,
 ) -> OperationResult {
     let mut result = OperationResult::default();
     let mut held = Vec::new();
     for item in items {
-        if let Some(refusal) = disk_refusal(item, analyzed_root, home) {
+        if let Some(refusal) = disk_refusal(item, analyzed_root, drive, home) {
             result.failures.push(refusal);
             continue;
         }
@@ -325,25 +389,37 @@ fn trash_disk_items_with(
     }
     send_to_finder(
         held,
-        |item, result| match disk_refusal(item, analyzed_root, home) {
+        |item, result| match disk_refusal(item, analyzed_root, drive, home) {
             Some(refusal) => {
                 result.failures.push(refusal);
                 false
             }
             None => true,
         },
+        &|| drive.and_then(Drive::refusal),
         mover,
         &mut result,
     );
     result
 }
 
-fn disk_refusal(item: &DiskItem, analyzed_root: &Path, home: &Path) -> Option<String> {
+fn disk_refusal(
+    item: &DiskItem,
+    analyzed_root: &Path,
+    drive: Option<&Drive>,
+    home: &Path,
+) -> Option<String> {
+    if let Some(reason) = drive.and_then(Drive::refusal) {
+        return Some(format!("{}: {reason}", item.path.display()));
+    }
     if is_protected_disk_path(&item.path, home) {
         return Some(format!(
             "{}: protected; Dasypus does not move it",
             item.path.display()
         ));
+    }
+    if let Some(kept) = kept_inside(&item.path).filter(|_| item.is_directory) {
+        return Some(format!("{}: {kept}", item.path.display()));
     }
     let valid = item.path.parent() == Some(analyzed_root)
         && item.path.file_name().is_some()
@@ -351,13 +427,12 @@ fn disk_refusal(item: &DiskItem, analyzed_root: &Path, home: &Path) -> Option<St
         && item.path.is_absolute()
         && identity_matches(&item.path, item.identity)
         && has_safe_path_text(&item.path);
-    if !valid {
-        return Some(format!(
+    (!valid).then(|| {
+        format!(
             "{}: path changed or is outside the analyzed folder",
             item.path.display()
-        ));
-    }
-    None
+        )
+    })
 }
 
 fn has_unselected_sibling(apps: &[AppItem], app: &AppItem) -> bool {
@@ -372,12 +447,17 @@ fn data_owner(app: &AppItem) -> Option<String> {
 
 trait Mover {
     fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)>;
+    fn has_trash(&self, path: &Path) -> bool;
     fn ask_finder(&mut self, paths: &[PathBuf]) -> String;
 }
 
 struct MacOs;
 
 impl Mover for MacOs {
+    fn has_trash(&self, path: &Path) -> bool {
+        has_trash(path)
+    }
+
     fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)> {
         trash_directly(path)
     }
@@ -441,6 +521,7 @@ fn move_directly(
 fn send_to_finder<T>(
     held: Vec<Held<T>>,
     mut admitted_again: impl FnMut(&T, &mut OperationResult) -> bool,
+    refusal: &dyn Fn() -> Option<String>,
     mover: &mut impl Mover,
     result: &mut OperationResult,
 ) -> Vec<T> {
@@ -456,7 +537,18 @@ fn send_to_finder<T>(
                     entry.refusal
                 ));
             }
-            !is_link && admitted_again(&entry.key, result)
+            if is_link || !admitted_again(&entry.key, result) {
+                return false;
+            }
+            let has_trash = mover.has_trash(&entry.path);
+            if !has_trash {
+                result.failures.push(format!(
+                    "{}: {} This drive has no Trash that Finder can use, so the item stays.",
+                    entry.path.display(),
+                    entry.refusal
+                ));
+            }
+            has_trash
         })
         .collect();
     if held.is_empty() {
@@ -470,6 +562,15 @@ fn send_to_finder<T>(
         reason
     };
     let mut moved = Vec::new();
+    if let Some(refusal) = refusal() {
+        result.failures.extend(held.iter().map(|entry| {
+            format!(
+                "{}: {refusal} Dasypus cannot tell whether Finder moved it.",
+                entry.path.display()
+            )
+        }));
+        return moved;
+    }
     for entry in held {
         if fs::symlink_metadata(&entry.path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -520,7 +621,7 @@ fn finder_argument(path: &Path) -> Option<PathBuf> {
     canonical_form(path)
 }
 
-const FINDER_FILTER: [&str; 14] = [
+const FINDER_FILTER: [&str; 16] = [
     "on run argv",
     // Not "target": inside a Finder tell block that word is Finder's
     // own property, and the delete fails with -1728.
@@ -531,10 +632,12 @@ const FINDER_FILTER: [&str; 14] = [
     "try",
     "set reviewedAlias to (POSIX file argumentPath as alias)",
     "set aliasPath to POSIX path of reviewedAlias",
+    "considering case",
     "if aliasPath is argumentPath or aliasPath is (argumentPath & \"/\") then",
     "set end of reviewedItems to reviewedAlias",
     "set end of keptPaths to argumentPath",
     "end if",
+    "end considering",
     "end try",
     "end repeat",
 ];
@@ -610,6 +713,7 @@ mod tests {
         finder_reason: String,
         requests: Vec<Vec<PathBuf>>,
         thrown: usize,
+        volume_has_no_trash: bool,
     }
 
     impl FakeMover {
@@ -629,6 +733,10 @@ mod tests {
     }
 
     impl Mover for FakeMover {
+        fn has_trash(&self, _: &Path) -> bool {
+            !self.volume_has_no_trash
+        }
+
         fn trash_directly(&mut self, path: &Path) -> Result<(), (isize, String)> {
             if self.refused.iter().any(|refused| refused == path) {
                 if self.replaced_when_refused.iter().any(|item| item == path) {
@@ -907,10 +1015,74 @@ mod tests {
         let mut mover = FakeMover::new(&home);
         mover.refused = all.clone();
         mover.finder_moves = all.clone();
-        let result = trash_disk_items_with(&items, &folder, &home, &mut mover);
+        let result = trash_disk_items_with(&items, &folder, None, &home, &mut mover);
         assert_eq!(mover.requests, vec![all.clone()]);
         assert_eq!(result.moved_paths, all);
         assert!(result.failures.is_empty(), "{:?}", result.failures);
+    }
+
+    #[test]
+    fn finder_never_gets_an_item_from_a_volume_without_a_trash() {
+        let home = fresh_scratch("no-volume-trash");
+        let path = home.join("Tool.dmg");
+        fs::write(&path, "tool").unwrap();
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![path.clone()];
+        mover.finder_moves = vec![path.clone()];
+        mover.volume_has_no_trash = true;
+        let items = [item(path.clone(), CleanCategory::Installer, true)];
+        let result = trash_admitted(&items, |_| true, &mut mover, || None);
+        assert_eq!(mover.requests, Vec::<Vec<PathBuf>>::new());
+        assert_eq!(result.moved, 0);
+        assert!(
+            result.failures[0].contains("has no Trash that Finder can use"),
+            "{:?}",
+            result.failures
+        );
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn nothing_counts_as_moved_when_the_drive_leaves_while_finder_works() {
+        let home = fresh_scratch("drive-leaves-finder");
+        let path = home.join("Tool.dmg");
+        fs::write(&path, "tool").unwrap();
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![path.clone()];
+        mover.finder_moves = vec![path.clone()];
+        let items = [item(path.clone(), CleanCategory::Installer, true)];
+        let refusal = || (!path.exists()).then(|| "Work is gone.".to_string());
+        let result = trash_admitted(&items, |_| true, &mut mover, refusal);
+        assert_eq!(mover.requests.len(), 1);
+        assert_eq!((result.moved, result.bytes), (0, 0));
+        assert!(
+            result.failures[0].contains("Work is gone. Dasypus cannot tell"),
+            "{:?}",
+            result.failures
+        );
+    }
+
+    #[test]
+    fn a_drive_that_left_before_finder_was_asked_is_the_reason() {
+        let home = fresh_scratch("drive-left-before-finder");
+        let path = home.join("Tool.dmg");
+        fs::write(&path, "tool").unwrap();
+        let mut mover = FakeMover::new(&home);
+        mover.refused = vec![path.clone()];
+        mover.volume_has_no_trash = true;
+        let items = [item(path, CleanCategory::Installer, true)];
+        let checks = std::cell::Cell::new(0);
+        let refusal = || {
+            checks.set(checks.get() + 1);
+            (checks.get() > 1).then(|| "Work is gone.".to_string())
+        };
+        let result = trash_admitted(&items, |_| true, &mut mover, refusal);
+        assert_eq!(result.failures.len(), 1);
+        assert!(
+            result.failures[0].ends_with("Work is gone."),
+            "{:?}",
+            result.failures
+        );
     }
 
     fn item(path: PathBuf, category: CleanCategory, selected: bool) -> CleanItem {
@@ -919,12 +1091,14 @@ mod tests {
             category,
             name: "item".to_string(),
             identity: item_identity(&path),
+            modified: fs::symlink_metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .ok(),
             path,
             bytes: 10,
             selected,
             complete: true,
             items: None,
-            modified: None,
             note: None,
         }
     }
@@ -1150,7 +1324,13 @@ mod tests {
             nested: Vec::new(),
         };
         let mut mover = FakeMover::new(&home);
-        let result = trash_disk_items_with(std::slice::from_ref(&item), &folder, &home, &mut mover);
+        let result = trash_disk_items_with(
+            std::slice::from_ref(&item),
+            &folder,
+            None,
+            &home,
+            &mut mover,
+        );
         assert_eq!(
             result.failures,
             [format!(
@@ -1191,7 +1371,7 @@ mod tests {
             (item("first.bin"), item("second.bin"), item("third.bin"));
         replaced.identity = first.identity;
         let items = [first, second, replaced];
-        let result = trash_disk_items(&items, &folder, &home);
+        let result = trash_disk_items(&items, &folder, None, &home);
         assert_eq!(result.moved, 2, "{:?}", result.failures);
         assert_eq!(result.failures.len(), 1);
         assert!(!items[0].path.exists() && !items[1].path.exists());
@@ -1297,6 +1477,37 @@ mod tests {
                 folder.to_string_lossy().into_owned()
             ]
         );
+    }
+
+    #[test]
+    fn the_script_compares_letter_case_and_keeps_accents() {
+        let root = fresh_scratch("script-case");
+        let composed = root.join("R\u{e9}sum\u{e9}.txt");
+        let decomposed = root.join("Cafe\u{301}.txt");
+        for file in [&composed, &decomposed] {
+            fs::write(file, "x").unwrap();
+        }
+        let other_case = root.join("r\u{e9}sum\u{e9}.TXT");
+        assert!(other_case.exists(), "the test disk ignores letter case");
+        let kept = kept_by_script(&[&other_case, &composed, &decomposed]);
+        assert_eq!(
+            kept,
+            [&composed, &decomposed].map(|file| file.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn a_large_file_that_changed_after_the_scan_stays() {
+        let home = fixture_home();
+        let path = home.join("Downloads/Setup.dmg");
+        let mut listed = item(path.clone(), CleanCategory::LargeFile, true);
+        assert!(passes_guard(&listed, &[], &home), "known-good control");
+        listed.modified = listed
+            .modified
+            .map(|when| when - std::time::Duration::from_secs(60));
+        assert!(!passes_guard(&listed, &[], &home), "written again");
+        listed.modified = None;
+        assert!(!passes_guard(&listed, &[], &home), "no time at the scan");
     }
 
     #[test]

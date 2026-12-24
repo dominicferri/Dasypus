@@ -6,7 +6,8 @@
 pub mod ai_leftovers;
 /// The Touch ID or password check before the window opens.
 pub mod app_lock;
-/// Groups of identical files in Desktop, Documents, and Downloads, with the oldest copy kept.
+pub mod drives;
+/// Groups of identical files in Desktop, Documents, and Downloads, or on a drive, with the oldest copy kept.
 pub mod duplicates;
 pub(crate) mod entries;
 pub mod homebrew;
@@ -22,6 +23,8 @@ pub mod scanner;
 /// Read-only system figures: CPU use, memory, disk, volume usage, and the storage breakdown.
 pub mod system;
 pub mod terminal_chats;
+#[cfg(test)]
+mod test_drive;
 #[cfg(test)]
 pub(crate) mod test_support;
 /// Moves scanned items, apps, and disk map items to Trash after checking each one again.

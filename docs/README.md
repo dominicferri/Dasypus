@@ -9,7 +9,7 @@ This folder holds the reference pages, the design records and the README picture
 | [views.md](views.md) | The full text of each view: what it reads, what it leaves out, and what moves with an item |
 | [safety.md](safety.md) | Every guard behind the safety promises in the main README |
 | [architecture.md](architecture.md) | The project map: layers, dependencies, languages, history hotspots, and files that change together |
-| [testing.md](testing.md) | The tests that do not run by default, and how to run them |
+| [testing.md](testing.md) | The tests that use disk images, the tests that do not run by default, and how to run them |
 
 ## Design records
 
@@ -30,6 +30,7 @@ Each record in `adr/` gives one decision, the reason for it, and what follows fr
 | [ADR-0011](adr/0011-build-folders-only-in-projects.md) | Build folders only in projects |
 | [ADR-0012](adr/0012-launch-lock-and-admin-prompts.md) | Touch ID lock, Full Disk Access check and the Homebrew password prompt |
 | [ADR-0013](adr/0013-quit-waits-for-a-running-job.md) | Quitting waits for a running job |
+| [ADR-0014](adr/0014-mounted-drives.md) | Mounted drives: what is searched, what stays, and which Trash is used |
 
 ## Pictures
 

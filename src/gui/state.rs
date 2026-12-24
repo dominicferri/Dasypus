@@ -1,12 +1,15 @@
 //! Application state and background jobs, independent of drawing.
 
+mod drives;
+
 use dasypus::ai_leftovers::{
     ai_cache_holders, prune_command, quit_processes, run_prune, scan_ai_leftovers,
     scan_ai_leftovers_with, uv_lock_holders, CacheHolder, ProcessControl, ProcessList,
     PruneCommand, PruneReport, PruneRunner, QuitOutcome, QuitRequest, QuitResult, QuitSignal,
     SystemProcesses, SystemPrune, QUIT_WAIT, UV_LOCK_WAIT_SECONDS,
 };
-use dasypus::duplicates::scan_duplicates;
+use dasypus::drives::Drive;
+use dasypus::duplicates::{scan_duplicates, scan_duplicates_on};
 use dasypus::homebrew::{
     command_line, run_uninstall, scan_homebrew, uninstall_commands, BrewItem, BrewRunner,
     HomebrewRoots, HomebrewScan, Refusal, UninstallReport,
@@ -15,17 +18,21 @@ use dasypus::leftovers::scan_leftovers;
 use dasypus::model::{format_bytes, AppItem, CleanItem, DiskItem, OperationResult};
 use dasypus::scanner::Control;
 use dasypus::scanner::{
-    is_protected_disk_path, measure_tree, scan_apps, scan_build_folders, scan_cleanup,
-    scan_installers, scan_large_files, DiskTree, ScanResult, LARGE_FILE_AGE, LARGE_FILE_BYTES,
+    is_protected_disk_path, measure_tree, scan_apps, scan_build_folders, scan_build_folders_on,
+    scan_cleanup, scan_installers, scan_installers_on, scan_large_files, scan_large_files_on,
+    DiskTree, ScanResult, Size, LARGE_FILE_AGE, LARGE_FILE_BYTES,
 };
 use dasypus::system::{
     self, Breakdown, CpuSample, FullDiskAccess, HighCpu, StorageExtras, SystemStatus, VolumeUsage,
 };
 use dasypus::terminal_chats::{scan_terminal_chats, Conversation};
 use dasypus::trash::{
-    related_app_data, trash_apps, trash_conversations, trash_disk_items, trash_items,
+    related_app_data, trash_apps, trash_conversations, trash_disk_items, trash_drive_items,
+    trash_items,
 };
-use dasypus::virtual_machines::scan_virtual_machines;
+use dasypus::virtual_machines::{scan_virtual_machines, scan_virtual_machines_on};
+pub use drives::drive_root;
+use drives::{DriveReader, DriveSpec, DriveVisit};
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{resume_unwind, AssertUnwindSafe};
@@ -142,6 +149,11 @@ impl Section {
                 nothing_found: "No installer files were found in the usual download folders.",
                 trash_note: "Installed apps keep working without their installers.",
                 scan: Some(("Looking for installer files", scan_installers)),
+                on_drive: Some(DriveSpec {
+                    description: "Disk images, packages, IPSW files, and Install macOS apps anywhere on this drive, outside hidden folders, Git repositories, and build folders.",
+                    nothing_found: "No installer files were found on this drive.",
+                    scan: |drive, _, control| scan_installers_on(drive, control),
+                }),
                 ..SectionSpec::ITEMS
             },
             Self::LargeFiles => &SectionSpec {
@@ -153,13 +165,26 @@ impl Section {
                 scan: Some(("Looking for large old files", |home, cancel| {
                     scan_large_files(home, LARGE_FILE_BYTES, LARGE_FILE_AGE, cancel)
                 })),
+                on_drive: Some(DriveSpec {
+                    description: "Files of 1 GB or more, unchanged for 6 months, anywhere on this drive outside apps, media libraries, and virtual machines.",
+                    nothing_found: "No file of 1 GB or more on this drive has gone unchanged for 6 months.",
+                    scan: |drive, home, control| {
+                        scan_large_files_on(drive, home, LARGE_FILE_BYTES, LARGE_FILE_AGE, control)
+                    },
+                }),
                 ..SectionSpec::ITEMS
             },
             Self::Duplicates => &SectionSpec {
                 title: "Duplicate files",
                 description: "Files of 1 MB or more with exactly the same contents in Desktop, Documents, and Downloads. The oldest copy of each group stays; tick the other copies to move them to Trash.",
                 trash_note: "The oldest copy of each group stays. Before each move, Dasypus checks again that the copy and the kept copy are unchanged, and skips the copy if not. Put Back in the Trash restores any copy.",
+                nothing_found: "No files of 1 MB or more with the same contents were found in Desktop, Documents, or Downloads.",
                 scan: Some(("Looking for duplicate files", scan_duplicates)),
+                on_drive: Some(DriveSpec {
+                    description: "Files of 1 MB or more with exactly the same contents on this drive. Dasypus does not compare the drive with your Mac. The oldest copy of each group stays; tick the other copies to move them to Trash.",
+                    nothing_found: "No files of 1 MB or more with the same contents were found on this drive.",
+                    scan: |drive, _, control| scan_duplicates_on(drive, control),
+                }),
                 ..SectionSpec::ITEMS
             },
             Self::BuildFolders => &SectionSpec {
@@ -169,6 +194,11 @@ impl Section {
                 nothing_found: "No Cargo or npm build folders were found.",
                 trash_note: "The projects' source code stays. Build again to make these folders again.",
                 scan: Some(("Looking for build folders", scan_build_folders)),
+                on_drive: Some(DriveSpec {
+                    description: "Cargo target and npm node_modules folders in the projects on this drive. Your build tools make them again.",
+                    nothing_found: "No Cargo or npm build folders were found on this drive.",
+                    scan: |drive, _, control| scan_build_folders_on(drive, control),
+                }),
                 ..SectionSpec::ITEMS
             },
             Self::Leftovers => &SectionSpec {
@@ -213,6 +243,11 @@ impl Section {
                 row_note: true,
                 trash_note: "A virtual machine moves with its disks and snapshots, and a simulator with its apps and data. Quit the app that runs it first. Put Back in the Trash restores any item.",
                 scan: Some(("Looking for virtual machines", scan_virtual_machines)),
+                on_drive: Some(DriveSpec {
+                    description: "UTM, Parallels Desktop, and VMware Fusion virtual machines anywhere on this drive outside hidden folders.",
+                    nothing_found: "No virtual machines were found on this drive.",
+                    scan: |drive, _, control| scan_virtual_machines_on(drive, control),
+                }),
                 ..SectionSpec::ITEMS
             },
             Self::Disk => &SectionSpec {
@@ -265,6 +300,8 @@ pub struct SectionSpec {
     pub trash_note: &'static str,
     /// Progress label and scan function for a section listed as `CleanItem`s.
     pub scan: Option<(&'static str, ItemScan)>,
+    /// Set for a section that can look in a drive.
+    pub on_drive: Option<DriveSpec>,
 }
 
 impl SectionSpec {
@@ -281,6 +318,7 @@ impl SectionSpec {
         row_note: false,
         trash_note: "",
         scan: None,
+        on_drive: None,
     };
 
     const ITEMS: Self = Self {
@@ -416,7 +454,8 @@ type ItemScan = fn(&Path, &Control) -> ScanResult<CleanItem>;
 
 #[derive(Debug)]
 enum WorkerMessage {
-    Items(Section, ScanResult<CleanItem>),
+    Items(Section, ScanResult<CleanItem>, Option<DriveVisit>),
+    DriveGone(Section, Drive),
     Chats(ScanResult<Conversation>),
     Applications(ScanResult<AppItem>),
     Overview(
@@ -428,9 +467,11 @@ enum WorkerMessage {
     Disk(
         PathBuf,
         std::io::Result<(ScanResult<DiskItem>, Arc<DiskTree>)>,
+        Option<DriveVisit>,
     ),
     Storage(StorageExtras, Option<VolumeUsage>),
-    Operation(Section, OperationResult),
+    /// The drive is the one that went away during a move from the disk map.
+    Operation(Section, OperationResult, Option<Drive>),
     Homebrew(HomebrewScan),
     BrewRun(UninstallReport),
     Pruned(PruneReport, Vec<CacheHolder>),
@@ -529,6 +570,16 @@ pub struct State {
     pub app_names: HashMap<String, String>,
     pub disk_items: Vec<DiskItem>,
     pub disk_root: PathBuf,
+    disk_drive: Option<Drive>,
+    /// The mounted drives besides the startup disk.
+    pub drives: Vec<Drive>,
+    places: [Option<Drive>; Section::COUNT],
+    /// The Trash size of each visited drive, by the drive's folder; None when
+    /// it could not be read.
+    pub drive_trash: HashMap<PathBuf, Option<Size>>,
+    drive_reader: Option<DriveReader>,
+    drives_reading: Option<Receiver<Vec<Drive>>>,
+    drives_read_at: Option<Instant>,
     /// Index of the item shown in the inspector, per section.
     pub focus: [Option<usize>; Section::COUNT],
     pub sort: [SortKey; Section::COUNT],
@@ -607,6 +658,13 @@ impl State {
             still_running: Vec::new(),
             app_names: HashMap::new(),
             disk_items: Vec::new(),
+            disk_drive: None,
+            drives: Vec::new(),
+            places: Default::default(),
+            drive_trash: HashMap::new(),
+            drive_reader: None,
+            drives_reading: None,
+            drives_read_at: None,
             focus: [None; Section::COUNT],
             sort: [SortKey::Size; Section::COUNT],
             filter: Default::default(),
@@ -746,6 +804,7 @@ impl State {
     pub fn update(&mut self) -> Option<Duration> {
         self.poll_worker();
         self.poll_cpu_reading();
+        let wants_drives = self.refresh_drives();
         let now = self.control.progress();
         if self.busy.as_ref().is_some_and(|busy| !busy.mutating) && now != Default::default() {
             self.progress = ScanProgress {
@@ -784,7 +843,7 @@ impl State {
         }
         if self.busy.is_some() {
             Some(Duration::from_millis(120))
-        } else if wants_status {
+        } else if wants_status || wants_drives {
             Some(STATUS_REFRESH)
         } else {
             None
@@ -920,6 +979,10 @@ impl State {
         self.loaded[section.index()] = true;
         let home = self.home.clone();
         if let Some((label, scan)) = section.spec().scan {
+            if let Some(drive) = self.place(section).cloned() {
+                self.scan_drive(section, label, drive);
+                return;
+            }
             if section == Section::AiLeftovers {
                 let processes = Arc::clone(&self.ai_processes);
                 self.spawn(label, vec![section], move |cancel| {
@@ -934,7 +997,7 @@ impl State {
                 return;
             }
             self.spawn(label, vec![section], move |cancel| {
-                WorkerMessage::Items(section, scan(&home, cancel))
+                WorkerMessage::Items(section, scan(&home, cancel), None)
             });
             return;
         }
@@ -1032,15 +1095,34 @@ impl State {
         self.path_draft = tilde_path(&root, &self.home);
         self.disk_root = root.clone();
         let label = format!("Measuring {}", tilde_path(&root, &self.home));
+        self.disk_drive = None;
         let measured = self.disk_tree.clone().filter(|tree| tree.covers(&root));
         let home = self.home.clone();
         self.spawn(label, vec![Section::Disk], move |cancel| {
+            let drive = Drive::holding(&root);
+            let root = match &drive {
+                Some(_) => std::fs::canonicalize(&root).unwrap_or(root),
+                None => root,
+            };
+            let is_measured = measured.is_some();
             let tree = match measured {
                 Some(tree) => Ok(tree),
                 None => measure_tree(&root, cancel).map(Arc::new),
             };
             let result = tree.and_then(|tree| Ok((tree.list(&root, &home)?, tree)));
-            WorkerMessage::Disk(root, result)
+            let visit = match drive {
+                Some(drive) if is_measured || cancel.is_stopped() => {
+                    Some(DriveVisit { drive, trash: None })
+                }
+                Some(drive) => Some(DriveVisit::with_trash(drive, cancel)),
+                None => None,
+            };
+            match visit {
+                Some(visit) if !visit.drive.is_connected() => {
+                    WorkerMessage::DriveGone(Section::Disk, visit.drive)
+                }
+                visit => WorkerMessage::Disk(root, result, visit),
+            }
         });
     }
 
@@ -1061,7 +1143,7 @@ impl State {
             }
             _ => PathBuf::from(entered),
         };
-        if path.is_absolute() && path.is_dir() {
+        if path.is_absolute() {
             self.open_folder(path);
         } else {
             let text = format!("{entered} is not a folder. Enter a full path or start with ~.");
@@ -1247,7 +1329,16 @@ impl State {
             let mut refresh_failed = false;
             let mut kind = MessageKind::Info;
             let message = match message {
-                WorkerMessage::Items(section, result) => {
+                WorkerMessage::DriveGone(section, drive) => {
+                    self.forget_place(section);
+                    kind = MessageKind::Error;
+                    refresh_failed = true;
+                    drive.gone()
+                }
+                WorkerMessage::Items(section, result, visit) => {
+                    if let Some(visit) = visit {
+                        self.keep_visit(section, visit);
+                    }
                     let count = result.items.len();
                     if let Some(items) = self.items_mut(section) {
                         *items = result.items;
@@ -1274,7 +1365,12 @@ impl State {
                     self.extras = Some(extras);
                     "Storage measured.".to_string()
                 }
-                WorkerMessage::Disk(root, result) => {
+                WorkerMessage::Disk(root, result, visit) => {
+                    self.path_draft = tilde_path(&root, &self.home);
+                    self.disk_root = root.clone();
+                    if let Some(visit) = visit {
+                        self.keep_visit(Section::Disk, visit);
+                    }
                     if result.is_err() {
                         kind = MessageKind::Error;
                     }
@@ -1285,8 +1381,13 @@ impl State {
                     self.keep_volumes(volumes);
                     "Storage and system metrics refreshed.".to_string()
                 }
-                WorkerMessage::Operation(section, result) => {
+                WorkerMessage::Operation(section, result, lost) => {
                     self.finish_operation(section, result);
+                    if let Some(drive) = lost {
+                        self.forget_place(section);
+                        let text = format!("{} {}", self.message.text(), drive.gone());
+                        self.set_message(MessageKind::Error, text);
+                    }
                     continue;
                 }
                 WorkerMessage::Homebrew(scan) => {
@@ -1512,6 +1613,7 @@ impl State {
             summary,
         );
         if section == Section::Disk {
+            self.add_to_drive_trash(result.bytes);
             return;
         }
         self.operation_summary = Some(self.message.clone());
@@ -1723,6 +1825,9 @@ impl State {
     /// Ticks or clears one item of the current section. A protected disk
     /// or Homebrew item stays clear.
     pub fn toggle(&mut self, index: usize) {
+        if self.lock_text(self.section).is_some() {
+            return;
+        }
         if let Some(rows) = self.rows_mut(self.section) {
             rows.toggle(index);
         }
@@ -1730,9 +1835,11 @@ impl State {
 
     /// False for a list item Dasypus shows but never moves.
     pub fn can_tick(&self, index: usize) -> bool {
-        self.rows(self.section)
-            .and_then(|rows| rows.can_tick(index))
-            .unwrap_or(false)
+        self.lock_text(self.section).is_none()
+            && self
+                .rows(self.section)
+                .and_then(|rows| rows.can_tick(index))
+                .unwrap_or(false)
     }
 
     pub fn bulk_indices(&self, indices: &[usize]) -> Vec<usize> {
@@ -1944,7 +2051,10 @@ impl State {
                     moves.sort_by_key(|(path, _)| !warnings.contains_key(path));
                 }
                 let mut notes = vec![section.spec().trash_note.to_string()];
+                let place = self.place(section);
+                notes.extend(place.into_iter().flat_map(Self::drive_notes));
                 if section == Section::Installers
+                    && place.is_none()
                     && items
                         .iter()
                         .any(|item| item.selected && !item.path.starts_with(&self.home))
@@ -2129,10 +2239,10 @@ impl State {
             self.set_message(MessageKind::Info, "Select an item on the map first.");
             return None;
         }
-        if let Some(item) = items
-            .iter()
-            .find(|item| is_protected_disk_path(&item.path, &self.home))
-        {
+        if let Some(item) = items.iter().find(|item| {
+            item.protected
+                || (self.disk_drive.is_none() && is_protected_disk_path(&item.path, &self.home))
+        }) {
             let text = format!(
                 "{} is protected. Dasypus does not move it to Trash.",
                 item.name
@@ -2144,7 +2254,9 @@ impl State {
         if items.iter().any(|item| item.is_directory) {
             notes.push("A folder moves with everything in it.".to_string());
         }
-        if items.iter().any(|item| !item.path.starts_with(&self.home)) {
+        if let Some(drive) = &self.disk_drive {
+            notes.extend(Self::drive_notes(drive));
+        } else if items.iter().any(|item| !item.path.starts_with(&self.home)) {
             notes.push("Items outside your home folder belong to the whole Mac. Other people and apps on this Mac may use them, and macOS may ask for an administrator password to move them.".to_string());
         }
         let title = match items.as_slice() {
@@ -2213,12 +2325,18 @@ impl State {
         let prune = Arc::clone(&self.prune);
         let processes = Arc::clone(&self.ai_processes);
         let control = Arc::clone(&self.process_control);
+        let place = self.place(section).cloned();
         let action = confirmation.action;
         self.start_job(label, true, vec![section], move |_| {
             let result = match action {
-                PendingAction::Items(..) => trash_items(&items, &home),
+                PendingAction::Items(..) => match &place {
+                    Some(drive) => trash_drive_items(&items, drive, &home),
+                    None => trash_items(&items, &home),
+                },
                 PendingAction::Applications => trash_apps(&apps, &home),
-                PendingAction::Disk(items, root) => trash_disk_items(&items, &root, &home),
+                PendingAction::Disk(items, root) => {
+                    trash_disk_items(&items, &root, place.as_ref(), &home)
+                }
                 PendingAction::Chats(chosen) => trash_conversations(&chosen, &home),
                 PendingAction::Prune(command) => {
                     let report = run_prune(&command, &home, prune.as_ref());
@@ -2255,7 +2373,8 @@ impl State {
                     return WorkerMessage::BrewRun(report);
                 }
             };
-            WorkerMessage::Operation(section, result)
+            let lost = place.filter(|drive| section == Section::Disk && !drive.is_connected());
+            WorkerMessage::Operation(section, result, lost)
         });
     }
 
@@ -3215,7 +3334,11 @@ mod tests {
             bytes: 2_000,
             ..OperationResult::default()
         };
-        reply.send(Ok(WorkerMessage::Operation(Section::Installers, moved)));
+        reply.send(Ok(WorkerMessage::Operation(
+            Section::Installers,
+            moved,
+            None,
+        )));
         wait_idle(&mut state);
         state.update();
         assert!(state.can_start());

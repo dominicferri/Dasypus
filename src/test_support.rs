@@ -1,4 +1,6 @@
+use crate::drives::Drive;
 use crate::scanner::Control;
+pub(crate) use crate::test_drive::TestDrive;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,4 +58,10 @@ pub(crate) fn unique_scratch(name: &str) -> PathBuf {
 
 pub(crate) fn fresh_scratch(name: &str) -> PathBuf {
     fs::canonicalize(unique_scratch(name)).unwrap()
+}
+
+impl TestDrive {
+    pub(crate) fn drive(&self) -> Drive {
+        Drive::holding(&self.root).expect("the test drive is mounted")
+    }
 }

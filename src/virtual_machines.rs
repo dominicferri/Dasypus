@@ -2,22 +2,23 @@
 //! moved, and virtual machine bundles and Xcode simulator devices, which
 //! can move to the Trash.
 
+use crate::drives::{Drive, DriveSearch, Reach};
 use crate::model::{CleanCategory, CleanItem};
 use crate::scanner::{
-    finish_items, home_relative_lowercase, into_inner, is_plain_absolute_path,
-    is_protected_disk_path, is_uuid, list_children, lock, plist_text, search_home_within,
-    sort_largest_first, with_plist, Control, Found, ScanResult,
+    finish_items, home_relative_lowercase, into_inner, is_in_searched_drive,
+    is_plain_absolute_path, is_protected_disk_path, is_uuid, list_children, lock, plist_text,
+    search_drive, search_home_within, sort_largest_first, with_plist, Control, Found, ScanResult,
 };
 use objc2_foundation::ns_string;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const VM_SEARCH_DEPTH: usize = 4;
 
-const VM_EXTENSIONS: [&str; 3] = ["utm", "pvm", "vmwarevm"];
+pub(crate) const VM_EXTENSIONS: [&str; 3] = ["utm", "pvm", "vmwarevm"];
 const DOCKER_DISK: &str = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw";
 const ORBSTACK_DATA: [&str; 2] = [
     ".orbstack",
@@ -83,6 +84,44 @@ fn device_name(device: &Path) -> Option<String> {
     })
 }
 
+fn found_bundle(bundle: PathBuf) -> Found {
+    let note = format!(
+        "A virtual machine for {}. Moving it removes it from the app; Put Back in the Trash brings it back.",
+        app_for(&bundle)
+    );
+    Found::new(bundle, CleanCategory::VirtualMachine).with_note(note)
+}
+
+/// Lists the virtual machine bundles anywhere on `drive`, outside hidden
+/// folders, largest first. Nothing is selected.
+pub fn scan_virtual_machines_on(drive: &Drive, control: &Control) -> ScanResult<CleanItem> {
+    let mut result = ScanResult::default();
+    let bundles = Mutex::new(Vec::new());
+    search_drive(
+        &DriveSearch::new(&drive.root, Reach::Visible),
+        control,
+        &mut result.errors,
+        &|entry| {
+            let hit = entry.facts.is_dir && is_vm_bundle_name(entry.name);
+            if hit {
+                lock(&bundles).push(entry.path());
+            }
+            hit
+        },
+    );
+    let found = into_inner(bundles).into_iter().map(found_bundle).collect();
+    let mut result = finish_items(found, result, control);
+    sort_largest_first(&mut result.items);
+    result
+}
+
+/// True only for a virtual machine bundle that the scan of `drive` would list.
+pub(crate) fn is_safe_drive_vm_path(path: &Path, drive: &Drive, home: &Path) -> bool {
+    path.file_name().is_some_and(is_vm_bundle_name)
+        && is_real_folder(path)
+        && is_in_searched_drive(path, drive, Reach::Visible, home)
+}
+
 /// Lists Docker Desktop and OrbStack data, virtual machine bundles, and Xcode simulator devices, largest first. Nothing is selected.
 pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<CleanItem> {
     let mut result = ScanResult::default();
@@ -135,13 +174,7 @@ pub fn scan_virtual_machines(home: &Path, control: &Control) -> ScanResult<Clean
             );
         }
     }
-    for bundle in bundles {
-        let note = format!(
-            "A virtual machine for {}. Moving it removes it from the app; Put Back in the Trash brings it back.",
-            app_for(&bundle)
-        );
-        found.push(Found::new(bundle, CleanCategory::VirtualMachine).with_note(note));
-    }
+    found.extend(bundles.into_iter().map(found_bundle));
 
     list_children(
         &home.join(SIMULATOR_DEVICES),
@@ -224,7 +257,6 @@ mod tests {
     use crate::scanner::item_identity;
     use crate::test_support::scratch;
     use crate::trash::trash_items;
-    use std::path::PathBuf;
     use std::sync::MutexGuard;
 
     fn write(path: &Path, bytes: usize) {

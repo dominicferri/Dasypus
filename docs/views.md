@@ -2,11 +2,25 @@
 
 A sidebar lists the views. Lists have a details panel on the right that shows where the item lives, its size, when it last changed, what it is, and what happens when it moves to the Trash. The status bar shows the last result, a progress bar for any running scan, and a Stop button.
 
+## Mounted drives
+
+A mounted drive is whatever Finder shows as one: a USB drive, a memory card, a disk image or a network share. macOS also mounts hidden volumes for its own use, and those are left off the list. Overview and System show how much space is used and free on each drive. If you connect or eject one while Dasypus is open, the list catches up within a few seconds.
+
+Installer files, Large old files, Duplicate files, Build folders and Virtual machines have a **Look in** menu with your home folder and every drive. Each view looks in one place at a time, and nothing on a drive is read until you scan it. At that point macOS may ask once for access to removable drives, and once for network drives.
+
+A scan of a drive covers the whole drive, with these exceptions. No scan enters apps, Photos and other media libraries, virtual machines or disk image bundles. Installer files and Duplicate files also leave out hidden folders, Git repositories, build output and Python environments. Build folders and Virtual machines leave out hidden folders. Duplicate files compares the files on the drive only with each other, never with your Mac.
+
+What you move goes to the drive's own Trash, so the space on that drive only comes back after you empty the Trash in Finder. After a scan, the line beside the menu shows how much is sitting in that Trash. Some network shares don't have one, so an item there stays in place and the result says why.
+
+You can scan and measure a read-only drive or a Time Machine disk, but you can't tick anything on it. The same goes for a drive that Dasypus couldn't check for Time Machine backups, because a refused move costs you nothing. When a drive goes away, its list closes and the status bar names it. Connect it and scan again.
+
+Disk map has a button for each drive. The views that this section doesn't name work on the startup disk only.
+
 ## Each view
 
 ### Overview
 
-Free space, and a storage bar. At launch the bar shows macOS (the System, Preboot, Recovery and Update volumes), Applications, Caches and logs, Swap and sleep image (the VM volume), and Purgeable space (Time Machine local snapshots and other space macOS frees by itself).
+Free space, a storage bar, and a list of the mounted drives. At launch the bar shows macOS (the System, Preboot, Recovery and Update volumes), Applications, Caches and logs, Swap and sleep image (the VM volume), and Purgeable space (Time Machine local snapshots and other space macOS frees by itself).
 
 **Measure your files and more** adds Your files (Desktop, Documents, Downloads, Movies, Music, Public, and Pictures without the Photos library), Developer tools (`~/Library/Developer`, `.cargo`, `.rustup`, `.npm`, and Homebrew, without the caches already listed), iPhone and iPad backups, Mail and Messages, and the Trash. The rest is System Data and other files.
 
@@ -35,6 +49,8 @@ Documents, containers, group containers, and folders with any other name always 
 ### Installer files
 
 `.dmg`, `.pkg`, `.mpkg`, `.iso`, and `.xip` files, plus `.pkg` and `.mpkg` bundle folders, in `~/Downloads`, `~/Desktop`, `~/Documents`, `~/Public`, `~/Library/Downloads`, and iCloud Drive's Downloads folder, directly or one folder below. The scan also lists `.ipsw` restore files in the same places, and `Install macOS` apps directly inside `/Applications` and `~/Applications`. ZIP archives are not inspected.
+
+On a drive, the scan lists the same kinds of files and the `Install macOS` apps in every folder it enters.
 
 ### Large old files
 
@@ -88,13 +104,13 @@ Virtual machine bundles and simulator devices, which can move to the Trash. Dasy
 
 The items in a folder drawn to scale, in three ways. A bar on top shows the nine largest items, the smaller ones as one segment, and the free space when the startup disk is open. A treemap below it draws every item as a tile, and a folder's tile shows its largest items inside it, two levels deep. The list under the map shows the same items, largest first.
 
-Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them.
+Click a tile or row for details; double-click a folder, or a tile inside one, to open it. Use Up, **Home**, **Startup disk**, the button of a mounted drive, the breadcrumb path, or the path field (`~` is accepted) to move around. Tick items in the list, or Command-click tiles, then choose **Move N items to Trash…** to review them.
 
-A folder is measured once with every folder below it, so opening anything inside it needs no new scan. **Measure again** discards the sizes, and a Trash operation takes the moved items out of them. A scan of the startup disk does not enter other disks or disk images; open one under `/Volumes` to measure it.
+A folder is measured once with every folder below it, so opening anything inside it needs no new scan. **Measure again** discards the sizes, and a Trash operation takes the moved items out of them. A scan of the startup disk does not enter other disks or disk images. Each mounted drive has its own button for that.
 
 ### System
 
-Processor, macOS version, memory, startup disk use, load average, and uptime, updated every 2 seconds, plus the size of the Trash and the number of Time Machine local snapshots. If macOS does not let Dasypus read the Trash, the size shows as unavailable, not as zero.
+Processor, macOS version, memory, startup disk use, load average, and uptime, updated every 2 seconds, plus the size of the Trash and the number of Time Machine local snapshots. Below them is the list of the mounted drives. If macOS does not let Dasypus read the Trash, the size shows as unavailable, not as zero.
 
 A performance check lists any app or system process that averaged 80% or more of one processor core over the last 30 seconds (a result appears after 20 seconds on the page). It only reads CPU time; it never quits or pauses anything.
 
@@ -104,7 +120,7 @@ Every move to the Trash, Homebrew uninstall, prune and quit since the app opened
 
 ## When scans run
 
-Caches and Applications scan together when the app opens. Installer files, Large old files, Duplicate files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask Dasypus for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes.
+Caches and Applications scan together when the app opens. Installer files, Large old files, Duplicate files, Build folders, Disk map, and the storage measurement wait for a click, because they read Desktop, Documents, and Downloads, and macOS may ask Dasypus for access to those folders the first time. Leftovers also waits for a click; it reads only the Library folders named above. The file searches do not open `~/Library`, the Trash, app bundles, or Photos libraries, and do not cross onto other volumes. A drive is searched only after you choose it in **Look in** and scan.
 
 Only one scan runs at a time. If you ask for another one while it runs, Dasypus waits and starts yours when the first one ends. It keeps only your latest request, and Stop cancels both.
 

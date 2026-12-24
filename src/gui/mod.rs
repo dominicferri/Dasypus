@@ -1,20 +1,23 @@
+mod drives;
 mod state;
 pub mod theme;
 mod treemap;
 pub mod vibrancy;
 
 use dasypus::ai_leftovers::{QuitSignal, QUIT_WAIT};
+use dasypus::drives::mounted_drives;
 use dasypus::homebrew::{BrewRunner, Group};
 use dasypus::model::{format_bytes, CleanCategory, CleanItem, DiskNested};
 use dasypus::system::StoragePart;
 use dasypus::terminal_chats::{ChatState, ChatTool, DATABASE_REASON};
 use dasypus::trash::related_app_data;
+use drives::{drive_facts, drive_list, folder_text, has_enclosing_folder, on_place};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Margin, Modifiers, Pos2, Rect,
     RichText, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo,
 };
 use egui_extras::{Column, TableBuilder};
-use state::{age, local_date, plural, tilde_path, Section, SortKey, State, Third};
+use state::{age, drive_root, local_date, plural, tilde_path, Section, SortKey, State, Third};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -62,6 +65,10 @@ impl Dasypus {
 
     pub fn show_full_disk_banner_if_refused(&mut self) {
         self.state.show_full_disk_banner_if_refused();
+    }
+
+    pub fn watch_drives(&mut self) {
+        self.state.watch_drives(Arc::new(mounted_drives));
     }
 
     // ADR-0013: Quitting waits for a running job
@@ -507,6 +514,10 @@ impl Dasypus {
 
         let state = &self.state;
         ui.add_space(26.0);
+        if !state.drives.is_empty() {
+            drive_list(ui, state);
+            ui.add_space(26.0);
+        }
         ui.label(
             RichText::new("Ready to review")
                 .font(condensed(20.0))
@@ -538,8 +549,9 @@ impl Dasypus {
                     SCANNING.to_string()
                 } else if state.is_loaded(Section::Installers) {
                     format!(
-                        "{} found, {}{}",
+                        "{} found{}, {}{}",
                         plural(state.installer_items.len(), "file", "files"),
+                        on_place(state, Section::Installers),
                         format_bytes(installers),
                         in_items(listed_items(
                             state.installer_items.iter().map(|item| item.items)
@@ -616,7 +628,8 @@ impl Dasypus {
         }
         if let Some(section) = go {
             self.state.select_section(section);
-            if section.spec().clean_items && !self.state.is_loaded(section) {
+            let is_home = self.state.place(section).is_none();
+            if section.spec().clean_items && is_home && !self.state.is_loaded(section) {
                 self.state.scan(section);
             }
         }
@@ -677,7 +690,10 @@ impl Dasypus {
 
     fn list_page(&mut self, ui: &mut Ui) {
         let section = self.state.section;
-        page_heading(ui, section);
+        heading(ui, section, self.state.description(section));
+        if section.spec().on_drive.is_some() {
+            self.look_in_menu(ui, section);
+        }
         if section == Section::Clean {
             cache_explainer(ui);
         } else if section == Section::AiLeftovers {
@@ -734,15 +750,17 @@ impl Dasypus {
             return;
         }
         if !loaded {
+            let on_drive = self.state.drive_not_scanned(section);
             empty_state(
                 ui,
                 "Not scanned yet",
-                match section.spec().not_scanned {
-                    Some(text) => text,
-                    None if self.state.is_stopped(section) => {
+                match (&on_drive, section.spec().not_scanned) {
+                    (Some(text), _) => text,
+                    (None, Some(text)) => text,
+                    (None, None) if self.state.is_stopped(section) => {
                         "The scan was stopped. Scan to see what is here."
                     }
-                    None => "Scan to see what is here.",
+                    (None, None) => "Scan to see what is here.",
                 },
             );
             return;
@@ -753,7 +771,7 @@ impl Dasypus {
                 return;
             }
             let empty = if self.state.filter[section.index()].is_empty() {
-                section.spec().nothing_found
+                self.state.nothing_found(section)
             } else {
                 "No items match the filter. Clear it to see everything."
             };
@@ -773,6 +791,7 @@ impl Dasypus {
             .count();
         let all_selected = !bulk.is_empty() && selected == bulk.len();
         let third = section.spec().third.header();
+        let lock_text = self.state.lock_text(section);
         let row_height = 30.0;
         let rows = self.surface.fills().rows;
         let [name_width, third_width, size_width, changed_width] = if ui.available_width() < 560.0 {
@@ -857,6 +876,8 @@ impl Dasypus {
                                 .on_hover_text(format!("Select {name}"))
                                 .on_disabled_hover_text(if in_use {
                                     "In use".to_string()
+                                } else if let Some(reason) = &lock_text {
+                                    reason.clone()
                                 } else {
                                     format!("Dasypus never moves {name}")
                                 })
@@ -1014,7 +1035,7 @@ impl Dasypus {
         } else {
             item.path
                 .parent()
-                .map(|parent| tilde_path(parent, &state.home))
+                .map(|parent| folder_text(state, parent))
                 .unwrap_or_default()
         };
         (name, third, item.bytes, item.modified, item.complete)
@@ -1034,10 +1055,10 @@ impl Dasypus {
     fn disk_page(&mut self, ui: &mut Ui) {
         page_heading(ui, Section::Disk);
         let busy = !self.state.can_start();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !busy && self.state.disk_root.parent().is_some(),
+                    !busy && has_enclosing_folder(&self.state),
                     egui::Button::new("Up"),
                 )
                 .on_hover_text("Open the enclosing folder")
@@ -1059,6 +1080,12 @@ impl Dasypus {
             {
                 self.state.open_startup_disk();
             }
+            if let Some(drive) = self.drive_buttons(ui, !busy) {
+                self.state.open_folder(drive.root);
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.state.path_draft)
                     .hint_text("Folder path, for example ~/Downloads")
@@ -1109,6 +1136,13 @@ impl Dasypus {
         });
         ui.add_space(10.0);
 
+        if let Some(facts) = drive_facts(&self.state, Section::Disk) {
+            ui.label(RichText::new(facts).small().color(silt(ui)));
+            if let Some(reason) = self.state.lock_text(Section::Disk) {
+                ui.label(RichText::new(reason).color(ORE));
+            }
+            ui.add_space(6.0);
+        }
         if !self.state.is_loaded(Section::Disk) {
             empty_state(
                 ui,
@@ -1118,12 +1152,18 @@ impl Dasypus {
             return;
         }
         if self.state.disk_items.is_empty() {
-            let text = if busy {
-                "Measuring. Large folders take a while; press Esc to stop."
+            let (title, text) = if busy {
+                (
+                    "Measuring",
+                    "Large folders take a while; press Esc to stop.",
+                )
             } else {
-                "This folder is empty, or it could not be read."
+                (
+                    "No items to show",
+                    "This folder is empty, or it could not be read.",
+                )
             };
-            empty_state(ui, "No items to show", text);
+            empty_state(ui, title, text);
             if self.state.is_scanning(Section::Disk) {
                 ui.add_space(12.0);
                 scan_bar(ui, self.state.progress, ui.available_width().min(520.0));
@@ -1357,9 +1397,17 @@ impl Dasypus {
                         });
                         row.col(|ui| {
                             ui.label(
-                                RichText::new(format_bytes(item.bytes))
-                                    .font(medium(13.0))
-                                    .color(if item.complete { CHALK } else { ORE }),
+                                RichText::new(if item.bytes == 0 && !item.complete {
+                                    "Unavailable".to_string()
+                                } else {
+                                    format_bytes(item.bytes)
+                                })
+                                .font(medium(13.0))
+                                .color(if item.complete {
+                                    CHALK
+                                } else {
+                                    ORE
+                                }),
                             );
                         });
                         row.col(|ui| {
@@ -1395,10 +1443,14 @@ impl Dasypus {
     fn usage_bar(&self, ui: &mut Ui) -> (Option<usize>, bool) {
         const NAMED: usize = 9;
         let items = &self.state.disk_items;
-        let free = (self.state.disk_root == Path::new("/"))
-            .then(|| self.state.status.as_ref()?.disk)
-            .flatten()
-            .map_or(0, |disk| disk.available);
+        let root = &self.state.disk_root;
+        let free = if root == Path::new("/") {
+            let disk = self.state.status.as_ref().and_then(|status| status.disk);
+            disk.map_or(0, |disk| disk.available)
+        } else {
+            let drive = self.state.drives.iter().find(|drive| drive.root == *root);
+            drive.map_or(0, |drive| drive.available)
+        };
         let rest: u64 = items.iter().skip(NAMED).map(|item| item.bytes).sum();
         let mut segments: Vec<(Option<usize>, String, u64, Color32)> = items
             .iter()
@@ -1481,6 +1533,7 @@ impl Dasypus {
 
     fn breadcrumbs(&mut self, ui: &mut Ui) {
         let root = self.state.disk_root.clone();
+        let drive = drive_root(&root);
         let mut target = None;
         let mut path = PathBuf::new();
         let crumbs: Vec<(String, PathBuf)> = root
@@ -1497,6 +1550,7 @@ impl Dasypus {
                 };
                 (label, path.clone())
             })
+            .filter(|(_, path)| drive.as_ref().is_none_or(|drive| path.starts_with(drive)))
             .collect();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1597,6 +1651,10 @@ impl Dasypus {
                 ratio(used, disk.total),
                 STRATA[3],
             );
+        }
+        if !self.state.drives.is_empty() {
+            drive_list(ui, &self.state);
+            ui.add_space(20.0);
         }
         ui.add_space(8.0);
         ui.columns(2, |columns| {
@@ -2169,7 +2227,8 @@ impl Dasypus {
 
     fn duplicates_page(&mut self, ui: &mut Ui) {
         let section = Section::Duplicates;
-        page_heading(ui, section);
+        heading(ui, section, self.state.description(section));
+        self.look_in_menu(ui, section);
         let loaded = self.state.is_loaded(section);
         let busy = !self.state.can_start();
         ui.horizontal(|ui| {
@@ -2215,8 +2274,11 @@ impl Dasypus {
             return;
         }
         if !loaded {
+            let on_drive = self.state.drive_not_scanned(section);
             let text = if self.state.is_stopped(section) {
                 "The scan was stopped. Scan to see what is here."
+            } else if let Some(text) = &on_drive {
+                text
             } else {
                 "Scan reads every file of 1 MB or more in Desktop, Documents, and Downloads, outside app bundles and Photos libraries, and compares the contents of files of the same size. Files kept only in iCloud are skipped, so nothing downloads. macOS may ask Dasypus for access to those folders the first time."
             };
@@ -2229,7 +2291,7 @@ impl Dasypus {
                 return;
             }
             let text = if self.state.filter[section.index()].is_empty() {
-                "No files of 1 MB or more with the same contents were found in Desktop, Documents, or Downloads."
+                self.state.nothing_found(section)
             } else {
                 "No files match the filter. Clear it to see everything."
             };
@@ -2265,6 +2327,7 @@ impl Dasypus {
         }
         const ROW_HEIGHT: f32 = 30.0;
         let gap = ui.spacing().item_spacing.y;
+        let lock_text = self.state.lock_text(section);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut rest = order.as_slice();
             for group in groups {
@@ -2326,6 +2389,7 @@ impl Dasypus {
                                 let item = &items[index];
                                 row.set_selected(focused == Some(index));
                                 let tickable = self.state.can_tick(index);
+                                let is_kept = item.category == CleanCategory::KeptCopy;
                                 let path = tilde_path(&item.path, home);
                                 row.col(|ui| {
                                     let mut selected = item.selected;
@@ -2335,7 +2399,11 @@ impl Dasypus {
                                         egui::Checkbox::without_text(&mut selected),
                                     )
                                     .on_hover_text(format!("Select {path}"))
-                                    .on_disabled_hover_text("The kept copy never moves")
+                                    .on_disabled_hover_text(if is_kept {
+                                        "The kept copy never moves"
+                                    } else {
+                                        lock_text.as_deref().unwrap_or_default()
+                                    })
                                     .clicked()
                                     {
                                         toggle = Some(index);
@@ -2354,7 +2422,7 @@ impl Dasypus {
                                     );
                                 });
                                 row.col(|ui| {
-                                    if !tickable {
+                                    if is_kept {
                                         ui.label(RichText::new("Kept").color(HEADLAMP));
                                     }
                                 });
@@ -2983,10 +3051,10 @@ impl Dasypus {
                 fact(ui, "Location", &tilde_path(&item.path, &home));
                 ui.add_space(12.0);
                 if item.protected {
-                    ui.label(
-                        RichText::new("Protected. Dasypus does not move this item, because macOS or your own files depend on it.")
-                            .color(silt(ui)),
-                    );
+                    let reason = state.lock_text(Section::Disk).unwrap_or_else(|| {
+                        "Protected. Dasypus does not move this item, because macOS or your own files depend on it.".to_string()
+                    });
+                    ui.label(RichText::new(reason).color(silt(ui)));
                 }
                 if ui.button("Show in Finder").clicked() {
                     reveal = Some(item.path.clone());
@@ -3506,7 +3574,9 @@ fn storage_strata(state: &State, used: u64, available: u64) -> Vec<Stratum> {
                 parts.push((Part::Mail, "Mail and Messages", mail.bytes, mail.items, 5));
             }
         }
-        None if state.is_loaded(Section::Installers) => {
+        None if state.is_loaded(Section::Installers)
+            && state.place(Section::Installers).is_none() =>
+        {
             let installers = total(&state.installer_items);
             let items = counted(&state.installer_items);
             parts.push((Part::Installers, "Installer files", installers, items, 2));
@@ -3585,8 +3655,9 @@ fn search_row(
         Some(items) => (
             section,
             format!(
-                "{} found, {}{}",
+                "{} found{}, {}{}",
                 plural(items.len(), "item", "items"),
+                on_place(state, section),
                 format_bytes(items.iter().map(|item| item.bytes).sum()),
                 in_items(listed_items(items.iter().map(|item| item.items)))
             ),
@@ -3687,12 +3758,16 @@ fn cache_explainer(ui: &mut Ui) {
 }
 
 fn page_heading(ui: &mut Ui, section: Section) {
+    heading(ui, section, section.spec().description);
+}
+
+fn heading(ui: &mut Ui, section: Section, description: &str) {
     ui.label(
         RichText::new(section.spec().title)
             .font(condensed(32.0))
             .color(CHALK),
     );
-    ui.label(RichText::new(section.spec().description).color(silt(ui)));
+    ui.label(RichText::new(description).color(silt(ui)));
     ui.add_space(14.0);
 }
 
@@ -4257,18 +4332,18 @@ fn run_open(program: &Path, args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use std::time::Duration;
     use theme::tests::{contrast, rgb};
 
-    fn fixture_home() -> PathBuf {
+    pub(super) fn fixture_home() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/home")
     }
 
-    fn harness(home: PathBuf) -> Harness<'static, Dasypus> {
+    pub(super) fn harness(home: PathBuf) -> Harness<'static, Dasypus> {
         let mut app = Dasypus::new(home, Surface::Frosted, None);
         app.state.ai_processes = Arc::new(|| Some(Vec::new()));
         app.state.process_control = Arc::new(state::fake_processes::FakeProcesses::new(&[], &[]));
@@ -4286,7 +4361,7 @@ mod tests {
             )
     }
 
-    fn settle(harness: &mut Harness<'static, Dasypus>) {
+    pub(super) fn settle(harness: &mut Harness<'static, Dasypus>) {
         for _ in 0..4_000 {
             harness.step();
             if harness.state().state.busy.is_none() {
@@ -4298,14 +4373,14 @@ mod tests {
         panic!("background job did not finish");
     }
 
-    fn nav(harness: &mut Harness<'static, Dasypus>, title: &str) {
+    pub(super) fn nav(harness: &mut Harness<'static, Dasypus>, title: &str) {
         harness
             .get_by_role_and_label(egui::Role::Button, title)
             .click();
         harness.run_steps(2);
     }
 
-    fn shot(harness: &mut Harness<'static, Dasypus>, name: &str) {
+    pub(super) fn shot(harness: &mut Harness<'static, Dasypus>, name: &str) {
         let Some(folder) = std::env::var_os("DASYPUS_SHOTS") else {
             return;
         };
@@ -5395,7 +5470,10 @@ mod tests {
         texts.into_iter().map(|(text, _)| text).collect()
     }
 
-    fn assert_page_shows_in_full(harness: &Harness<'static, Dasypus>, expected: &[&str]) {
+    pub(super) fn assert_page_shows_in_full(
+        harness: &Harness<'static, Dasypus>,
+        expected: &[&str],
+    ) {
         let page = page_texts(harness);
         for expected in expected {
             let mut copies = page.iter().filter(|text| text.text == *expected).peekable();
@@ -5575,7 +5653,7 @@ mod tests {
     #[test]
     fn the_keyboard_focus_stays_on_its_tick_box_while_duplicates_scroll() {
         let mut harness = many_duplicates(100);
-        let tick_box = "Select ~/Library/Caches/copy-0009";
+        let tick_box = "Select ~/Library/Caches/copy-0007";
         let first_heading = "file-0000 · 4.10 KB each · 2 copies · 4.10 KB reclaimable";
         tab_to(&mut harness, tick_box);
         let pointer = harness.get_by_label(tick_box).rect().center();
@@ -5592,7 +5670,7 @@ mod tests {
         assert!(harness.query_by_label(first_heading).is_none());
         harness.key_press(Key::Space);
         harness.run_steps(2);
-        assert!(harness.state().state.duplicate_items[9].selected);
+        assert!(harness.state().state.duplicate_items[7].selected);
         assert_eq!(
             harness.state().state.selected_total(Section::Duplicates).0,
             1
@@ -5621,6 +5699,28 @@ mod tests {
         assert_eq!(harness.state().state.focus_index(), Some(0));
         let heading = "file-0000 · 4.10 KB each · 2 copies · 4.10 KB reclaimable";
         assert!(row_is_on_screen(&harness, heading));
+    }
+
+    #[test]
+    fn the_disk_map_names_what_it_measures_and_what_it_could_not_read() {
+        let mut harness = harness(fixture_home());
+        settle(&mut harness);
+        nav(&mut harness, "Disk map");
+        harness.state_mut().state.open_home();
+        settle(&mut harness);
+        let item = &mut harness.state_mut().state.disk_items[0];
+        (item.bytes, item.complete) = (0, false);
+        harness.run_steps(2);
+        harness.get_by_label("Unavailable");
+
+        harness.state_mut().state.disk_items.clear();
+        harness.run_steps(2);
+        harness.get_by_label("No items to show");
+        let running = harness.state_mut().state.hold_first_scan(Section::Disk);
+        harness.run_steps(1);
+        harness.get_by_label("Measuring");
+        assert!(harness.query_by_label("No items to show").is_none());
+        drop(running);
     }
 
     #[test]
